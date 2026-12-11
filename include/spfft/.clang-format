@@ -1,0 +1,4 @@
+BasedOnStyle: Google
+ColumnLimit: 100
+AccessModifierOffset: -2
+IncludeBlocks: Preserve

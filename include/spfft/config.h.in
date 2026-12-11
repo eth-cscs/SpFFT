@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+
+#pragma once
+
+#cmakedefine SPFFT_MPI
+#cmakedefine SPFFT_OMP
+#cmakedefine SPFFT_CUDA
+#cmakedefine SPFFT_ROCM
+#cmakedefine SPFFT_GPU_DIRECT
+#cmakedefine SPFFT_STATIC_LIBRARY
+
+/* A static library has no exported symbols (see spfft_export.h). */
+#if defined(SPFFT_STATIC_LIBRARY) && !defined(SPFFT_STATIC_DEFINE)
+#define SPFFT_STATIC_DEFINE
+#endif
+
+#if defined(SPFFT_CUDA) || defined(SPFFT_ROCM)
+#define SPFFT_GPU
+#endif
+
+#define SPFFT_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define SPFFT_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define SPFFT_VERSION_PATCH @PROJECT_VERSION_PATCH@
+
+#include <spfft/spfft_export.h>

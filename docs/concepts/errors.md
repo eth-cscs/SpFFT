@@ -1,0 +1,61 @@
+# Errors
+
+## C++: exceptions
+
+The C++ API reports errors by throwing exceptions derived from `spfft::GenericError`, which derives
+from `std::runtime_error`. Each exception type corresponds to an error code of the C API, returned
+by `error_code()`:
+
+| Exception | Error code | Raised when |
+| --- | --- | --- |
+| `GenericError` | `SPFFT_GENERIC_ERROR` | Base class of all SpFFT exceptions. |
+| `InputError` | `SPFFT_INPUT_ERROR` | A parameter or index is invalid. |
+| `MemoryAllocError` | `SPFFT_MEMORY_ALLOC_ERROR` | An allocation failed. |
+| `NotImplementedError` | `SPFFT_NOT_IMPLEMENTED_ERROR` | A feature is missing from this build, e.g. `ProcessingUnit::GPU` without GPU support. |
+| `MPIError` | `SPFFT_MPI_ERROR` | An MPI call failed. |
+| `GPUError` | `SPFFT_GPU_ERROR` | A GPU runtime call failed. |
+| `GPUFFTError` | `SPFFT_GPU_FFT_ERROR` | GPU FFT planning or execution failed. Derives from `GPUError`. |
+| `InternalError` | `SPFFT_INTERNAL_ERROR` | An internal error occurred. Please report it. |
+
+Each function's reference documentation lists the exceptions it can throw. Functions marked
+`noexcept` never throw.
+
+```cpp
+try {
+  spfft::PlanC2C<double> plan(1, dim_x, dim_y, dim_z, indices, spfft::ExponentSign::Positive);
+  // ...
+} catch (const spfft::InputError& e) {
+  // invalid parameters
+} catch (const spfft::GenericError& e) {
+  std::fprintf(stderr, "SpFFT error %d: %s\n", static_cast<int>(e.error_code()), e.what());
+}
+```
+
+## C: error codes
+
+Every C function returns a `SpfftError`. `SPFFT_SUCCESS` (0) means success.
+`spfft_error_string()` returns a short description of a code, and `spfft_last_error_message()`
+the detailed message of the last failed call on the calling thread:
+
+```{literalinclude} ../../examples/c_api.c
+:language: c
+:start-after: "/* [error-check] */"
+:end-before: "/* [error-check] */"
+```
+
+C functions never throw; exceptions are converted to error codes at the API boundary.
+
+## Distributed plans
+
+If creating a distributed plan or executing one of its transforms fails on one rank, it fails on
+all ranks, so no rank is left blocked in a collective MPI call:
+
+- the failing rank throws its own exception;
+- the other ranks throw an exception **of the same type** whose message names the failing rank.
+
+GPU errors after the last MPI exchange of a transform, in its final FFT stage or the
+synchronization before it returns, are the exception: only the failing rank reports them.
+
+In the C API, all ranks return the same error code. A failed plan creation does not create a plan
+on any rank, so the error can be handled consistently, e.g. by retrying with different
+parameters or by aborting.

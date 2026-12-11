@@ -1,0 +1,104 @@
+{
+  "version": 4,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "BUILD_SHARED_LIBS": "ON",
+        "SPFFT_MPI": "ON",
+        "SPFFT_OMP": "ON",
+        "SPFFT_BUILD_TESTS": "ON",
+        "SPFFT_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "default",
+      "displayName": "Release (Shared, MPI + OpenMP)",
+      "inherits": "base"
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug (Shared, MPI + OpenMP)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "static",
+      "displayName": "Release (Static, MPI + OpenMP)",
+      "inherits": "base",
+      "cacheVariables": {
+        "BUILD_SHARED_LIBS": "OFF"
+      }
+    },
+    {
+      "name": "no-mpi",
+      "displayName": "Release (Shared, No MPI)",
+      "inherits": "base",
+      "cacheVariables": {
+        "SPFFT_MPI": "OFF"
+      }
+    },
+    {
+      "name": "cuda",
+      "displayName": "Release (Shared, CUDA + MPI + OpenMP, native GPU arch)",
+      "inherits": "base",
+      "cacheVariables": {
+        "SPFFT_GPU_BACKEND": "CUDA",
+        "CMAKE_CUDA_ARCHITECTURES": "native"
+      }
+    },
+    {
+      "name": "rocm",
+      "displayName": "Release (Shared, ROCm + MPI + OpenMP)",
+      "inherits": "base",
+      "cacheVariables": {
+        "SPFFT_GPU_BACKEND": "ROCM"
+      }
+    },
+    {
+      "name": "ci",
+      "displayName": "CI (Debug, Shared, MPI + OpenMP, warnings as errors)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_COMPILE_WARNING_AS_ERROR": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "default", "configurePreset": "default" },
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "static", "configurePreset": "static" },
+    { "name": "no-mpi", "configurePreset": "no-mpi" },
+    { "name": "cuda", "configurePreset": "cuda" },
+    { "name": "rocm", "configurePreset": "rocm" },
+    { "name": "ci", "configurePreset": "ci" }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    { "name": "default", "inherits": "base", "configurePreset": "default" },
+    { "name": "debug", "inherits": "base", "configurePreset": "debug" },
+    { "name": "static", "inherits": "base", "configurePreset": "static" },
+    { "name": "no-mpi", "inherits": "base", "configurePreset": "no-mpi" },
+    { "name": "cuda", "inherits": "base", "configurePreset": "cuda" },
+    { "name": "rocm", "inherits": "base", "configurePreset": "rocm" },
+    { "name": "ci", "inherits": "base", "configurePreset": "ci" }
+  ]
+}

@@ -1,0 +1,10 @@
+/* Keep long C/C++ signatures readable in the API reference. */
+dl.cpp.function > dt,
+dl.c.function > dt {
+  overflow-wrap: anywhere;
+}
+
+/* Diagrams have their own light background; give them some room. */
+img.diagram {
+  margin: 1rem auto;
+}

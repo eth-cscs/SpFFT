@@ -1,0 +1,83 @@
+# MPI distribution
+
+A distributed plan splits both domains over the ranks of an MPI communicator:
+
+- **Space domain: z-slabs.** Each rank holds `dim_z_local` consecutive z-slices of the dense grid,
+  starting at global slice `local_z_offset()`. The slabs are in rank order: rank 0 holds the first
+  slices, the last rank the last ones.
+- **Frequency domain: z-columns.** Each rank holds a subset of the sparse frequencies. All
+  frequencies with the same `(x, y)`, a z-column, must be on the same rank. Apart from that, the
+  frequencies can be split in any way you like.
+
+```{image} ../_static/distribution.svg
+:alt: Left, the (x, y) plane of a sphere of frequencies, each z-column colored by its rank. Right, the dense grid split into three z-slabs for ranks 0, 1 and 2.
+:class: diagram
+:width: 100%
+```
+
+You choose both splits; SpFFT does not redistribute data. Each rank passes its own `dim_z_local`
+and index set at plan creation:
+
+```{literalinclude} ../../examples/c2c_mpi.cpp
+:language: cpp
+:start-after: "// [distribute]"
+:end-before: "// [distribute]"
+:dedent: 2
+```
+
+## Rules
+
+- `dim_z_local >= 0` on every rank, and the values sum to `dim_z` over all ranks.
+- A rank may hold no slices (`dim_z_local == 0`) or no frequencies (empty index set).
+- A z-column split over several ranks throws `spfft::InputError` on all ranks.
+- `batch_size`, `dim_x`, `dim_y`, `dim_z` and, for `PlanC2C`, the exponent sign must be the same
+  on all ranks. A mismatch throws `spfft::InputError`.
+- Plan creation, `sparse_to_dense()` and `dense_to_sparse()` are **collective**: every rank of the
+  communicator has to call them, in the same order.
+
+For load balance, give every rank about the same number of slices and about the same number of
+frequencies. Space-domain work scales with `dim_z_local`, frequency-domain work with the number
+of local frequencies and z-columns.
+
+## Communicators
+
+Distributed plans take a `spfft::Communicator`, which is created from an `MPI_Comm` with
+`spfft::mpi::make_communicator()` from `<spfft/mpi.hpp>`:
+
+```{literalinclude} ../../examples/c2c_mpi.cpp
+:language: cpp
+:start-after: "// [communicator]"
+:end-before: "// [communicator]"
+:dedent: 2
+```
+
+- `make_communicator()` duplicates the MPI communicator (`MPI_Comm_dup`), so SpFFT's messages never
+  mix with the application's. It is collective.
+- Copies of a `Communicator` and plans created with it share the duplicated communicator. It is
+  freed when the last of them is destroyed, which **must happen before `MPI_Finalize()`**.
+- Plans that share a communicator must not execute concurrently. Create a separate
+  `Communicator` for each plan that runs concurrently with another.
+- `spfft::mpi::native_handle()` returns the underlying `MPI_Comm`, e.g. to get it from
+  `plan.communicator()`.
+
+In the C API, communicators are created with `spfft_mpi_comm_create()` (or
+`spfft_mpi_comm_create_fortran()` for a Fortran handle) and released with `spfft_comm_destroy()`.
+A plan keeps its own reference, so the handle can be destroyed right after plan creation.
+
+The communicator class is declared in every build, so that plan headers never need `<mpi.h>`. Only
+builds with MPI install `<spfft/mpi.hpp>` and can create one; distributed plans in a build without
+MPI therefore fail at compile time.
+
+## Errors on one rank
+
+If plan creation or a transform fails on one rank, it fails on **all** ranks, so no rank is left
+waiting in a collective call. The failing rank throws its own error; the other ranks throw an
+error of the same type that names the failing rank. In the C API all ranks return the same error
+code. GPU errors after the last exchange of a transform are only reported by the failing rank.
+See [Errors](errors.md).
+
+## GPU-aware MPI
+
+Distributed GPU plans send data through host memory by default. With GPU-aware MPI (e.g.
+GPUDirect), set `spfft::gpu::set_gpu_direct(opts, true)` to pass device pointers to MPI directly.
+The build option `SPFFT_GPU_DIRECT` changes the default.

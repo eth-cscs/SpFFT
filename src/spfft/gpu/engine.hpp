@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+// Entry point of the GPU backend for host code. Like gpu/memory.hpp, this header includes no GPU
+// runtime headers: GpuPlan is only defined in GPU sources, and GpuEngine forwards to it.
+
+#include <spfft/communicator.hpp>
+#include <spfft/gpu.hpp>
+#include <spfft/options.hpp>
+#include <spfft/types.hpp>
+
+#include "spfft/layout.hpp"
+
+#include <complex>
+#include <memory>
+#include <span>
+#include <type_traits>
+
+namespace spfft::detail {
+
+template <SupportedFloat T, bool R2C>
+class GpuPlan;
+
+// True if at least one GPU device is available.
+[[nodiscard]] bool has_gpu_device() noexcept;
+
+// GPU engine of PlanC2C (R2C = false) and PlanR2C (R2C = true). Owns a GpuPlan and copies its
+// layout, so the layout getters need no call into GPU code.
+template <SupportedFloat T, bool R2C>
+class GpuEngine : public PlanLayout {
+public:
+  using Complex = std::complex<T>;
+  using Space = std::conditional_t<R2C, T, Complex>;
+
+  GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+            std::span<const IntType> indices, ExponentSign sign, const Options& opts);
+
+  GpuEngine(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
+            IntType dim_z, IntType dim_z_local, std::span<const IntType> indices, ExponentSign sign,
+            const Options& opts);
+
+  ~GpuEngine();
+
+  GpuEngine(const GpuEngine&) = delete;
+  GpuEngine& operator=(const GpuEngine&) = delete;
+  GpuEngine(GpuEngine&&) noexcept;
+  GpuEngine& operator=(GpuEngine&&) noexcept;
+
+  void sparse_to_dense(const Complex* input, Space* output, ScalingType scaling);
+  void dense_to_sparse(const Space* input, Complex* output, ScalingType scaling);
+
+  [[nodiscard]] ProcessingUnit processing_unit() const noexcept { return ProcessingUnit::GPU; }
+  [[nodiscard]] IntType num_threads() const noexcept { return 1; }
+  [[nodiscard]] IntType device_id() const noexcept;
+  [[nodiscard]] void* stream() const noexcept;
+  [[nodiscard]] gpu::FftBackend fft_backend() const noexcept;
+
+private:
+  explicit GpuEngine(std::unique_ptr<GpuPlan<T, R2C>> plan);
+
+  std::unique_ptr<GpuPlan<T, R2C>> plan_;
+};
+
+extern template class GpuEngine<float, false>;
+extern template class GpuEngine<double, false>;
+extern template class GpuEngine<float, true>;
+extern template class GpuEngine<double, true>;
+
+}  // namespace spfft::detail

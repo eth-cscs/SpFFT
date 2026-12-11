@@ -1,0 +1,63 @@
+# Doxygen configuration for the SpFFT API reference.
+#
+# Doxygen only generates XML here; Sphinx renders it through Breathe. This file is run by
+# docs/conf.py with docs/ as working directory, so all paths are relative to docs/. The output
+# directory is taken from the environment variable SPFFT_DOXYGEN_OUTPUT (set by conf.py).
+
+PROJECT_NAME           = SpFFT
+OUTPUT_DIRECTORY       = $(SPFFT_DOXYGEN_OUTPUT)
+CREATE_SUBDIRS         = NO
+
+INPUT                  = ../include/spfft
+FILE_PATTERNS          = *.h *.hpp
+EXCLUDE_PATTERNS       = config.h.in
+RECURSIVE              = NO
+# Show includes as <spfft/...>.
+FULL_PATH_NAMES        = YES
+STRIP_FROM_PATH        = ../include
+STRIP_FROM_INC_PATH    = ../include
+
+# Symbols that are part of the implementation, not of the API.
+EXCLUDE_SYMBOLS        = detail \
+                         spfft::detail \
+                         spfft::gpu::detail \
+                         *::Impl \
+                         *_s
+
+# Document all declarations, so that the many self-explanatory C getters are listed too.
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = YES
+EXTRACT_LOCAL_CLASSES  = NO
+HIDE_UNDOC_CLASSES     = NO
+INLINE_INHERITED_MEMB  = NO
+JAVADOC_AUTOBRIEF      = NO
+MARKDOWN_SUPPORT       = YES
+BUILTIN_STL_SUPPORT    = YES
+# Document `typedef struct X {...} X;` once, as struct X.
+TYPEDEF_HIDES_STRUCT   = YES
+
+# Configure as a full-featured build, so that the MPI and GPU headers are documented and the
+# export macro does not end up in signatures.
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+SEARCH_INCLUDES        = NO
+PREDEFINED             = __cplusplus \
+                         __cpp_concepts=202002L \
+                         SPFFT_MPI \
+                         SPFFT_OMP \
+                         SPFFT_GPU \
+                         SPFFT_EXPORT=
+
+GENERATE_XML           = YES
+XML_PROGRAMLISTING     = NO
+GENERATE_HTML          = NO
+GENERATE_LATEX         = NO
+
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_IF_INCOMPLETE_DOC = YES
+WARN_NO_PARAMDOC       = NO
+WARN_AS_ERROR          = FAIL_ON_WARNINGS

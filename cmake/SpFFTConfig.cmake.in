@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+@PACKAGE_INIT@
+
+set(SpFFT_MPI @SPFFT_MPI@)
+set(SpFFT_OMP @SPFFT_OMP@)
+set(SpFFT_GPU @SPFFT_GPU@)
+set(SpFFT_CUDA @SPFFT_CUDA@)
+set(SpFFT_ROCM @SPFFT_ROCM@)
+set(SpFFT_GPU_DIRECT @SPFFT_GPU_DIRECT@)
+set(SpFFT_STATIC @SPFFT_IS_STATIC@)
+
+# Component availability for find_package(SpFFT COMPONENTS ...)
+set(SpFFT_MPI_FOUND @SPFFT_MPI@)
+set(SpFFT_OMP_FOUND @SPFFT_OMP@)
+set(SpFFT_GPU_FOUND @SPFFT_GPU@)
+set(SpFFT_CUDA_FOUND @SPFFT_CUDA@)
+set(SpFFT_ROCM_FOUND @SPFFT_ROCM@)
+
+include(CMakeFindDependencyMacro)
+
+# The targets refer to MPI::MPI_CXX and OpenMP::OpenMP_CXX. SpFFT uses only the C API of MPI, so
+# a consumer that enables C but not C++ gets them as aliases of MPI::MPI_C and OpenMP::OpenMP_C
+# (the C++ components need a C++ compiler).
+get_property(_spfft_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+if("CXX" IN_LIST _spfft_languages)
+  set(_spfft_language CXX)
+else()
+  set(_spfft_language C)
+endif()
+unset(_spfft_languages)
+
+macro(_spfft_cxx_alias package component)
+  if(_spfft_language STREQUAL "C" AND NOT TARGET ${package}::${component}_CXX
+     AND TARGET ${package}::${component}_C)
+    add_library(${package}::${component}_CXX INTERFACE IMPORTED)
+    set_target_properties(${package}::${component}_CXX PROPERTIES
+      INTERFACE_LINK_LIBRARIES ${package}::${component}_C)
+  endif()
+endmacro()
+
+# SpFFT::mpi carries MPI as a public usage requirement (its headers include <mpi.h>), and static
+# builds link MPI privately.
+if(SpFFT_MPI)
+  find_dependency(MPI COMPONENTS ${_spfft_language})
+  _spfft_cxx_alias(MPI MPI)
+endif()
+
+# Private dependencies are only required transitively when linking a static library.
+if(SpFFT_STATIC)
+  if(SpFFT_OMP)
+    find_dependency(OpenMP COMPONENTS ${_spfft_language})
+    _spfft_cxx_alias(OpenMP OpenMP)
+  endif()
+
+  if(SpFFT_CUDA)
+    find_dependency(CUDAToolkit)
+  elseif(SpFFT_ROCM)
+    find_dependency(hip CONFIG)
+    find_dependency(hiprtc CONFIG)
+  endif()
+
+  # Scope the module path change to a function. find_dependency() returns from the function
+  # (not from this file) on failure, which is detected through _spfft_fftw_found.
+  function(_spfft_find_fftw_dependency)
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/modules")
+    find_dependency(FFTW COMPONENTS fftw3 fftw3f)
+    set(_spfft_fftw_found TRUE PARENT_SCOPE)
+  endfunction()
+
+  set(_spfft_fftw_found FALSE)
+  _spfft_find_fftw_dependency()
+  if(NOT _spfft_fftw_found)
+    unset(_spfft_fftw_found)
+    set(SpFFT_NOT_FOUND_MESSAGE
+      "SpFFT could not be found because dependency FFTW could not be found."
+    )
+    set(SpFFT_FOUND False)
+    return()
+  endif()
+  unset(_spfft_fftw_found)
+endif()
+
+unset(_spfft_language)
+
+include("${CMAKE_CURRENT_LIST_DIR}/SpFFTTargets.cmake")
+
+check_required_components(SpFFT)

@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+#include <spfft/config.h>
+#include <spfft/communicator.hpp>
+#include <spfft/options.hpp>
+#include <spfft/types.hpp>
+
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace spfft {
+
+/**
+ * @brief Sparse real-to-complex 3D FFT plan exploiting Hermitian symmetry.
+ *
+ * Computes the unnormalized 3D real-to-complex / complex-to-real Discrete Fourier Transform:
+ * - **Sparse to dense** (`sparse_to_dense()`, complex frequency -> real space):
+ *   @f$ f(x, y, z) = \sum_{k_x, k_y, k_z} \hat{f}(k_x, k_y, k_z)\, e^{+2\pi i (k_x x / N_x + k_y y
+ * / N_y + k_z z / N_z)} @f$.
+ * - **Dense to sparse** (`dense_to_sparse()`, real space -> complex frequency):
+ *   @f$ \hat{f}(k_x, k_y, k_z) = \sum_{x, y, z} f(x, y, z)\, e^{-2\pi i (k_x x / N_x + k_y y / N_y
+ * + k_z z / N_z)} @f$.
+ *
+ * Either transform is optionally scaled by @f$ 1 / (N_x N_y N_z) @f$ when @c ScalingType::Full
+ * is requested. The exponent signs are fixed; for the opposite convention, conjugate the sparse
+ * values (@f$ \sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k) @f$ for real @f$ f @f$).
+ *
+ * Because real-valued space-domain data has conjugate-symmetric frequency coefficients
+ * (@f$ \hat{f}(k_x, k_y, k_z) = \hat{f}^*(-k_x, -k_y, -k_z) @f$), only indices with
+ * `x in [0, dim_x / 2]` are stored. The planes `x = 0` and, when `dim_x` is even, the Nyquist
+ * plane `x = dim_x / 2` hold the conjugates of their own frequencies. On these planes, redundant
+ * conjugate z-columns (at `-y` when `+y` is given) and the redundant halves (`-z` when `+z` is
+ * given) of the self-conjugate z-columns at `y = 0` and, when `dim_y` is even, `y = dim_y / 2`
+ * may be omitted and are reconstructed automatically from Hermitian symmetry. When both z-columns
+ * at `+y` and `-y` are given, nothing is reconstructed in them, so each must hold the partner
+ * `(x, -y, -z)` of every value `(x, y, z)` of the other (otherwise the results are undefined).
+ * Providing redundant conjugate pairs is also allowed (exact duplicate `(x, y, z)` triplets still
+ * throw
+ * @c InputError).
+ *
+ * ## Memory layout
+ *
+ * **Dense real space-domain buffers** (input of dense-to-sparse, output of sparse-to-dense) are
+ * stored tightly packed in row-major order with dimensions `[batch][z][y][x]`, where `x` is the
+ * fastest-varying (contiguous) dimension and `batch` is the slowest:
+ *
+ * @code
+ * offset = b * (dim_z_local * dim_y * dim_x)
+ *        + z * (dim_y * dim_x)
+ *        + y * dim_x
+ *        + x;
+ * @endcode
+ *
+ * For non-MPI plans, `dim_z_local == dim_z`.
+ *
+ * **Sparse complex frequency-domain buffers** (output of dense-to-sparse, input of sparse-to-dense)
+ * are flat arrays laid out as `[batch][element]`:
+ *
+ * @code
+ * offset = b * num_local_elements + i;
+ * @endcode
+ *
+ * ## Indexing & MPI distribution
+ *
+ * The @p indices span stores `3 * num_local_elements()` values of type @c IntType as
+ * contiguous `(x, y, z)` triplets: `indices[3*i] = x`, `indices[3*i + 1] = y`,
+ * `indices[3*i + 2] = z`. `x` must be in `[0, dim_x / 2]`; `y` and `z` support both
+ * standard indexing `[0, n - 1]` and centered indexing `[floor(n / 2) - n + 1, floor(n / 2)]`.
+ *
+ * For distributed (MPI) plans, the space domain is slab-decomposed along `z` (each rank
+ * holds `dim_z_local` contiguous slices starting at `local_z_offset()`, with `dim_z_local >= 0`),
+ * and the frequency domain is pencil-decomposed along `z`: all sparse elements belonging to the
+ * same `(x, y)` z-column must reside on the same MPI rank. Empty local inputs (`dim_z_local == 0`
+ * or `indices.empty()`) are valid. Exact duplicate `(x, y, z)` triplets or `(x, y)` columns split
+ * across ranks throw @c InputError. If creating a distributed plan or one of its transforms fails
+ * on any rank, it throws on all ranks: the error of the failing rank there, and an error of the
+ * same type naming that rank elsewhere. The exception are GPU errors after the last MPI exchange
+ * of a transform (in its final FFT stage or synchronization), which only the failing rank reports.
+ *
+ * Transforms are out-of-place: `input` and `output` buffers must not alias or overlap.
+ *
+ * ## GPU execution
+ *
+ * When executing on GPU, `input` and `output` pointers passed to `sparse_to_dense()` /
+ * `dense_to_sparse()` may reside in either host or device memory (automatically detected by the
+ * library). Device memory must be memory of the plan's device or managed memory; device memory of
+ * another GPU throws @c InputError.
+ * - If no stream is configured in `Options`, the library manages its own stream and
+ * `sparse_to_dense()` / `dense_to_sparse()` synchronize before returning.
+ * - If a stream is explicitly configured (including `nullptr` for the default stream 0), execution
+ *   on device pointers is enqueued asynchronously on that stream, with host synchronization for
+ *   host I/O pointers and around MPI collectives. Any user-provided stream must remain valid for
+ *   the lifetime of the plan and any pending execution on it.
+ *
+ * GPU device and stream are configured and queried with the functions in `<spfft/gpu.hpp>`.
+ *
+ * Scratch workspace memory is requested transiently from the configured @c Allocator during
+ * transform execution (and persistent internal buffers may be allocated at plan creation).
+ *
+ * ## Thread safety & ownership
+ *
+ * Concurrent `sparse_to_dense()` / `dense_to_sparse()` calls on the same plan instance are not
+ * thread-safe. Distinct plans may be constructed and executed concurrently (for distributed plans,
+ * create separate @c Communicator instances; any shared @c Allocator must be thread-safe).
+ *
+ * This class is move-only (not copyable). A moved-from plan may only be destroyed or assigned to;
+ * calling member functions on a moved-from plan is undefined behavior.
+ *
+ * @tparam T Value type (@c float or @c double).
+ */
+template <SupportedFloat T>
+class SPFFT_EXPORT PlanR2C {
+public:
+  using ValueType = T;
+
+  /**
+   * @brief Create a local (non-MPI) real-to-complex plan.
+   * @param batch_size Number of transforms to execute simultaneously (must be >= 1).
+   * @param dim_x      Full grid size along x (must be >= 1).
+   * @param dim_y      Full grid size along y (must be >= 1).
+   * @param dim_z      Full grid size along z (must be >= 1).
+   * @param indices    Sparse frequency-domain indices as contiguous `(x, y, z)` triplets (may be
+   *                   empty), with `x in [0, dim_x / 2]`. The number of elements is
+   *                   `indices.size() / 3`.
+   * @param opts       Execution options.
+   * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
+   *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, or
+   *                             if duplicate triplets are provided.
+   * @throws NotImplementedError If `ProcessingUnit::GPU` is requested on a build without GPU
+   *                             support.
+   * @throws MemoryAllocError    If internal buffer allocation fails.
+   * @throws GPUError            If a GPU runtime error occurs.
+   * @throws GPUFFTError         If GPU FFT plan creation fails.
+   */
+  PlanR2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+          std::span<const IntType> indices, const Options& opts = Options());
+
+  /**
+   * @brief Create a distributed (MPI) real-to-complex plan.
+   *
+   * The space-domain z-dimension is slab-decomposed across MPI ranks (rank `r` owns
+   * `dim_z_local` contiguous z-slices starting at `local_z_offset()`). In frequency space,
+   * all sparse indices sharing the same `(x, y)` z-column must belong to the same rank.
+   *
+   * Requires a Communicator, which can only be created with spfft::mpi::make_communicator()
+   * from `<spfft/mpi.hpp>` in builds with MPI support.
+   *
+   * @param comm        Communicator. The plan shares a reference to @p comm's underlying MPI
+   *                    communicator without calling `MPI_Comm_dup` again. Create separate
+   *                    Communicators to execute distributed plans concurrently.
+   * @param batch_size  Number of transforms to execute simultaneously (must be >= 1).
+   * @param dim_x       Full grid size along x (must be >= 1).
+   * @param dim_y       Full grid size along y (must be >= 1).
+   * @param dim_z       Full (global) grid size along z (must be >= 1).
+   * @param dim_z_local Number of z-slices assigned to this rank (`>= 0`, sum across ranks ==
+   *                    `dim_z`).
+   * @param indices     Sparse frequency-domain indices on this rank as contiguous `(x, y, z)`
+   *                    triplets (may be empty), with `x in [0, dim_x / 2]`. The number of local
+   *                    elements is `indices.size() / 3`.
+   * @param opts        Execution options.
+   * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
+   *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, if
+   *                             duplicate triplets are provided, or if an `(x, y)` column is split
+   *                             across ranks.
+   * @throws NotImplementedError If `ProcessingUnit::GPU` is requested on a build without GPU
+   *                             support, or if the library was built without MPI support.
+   * @throws MemoryAllocError    If internal buffer allocation fails.
+   * @throws MPIError            If an MPI call fails.
+   * @throws GPUError            If a GPU runtime error occurs.
+   * @throws GPUFFTError         If GPU FFT plan creation fails.
+   */
+  PlanR2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+          IntType dim_z_local, std::span<const IntType> indices, const Options& opts = Options());
+
+  ~PlanR2C();
+
+  PlanR2C(PlanR2C&&) noexcept;
+  PlanR2C& operator=(PlanR2C&&) noexcept;
+
+  PlanR2C(const PlanR2C&) = delete;
+  PlanR2C& operator=(const PlanR2C&) = delete;
+
+  /**
+   * @brief Execute the sparse-to-dense (complex frequency -> real space) transform.
+   *
+   * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
+   * @c nullptr if its corresponding buffer size is 0.
+   *
+   * @param input   Sparse complex input in `[batch][element]` order
+   *                (`sparse_buffer_size()` complex elements; host or device memory on GPU).
+   * @param output  Dense real output in `[batch][z][y][x]` order
+   *                (`dense_buffer_size()` real elements; host or device memory on GPU).
+   * @param scaling Scaling to apply to the output.
+   * @throws InputError       If @p input or @p output is null for a non-zero buffer size, or if
+   *                          @p scaling is invalid.
+   * @throws MemoryAllocError If scratch workspace allocation fails.
+   * @throws MPIError         If an MPI call fails.
+   * @throws GPUError         If a GPU runtime error occurs.
+   * @throws GPUFFTError      If GPU FFT execution fails.
+   */
+  void sparse_to_dense(const std::complex<T>* input, T* output,
+                       ScalingType scaling = ScalingType::None);
+
+  /**
+   * @brief Execute the dense-to-sparse (real space -> complex frequency) transform.
+   *
+   * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
+   * @c nullptr if its corresponding buffer size is 0.
+   *
+   * @param input   Dense real input in `[batch][z][y][x]` order
+   *                (`dense_buffer_size()` real elements; host or device memory on GPU).
+   * @param output  Sparse complex output in `[batch][element]` order
+   *                (`sparse_buffer_size()` complex elements; host or device memory on GPU).
+   * @param scaling Scaling to apply to the output.
+   * @throws InputError       If @p input or @p output is null for a non-zero buffer size, or if
+   *                          @p scaling is invalid.
+   * @throws MemoryAllocError If scratch workspace allocation fails.
+   * @throws MPIError         If an MPI call fails.
+   * @throws GPUError         If a GPU runtime error occurs.
+   * @throws GPUFFTError      If GPU FFT execution fails.
+   */
+  void dense_to_sparse(const T* input, std::complex<T>* output,
+                       ScalingType scaling = ScalingType::None);
+
+  /** @brief Number of transforms executed in each batch. */
+  [[nodiscard]] IntType batch_size() const noexcept;
+
+  /** @brief Global grid dimension along x. */
+  [[nodiscard]] IntType dim_x() const noexcept;
+
+  /** @brief Global grid dimension along y. */
+  [[nodiscard]] IntType dim_y() const noexcept;
+
+  /** @brief Global grid dimension along z. */
+  [[nodiscard]] IntType dim_z() const noexcept;
+
+  /** @brief Number of space-domain z-slices owned by this rank (`dim_z()` for local plans). */
+  [[nodiscard]] IntType dim_z_local() const noexcept;
+
+  /** @brief Global starting z-index of this rank's space-domain slab (`0` for local plans). */
+  [[nodiscard]] IntType local_z_offset() const noexcept;
+
+  /** @brief Number of sparse frequency-domain elements per transform on this rank. */
+  [[nodiscard]] IntType num_local_elements() const noexcept;
+
+  /** @brief Total number of sparse frequency-domain elements per transform across all ranks. */
+  [[nodiscard]] std::int64_t num_global_elements() const noexcept;
+
+  /** @brief Required real element count for the dense space-domain buffer (`batch_size *
+   * dim_z_local * dim_y * dim_x`). */
+  [[nodiscard]] std::size_t dense_buffer_size() const noexcept;
+
+  /** @brief Required complex element count for the sparse frequency-domain buffer (`batch_size *
+   * num_local_elements`). */
+  [[nodiscard]] std::size_t sparse_buffer_size() const noexcept;
+
+  /** @brief Resolved processing unit used by this plan (`Host` or `GPU`, never `Auto`). */
+  [[nodiscard]] ProcessingUnit processing_unit() const noexcept;
+
+  /** @brief Exact number of CPU threads used by this plan (always 1 for GPU plans or builds
+   * without OpenMP support). */
+  [[nodiscard]] IntType num_threads() const noexcept;
+
+  /**
+   * @brief Communicator used by this plan, or @c std::nullopt for local plans.
+   *
+   * Use spfft::mpi::native_handle() to obtain the underlying `MPI_Comm`. The GPU device and
+   * stream are queried with spfft::gpu::device_id() and spfft::gpu::stream().
+   */
+  [[nodiscard]] std::optional<Communicator> communicator() const noexcept;
+
+private:
+  friend struct detail::Access;
+
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+extern template class PlanR2C<float>;
+extern template class PlanR2C<double>;
+
+}  // namespace spfft

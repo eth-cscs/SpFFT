@@ -1,0 +1,10 @@
+prefix=@SPFFT_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@SPFFT_PC_LIBDIR@
+includedir=@SPFFT_PC_INCLUDEDIR@
+
+Name: SpFFT
+Description: @PROJECT_DESCRIPTION@
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lspfft
+@SPFFT_PC_PRIVATE@Cflags: -I${includedir}@SPFFT_PC_CFLAGS@

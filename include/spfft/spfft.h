@@ -1,0 +1,564 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+
+#pragma once
+
+#include <spfft/config.h>
+#include <spfft/enums.h>
+#include <spfft/errors.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * Feature-specific C APIs are declared in separate headers, so that this header never
+ * requires MPI or GPU headers:
+ *   #include <spfft/spfft_mpi.h>  (builds with MPI support)
+ *   #include <spfft/spfft_gpu.h>  (builds with CUDA or HIP support)
+ */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @name Opaque handle types
+ * Handles are created with the corresponding `_create` function and must be
+ * freed with the matching `_destroy` function. On failure, `_create` functions
+ * set the output handle to NULL (if the output pointer is non-NULL). Passing
+ * NULL to any `_destroy` function is a safe no-op returning SPFFT_SUCCESS.
+ * @{
+ */
+typedef struct SpfftComm_s* SpfftComm;
+typedef const struct SpfftComm_s* SpfftConstComm;
+typedef struct SpfftOptions_s* SpfftOptions;
+typedef const struct SpfftOptions_s* SpfftConstOptions;
+typedef struct SpfftPlanC2CFloat_s* SpfftPlanC2CFloat;
+typedef const struct SpfftPlanC2CFloat_s* SpfftConstPlanC2CFloat;
+typedef struct SpfftPlanC2CDouble_s* SpfftPlanC2CDouble;
+typedef const struct SpfftPlanC2CDouble_s* SpfftConstPlanC2CDouble;
+typedef struct SpfftPlanR2CFloat_s* SpfftPlanR2CFloat;
+typedef const struct SpfftPlanR2CFloat_s* SpfftConstPlanR2CFloat;
+typedef struct SpfftPlanR2CDouble_s* SpfftPlanR2CDouble;
+typedef const struct SpfftPlanR2CDouble_s* SpfftConstPlanR2CDouble;
+/** @} */
+
+/* ============================================================
+ * Library Version & Capabilities
+ * ============================================================ */
+
+/** @brief Semantic version of the SpFFT library. */
+typedef struct SpfftVersion {
+  int32_t major;
+  int32_t minor;
+  int32_t patch;
+} SpfftVersion;
+
+/** @brief Return the runtime version of the linked SpFFT library. */
+SPFFT_EXPORT SpfftVersion spfft_version(void);
+
+/** @brief Return 1 if the library was built with MPI support, 0 otherwise. */
+SPFFT_EXPORT int spfft_has_mpi(void);
+
+/** @brief Return 1 if the library was built with GPU (CUDA or HIP) support, 0 otherwise. */
+SPFFT_EXPORT int spfft_has_gpu(void);
+
+/* ============================================================
+ * Custom Allocator
+ * ============================================================ */
+
+/**
+ * @brief Allocation callback for custom C allocators.
+ *
+ * Plans request scratch workspace transiently during transform execution and may also
+ * allocate persistent internal buffers at plan creation. SpFFT never calls this callback with
+ * `size == 0`.
+ *
+ * @param[in] size        Number of bytes to allocate (always > 0).
+ * @param[in] alignment   Minimum alignment in bytes (power of two).
+ * @param[in] memory_type Memory space (host, pinned host, or GPU).
+ * @param[in] gpu_stream  Active GPU stream handle for stream-ordered GPU or pinned host
+ *                        allocations, or NULL if no stream applies (or default stream 0).
+ * @param[in] user_data   Opaque user context pointer from SpfftAllocator.
+ * @return Pointer to allocated memory, or NULL on allocation failure.
+ */
+typedef void* (*SpfftAllocFunc)(size_t size, size_t alignment, SpfftMemoryType memory_type,
+                                void* gpu_stream, void* user_data);
+
+/**
+ * @brief Deallocation callback for custom C allocators.
+ *
+ * For `SPFFT_MEM_GPU` and `SPFFT_MEM_PINNED`, @p ptr may still be referenced by work enqueued on
+ * @p gpu_stream, also when it is NULL (the default stream 0, e.g. after
+ * spfft_gpu_options_set_stream() with NULL). The allocator must ensure @p ptr is not freed on the
+ * host or reused on another stream before preceding work on
+ * @p gpu_stream completes (e.g. via stream-ordered free or stream synchronization).
+ *
+ * This callback may also be invoked during plan destruction (`spfft_plan_*_destroy()`).
+ *
+ * @param[in] ptr         Pointer returned by SpfftAllocFunc (may be NULL).
+ * @param[in] size        Size in bytes originally passed to SpfftAllocFunc.
+ * @param[in] alignment   Alignment in bytes originally passed to SpfftAllocFunc.
+ * @param[in] memory_type Memory space originally passed to SpfftAllocFunc.
+ * @param[in] gpu_stream  GPU stream on which preceding work using @p ptr was enqueued, or NULL.
+ * @param[in] user_data   Opaque user context pointer from SpfftAllocator.
+ */
+typedef void (*SpfftDeallocFunc)(void* ptr, size_t size, size_t alignment,
+                                 SpfftMemoryType memory_type, void* gpu_stream, void* user_data);
+
+/**
+ * @brief Custom allocator descriptor for SpFFT plans.
+ *
+ * Both @c allocate and @c deallocate must be non-NULL when registering a custom allocator.
+ * Callbacks and @c user_data must remain valid until all plans created with these options have
+ * been destroyed.
+ */
+typedef struct SpfftAllocator {
+  SpfftAllocFunc allocate;
+  SpfftDeallocFunc deallocate;
+  void* user_data;
+} SpfftAllocator;
+
+/* ============================================================
+ * Communicator
+ *
+ * Opaque handle to the MPI communicator used by distributed plans. Handles can only be
+ * created with spfft_mpi_comm_create() or spfft_mpi_comm_create_fortran() from
+ * <spfft/spfft_mpi.h>, which exists only in builds with MPI support. The underlying
+ * communicator is shared by all handles and plans referring to it and released with
+ * MPI_Comm_free when the last of them is destroyed. This must happen before MPI_Finalize is
+ * called.
+ *
+ * In builds without MPI support, spfft_comm_destroy(NULL) returns SPFFT_SUCCESS and all
+ * other communicator functions return SPFFT_NOT_IMPLEMENTED_ERROR (or SPFFT_INPUT_ERROR for
+ * NULL handles).
+ * ============================================================ */
+
+/** @brief Destroy a communicator handle (may be NULL). Plans created with it stay valid. */
+SPFFT_EXPORT SpfftError spfft_comm_destroy(SpfftComm comm);
+
+/** @brief Rank of the calling process within @p comm. */
+SPFFT_EXPORT SpfftError spfft_comm_rank(SpfftConstComm comm, int32_t* rank);
+
+/** @brief Number of processes in @p comm. */
+SPFFT_EXPORT SpfftError spfft_comm_size(SpfftConstComm comm, int32_t* size);
+
+/* ============================================================
+ * Options
+ *
+ * Options that only apply to GPU builds are set with the functions in <spfft/spfft_gpu.h>.
+ *
+ * For optional getters taking a `has_value` out-parameter, `*has_value` is set to 1 if the
+ * option is configured and 0 otherwise; when `*has_value == 0`, the value out-parameter is
+ * left unmodified.
+ * ============================================================ */
+
+/** @brief Create a default options object. */
+SPFFT_EXPORT SpfftError spfft_options_create(SpfftOptions* opts);
+
+/** @brief Destroy an options object (may be NULL). */
+SPFFT_EXPORT SpfftError spfft_options_destroy(SpfftOptions opts);
+
+/**
+ * @brief Set the processing unit.
+ *
+ * This is a runtime choice available in every build. Requesting SPFFT_PU_GPU from a build
+ * without GPU support makes plan creation return SPFFT_NOT_IMPLEMENTED_ERROR.
+ */
+SPFFT_EXPORT SpfftError spfft_options_set_processing_unit(SpfftOptions opts,
+                                                          SpfftProcessingUnit pu);
+
+/** @brief Get the processing unit. */
+SPFFT_EXPORT SpfftError spfft_options_processing_unit(SpfftConstOptions opts,
+                                                      SpfftProcessingUnit* pu);
+
+/**
+ * @brief Set the number of CPU threads for host execution (must be >= 1).
+ *
+ * Ignored for GPU plans and capped to 1 in builds without OpenMP support.
+ */
+SPFFT_EXPORT SpfftError spfft_options_set_num_threads(SpfftOptions opts, int32_t num_threads);
+
+/** @brief Clear any previously configured CPU thread count (revert to library default). */
+SPFFT_EXPORT SpfftError spfft_options_clear_num_threads(SpfftOptions opts);
+
+/** @brief Get the configured CPU thread count (`has_value` is 1 if set, 0 otherwise). */
+SPFFT_EXPORT SpfftError spfft_options_num_threads(SpfftConstOptions opts, int32_t* num_threads,
+                                                  int* has_value);
+
+/**
+ * @brief Set a custom allocator for transient scratch and internal allocations.
+ * @param[in] opts      Options handle.
+ * @param[in] allocator Pointer to allocator descriptor (copied internally), or NULL to
+ *                      revert to the library default allocator.
+ */
+SPFFT_EXPORT SpfftError spfft_options_set_allocator(SpfftOptions opts,
+                                                    const SpfftAllocator* allocator);
+
+/**
+ * @brief Get the configured custom allocator (`has_value` is 1 if a custom allocator is set,
+ *        0 if the library default is used).
+ */
+SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAllocator* allocator,
+                                                int* has_value);
+
+/* ============================================================
+ * PlanC2C — float
+ *
+ * Dense buffers are in row-major [batch][z][y][x] order (x fastest):
+ *   offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
+ * Complex values are interleaved (real, imag) pairs (binary-compatible with C99 `float _Complex`),
+ * so the float array has 2 * dense_buffer_size elements.
+ *
+ * Sparse buffers are [batch][element] order:
+ *   offset = b*num_local_elements + i
+ * with 2 floats per complex element (2 * sparse_buffer_size floats).
+ *
+ * Indices are contiguous (x, y, z) triplets (standard or centered):
+ *   indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
+ * Duplicate triplets or (x, y) z-columns split across MPI ranks return SPFFT_INPUT_ERROR. If
+ * creating a distributed plan or one of its transforms fails on any rank, it fails on all ranks
+ * with the same error code, except for GPU errors after the last MPI exchange of a transform (in
+ * its final FFT stage or synchronization), which only the failing rank reports. Empty local inputs
+ * (dim_z_local == 0 or num_local_elements == 0) are valid; `indices` may be NULL when
+ * num_local_elements == 0, and `input`/`output` may be NULL when their buffer size is 0.
+ *
+ * `sparse_to_dense_sign` is the sign of the exponent of the sparse-to-dense transform; the
+ * dense-to-sparse transform uses the opposite sign. SPFFT_EXPONENT_POSITIVE gives the
+ * conventional backward (sparse frequency -> dense space) and forward (dense space -> sparse
+ * frequency) transforms. Both transforms optionally scale their output by
+ * 1 / (dim_x * dim_y * dim_z).
+ *
+ * Transforms are out-of-place: `input` and `output` must not alias or overlap.
+ * `opts` may be NULL to use default options.
+ *
+ * On GPU, input/output pointers may reside in host or device memory (automatically detected).
+ * Device memory must be memory of the plan's device or managed memory; device memory of another
+ * GPU returns SPFFT_INPUT_ERROR.
+ * If no stream is configured in `opts`, sparse_to_dense/dense_to_sparse synchronize before
+ * returning. If a stream is explicitly configured (including NULL for default stream 0), execution
+ * on device pointers is enqueued asynchronously on that stream, with host synchronization for host
+ * I/O pointers and around MPI collectives.
+ *
+ * Concurrent sparse_to_dense/dense_to_sparse calls on the same plan are not thread-safe. Distinct
+ * plans may execute concurrently (distributed plans require separate SpfftComm handles).
+ * ============================================================ */
+
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int32_t batch_size,
+                                                    int32_t dim_x, int32_t dim_y, int32_t dim_z,
+                                                    int32_t num_elements, const int32_t* indices,
+                                                    SpfftExponentSign sparse_to_dense_sign,
+                                                    SpfftConstOptions opts);
+
+/**
+ * @brief Create a distributed plan.
+ *
+ * @p comm is created with spfft_mpi_comm_create() or spfft_mpi_comm_create_fortran() and may be
+ * destroyed right after this call; the plan shares a reference to its underlying MPI communicator
+ * (no extra `MPI_Comm_dup`). Create separate communicators to execute distributed plans
+ * concurrently. `dim_z_local` must be >= 0 (sum across ranks == `dim_z`).
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create_distributed(
+    SpfftPlanC2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
+    SpfftExponentSign sparse_to_dense_sign, SpfftConstOptions opts);
+
+/** @brief Destroy a plan handle (may be NULL). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_destroy(SpfftPlanC2CFloat plan);
+
+/**
+ * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ *        dense buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_sparse_to_dense(SpfftPlanC2CFloat plan,
+                                                             const float* input, float* output,
+                                                             SpfftScalingType scaling);
+
+/**
+ * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ *        sparse buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dense_to_sparse(SpfftPlanC2CFloat plan,
+                                                             const float* input, float* output,
+                                                             SpfftScalingType scaling);
+
+/** @brief Sign of the exponent of the sparse-to-dense transform, as given at plan creation. */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_sparse_to_dense_sign(SpfftConstPlanC2CFloat plan,
+                                                                  SpfftExponentSign* sign);
+
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_batch_size(SpfftConstPlanC2CFloat plan,
+                                                        int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_x(SpfftConstPlanC2CFloat plan, int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_y(SpfftConstPlanC2CFloat plan, int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_z(SpfftConstPlanC2CFloat plan, int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_z_local(SpfftConstPlanC2CFloat plan,
+                                                         int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_local_z_offset(SpfftConstPlanC2CFloat plan,
+                                                            int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_num_local_elements(SpfftConstPlanC2CFloat plan,
+                                                                int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_num_global_elements(SpfftConstPlanC2CFloat plan,
+                                                                 int64_t* num_global_elements);
+/** @brief Dense buffer size in complex elements (2 * size float values). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dense_buffer_size(SpfftConstPlanC2CFloat plan,
+                                                               size_t* dense_buffer_size);
+/** @brief Sparse buffer size in complex elements (2 * size float values). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_sparse_buffer_size(SpfftConstPlanC2CFloat plan,
+                                                                size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_processing_unit(SpfftConstPlanC2CFloat plan,
+                                                             SpfftProcessingUnit* pu);
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_num_threads(SpfftConstPlanC2CFloat plan,
+                                                         int32_t* num_threads);
+/**
+ * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
+ *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
+ *        and leave `*comm` unmodified.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_communicator(SpfftConstPlanC2CFloat plan,
+                                                          SpfftComm* comm, int* has_value);
+
+/* ============================================================
+ * PlanC2C — double
+ *
+ * Same memory layout and semantics as PlanC2C float (see above) with double-precision values.
+ * ============================================================ */
+
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create(SpfftPlanC2CDouble* plan, int32_t batch_size,
+                                                     int32_t dim_x, int32_t dim_y, int32_t dim_z,
+                                                     int32_t num_elements, const int32_t* indices,
+                                                     SpfftExponentSign sparse_to_dense_sign,
+                                                     SpfftConstOptions opts);
+
+/**
+ * @brief Create a distributed plan. Shares a reference to @p comm's underlying MPI communicator
+ *        (no extra `MPI_Comm_dup`). See spfft_plan_c2c_float_create_distributed().
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create_distributed(
+    SpfftPlanC2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
+    SpfftExponentSign sparse_to_dense_sign, SpfftConstOptions opts);
+
+/** @brief Destroy a plan handle (may be NULL). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_destroy(SpfftPlanC2CDouble plan);
+
+/**
+ * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ *        dense buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_sparse_to_dense(SpfftPlanC2CDouble plan,
+                                                              const double* input, double* output,
+                                                              SpfftScalingType scaling);
+
+/**
+ * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ *        sparse buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dense_to_sparse(SpfftPlanC2CDouble plan,
+                                                              const double* input, double* output,
+                                                              SpfftScalingType scaling);
+
+/** @brief Sign of the exponent of the sparse-to-dense transform, as given at plan creation. */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_sparse_to_dense_sign(SpfftConstPlanC2CDouble plan,
+                                                                   SpfftExponentSign* sign);
+
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_batch_size(SpfftConstPlanC2CDouble plan,
+                                                         int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_x(SpfftConstPlanC2CDouble plan, int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_y(SpfftConstPlanC2CDouble plan, int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_z(SpfftConstPlanC2CDouble plan, int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_z_local(SpfftConstPlanC2CDouble plan,
+                                                          int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_local_z_offset(SpfftConstPlanC2CDouble plan,
+                                                             int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_num_local_elements(SpfftConstPlanC2CDouble plan,
+                                                                 int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_num_global_elements(SpfftConstPlanC2CDouble plan,
+                                                                  int64_t* num_global_elements);
+/** @brief Dense buffer size in complex elements (2 * size double values). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dense_buffer_size(SpfftConstPlanC2CDouble plan,
+                                                                size_t* dense_buffer_size);
+/** @brief Sparse buffer size in complex elements (2 * size double values). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_sparse_buffer_size(SpfftConstPlanC2CDouble plan,
+                                                                 size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_processing_unit(SpfftConstPlanC2CDouble plan,
+                                                              SpfftProcessingUnit* pu);
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_num_threads(SpfftConstPlanC2CDouble plan,
+                                                          int32_t* num_threads);
+/**
+ * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
+ *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
+ *        and leave `*comm` unmodified.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_communicator(SpfftConstPlanC2CDouble plan,
+                                                           SpfftComm* comm, int* has_value);
+
+/* ============================================================
+ * PlanR2C — float
+ *
+ * Dense real buffers are tightly packed in row-major [batch][z][y][x] order:
+ *   offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
+ * with dense_buffer_size float elements.
+ *
+ * Sparse complex buffers are [batch][element] order:
+ *   offset = b*num_local_elements + i
+ * with 2 floats per complex element (2 * sparse_buffer_size floats, binary-compatible with
+ * C99 `float _Complex`).
+ *
+ * Indices are contiguous (x, y, z) triplets with x in [0, dim_x / 2] and y, z in standard
+ * [0, n - 1] or centered [floor(n / 2) - n + 1, floor(n / 2)] indexing:
+ *   indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
+ * On the x = 0 plane and, when dim_x is even, the Nyquist plane x = dim_x / 2, omitted
+ * conjugate z-columns (at -y when +y is given) and omitted halves (-z when +z is given) of the
+ * self-conjugate z-columns at y = 0 and y = dim_y / 2 are reconstructed from Hermitian symmetry;
+ * when both z-columns at +y and -y are given, nothing is reconstructed in them, so each must hold
+ * the partner (x, -y, -z) of every value (x, y, z) of the other (otherwise the results are
+ * undefined). Providing redundant
+ * conjugate pairs is also allowed. Exact duplicate triplets or (x, y) z-columns split across MPI
+ * ranks return SPFFT_INPUT_ERROR.
+ *
+ * The exponent signs are fixed: +1 for sparse-to-dense (complex -> real) and -1 for
+ * dense-to-sparse (real -> complex). Empty local inputs, out-of-place requirement, NULL `opts`,
+ * scaling, GPU stream/sync semantics, thread safety and failures of distributed plans follow the
+ * same rules as PlanC2C (see above).
+ * ============================================================ */
+
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_create(SpfftPlanR2CFloat* plan, int32_t batch_size,
+                                                    int32_t dim_x, int32_t dim_y, int32_t dim_z,
+                                                    int32_t num_elements, const int32_t* indices,
+                                                    SpfftConstOptions opts);
+
+/**
+ * @brief Create a distributed plan. Shares a reference to @p comm's underlying MPI communicator
+ *        (no extra `MPI_Comm_dup`). See spfft_plan_c2c_float_create_distributed().
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_create_distributed(
+    SpfftPlanR2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
+    SpfftConstOptions opts);
+
+/** @brief Destroy a plan handle (may be NULL). */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_destroy(SpfftPlanR2CFloat plan);
+
+/**
+ * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ *        dense buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_sparse_to_dense(SpfftPlanR2CFloat plan,
+                                                             const float* input, float* output,
+                                                             SpfftScalingType scaling);
+
+/**
+ * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ *        sparse buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dense_to_sparse(SpfftPlanR2CFloat plan,
+                                                             const float* input, float* output,
+                                                             SpfftScalingType scaling);
+
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_batch_size(SpfftConstPlanR2CFloat plan,
+                                                        int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_x(SpfftConstPlanR2CFloat plan, int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_y(SpfftConstPlanR2CFloat plan, int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_z(SpfftConstPlanR2CFloat plan, int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_z_local(SpfftConstPlanR2CFloat plan,
+                                                         int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_local_z_offset(SpfftConstPlanR2CFloat plan,
+                                                            int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_num_local_elements(SpfftConstPlanR2CFloat plan,
+                                                                int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_num_global_elements(SpfftConstPlanR2CFloat plan,
+                                                                 int64_t* num_global_elements);
+/** @brief Dense buffer size in real float elements. */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dense_buffer_size(SpfftConstPlanR2CFloat plan,
+                                                               size_t* dense_buffer_size);
+/** @brief Sparse buffer size in complex elements (2 * size float values). */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_sparse_buffer_size(SpfftConstPlanR2CFloat plan,
+                                                                size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_processing_unit(SpfftConstPlanR2CFloat plan,
+                                                             SpfftProcessingUnit* pu);
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_num_threads(SpfftConstPlanR2CFloat plan,
+                                                         int32_t* num_threads);
+/**
+ * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
+ *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
+ *        and leave `*comm` unmodified.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_communicator(SpfftConstPlanR2CFloat plan,
+                                                          SpfftComm* comm, int* has_value);
+
+/* ============================================================
+ * PlanR2C — double
+ *
+ * Same memory layout and semantics as PlanR2C float (see above) with double-precision values.
+ * ============================================================ */
+
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_create(SpfftPlanR2CDouble* plan, int32_t batch_size,
+                                                     int32_t dim_x, int32_t dim_y, int32_t dim_z,
+                                                     int32_t num_elements, const int32_t* indices,
+                                                     SpfftConstOptions opts);
+
+/**
+ * @brief Create a distributed plan. Shares a reference to @p comm's underlying MPI communicator
+ *        (no extra `MPI_Comm_dup`). See spfft_plan_c2c_float_create_distributed().
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_create_distributed(
+    SpfftPlanR2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
+    SpfftConstOptions opts);
+
+/** @brief Destroy a plan handle (may be NULL). */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_destroy(SpfftPlanR2CDouble plan);
+
+/**
+ * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ *        dense buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_sparse_to_dense(SpfftPlanR2CDouble plan,
+                                                              const double* input, double* output,
+                                                              SpfftScalingType scaling);
+
+/**
+ * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ *        sparse buffer.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dense_to_sparse(SpfftPlanR2CDouble plan,
+                                                              const double* input, double* output,
+                                                              SpfftScalingType scaling);
+
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_batch_size(SpfftConstPlanR2CDouble plan,
+                                                         int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_x(SpfftConstPlanR2CDouble plan, int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_y(SpfftConstPlanR2CDouble plan, int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_z(SpfftConstPlanR2CDouble plan, int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_z_local(SpfftConstPlanR2CDouble plan,
+                                                          int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_local_z_offset(SpfftConstPlanR2CDouble plan,
+                                                             int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_num_local_elements(SpfftConstPlanR2CDouble plan,
+                                                                 int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_num_global_elements(SpfftConstPlanR2CDouble plan,
+                                                                  int64_t* num_global_elements);
+/** @brief Dense buffer size in real double elements. */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dense_buffer_size(SpfftConstPlanR2CDouble plan,
+                                                                size_t* dense_buffer_size);
+/** @brief Sparse buffer size in complex elements (2 * size double values). */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_sparse_buffer_size(SpfftConstPlanR2CDouble plan,
+                                                                 size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_processing_unit(SpfftConstPlanR2CDouble plan,
+                                                              SpfftProcessingUnit* pu);
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_num_threads(SpfftConstPlanR2CDouble plan,
+                                                          int32_t* num_threads);
+/**
+ * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
+ *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
+ *        and leave `*comm` unmodified.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_communicator(SpfftConstPlanR2CDouble plan,
+                                                           SpfftComm* comm, int* has_value);
+
+#ifdef __cplusplus
+}
+#endif

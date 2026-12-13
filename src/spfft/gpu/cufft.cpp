@@ -75,10 +75,12 @@ const char* cufft_result_string(cufftResult res) noexcept {
       return "CUFFT_NOT_IMPLEMENTED";
     case CUFFT_NOT_SUPPORTED:
       return "CUFFT_NOT_SUPPORTED";
+#if defined(CUFFT_VERSION) && (CUFFT_VERSION >= 12000)
     case CUFFT_NVRTC_FAILURE:
       return "CUFFT_NVRTC_FAILURE";
     case CUFFT_NVJITLINK_FAILURE:
       return "CUFFT_NVJITLINK_FAILURE";
+#endif
     default:
       return nullptr;
   }

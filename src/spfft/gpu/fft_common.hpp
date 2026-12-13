@@ -127,6 +127,7 @@ struct Shape {
   bool gap;     // x: the unused x frequencies are [lo, hi)
   bool ranges;  // y and z: compressed map of gap bounds instead of a full index map
   double scale;
+  const void* multiplier = nullptr;  // Forward x: one real factor per space point.
   int first_plane = 0;
   // R2C backward z: lines of the self-conjugate sticks, whose omitted values are the conjugates
   // of the values at -z. -1 if unused.

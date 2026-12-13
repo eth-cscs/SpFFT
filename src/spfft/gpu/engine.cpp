@@ -49,6 +49,12 @@ void GpuEngine<T, R2C>::forward(const Space* input, Complex* output, ScalingType
 }
 
 template <SupportedFloat T, bool R2C>
+void GpuEngine<T, R2C>::backward_multiply_forward(const Complex* input, const T* multiplier,
+                                                  Complex* output, ScalingType scaling) {
+  plan_->backward_multiply_forward(input, multiplier, output, scaling);
+}
+
+template <SupportedFloat T, bool R2C>
 IntType GpuEngine<T, R2C>::device_id() const noexcept {
   return plan_->device_id();
 }

@@ -228,6 +228,31 @@ inline constexpr double default_tol() {
   return std::is_same_v<T, float> ? 1e-5 : 1e-12;
 }
 
+// Compare the combined operation with its three separate steps, including a distinct
+// field on each slab and different coefficients for every batch.
+template <typename T, typename Plan>
+double product_error(Plan& plan, spfft::ScalingType scaling) {
+  using C = std::complex<T>;
+  using Space = std::conditional_t<std::is_same_v<Plan, spfft::PlanR2C<T>>, T, C>;
+  std::vector<C> input(plan.sparse_buffer_size()), result(input.size()), reference(input.size());
+  std::vector<Space> grid(plan.dense_buffer_size());
+  std::vector<T> field(grid.size() / plan.batch_size());
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    input[i] = C(T(i + 1), i % plan.num_local_elements() == 0 ? T(0) : T(-0.3));
+  }
+  for (std::size_t i = 0; i < field.size(); ++i) {
+    field[i] = T(std::cos(0.3 * i + plan.local_z_offset()) + 0.5);
+  }
+  plan.backward(input.data(), grid.data());
+  for (std::size_t i = 0; i < grid.size(); ++i) {
+    grid[i] *= field[i % field.size()];
+  }
+  plan.forward(grid.data(), reference.data(), scaling);
+  plan.backward_multiply_forward(input.data(), field.data(), result.data(), scaling);
+  const std::vector<std::complex<double>> expected(reference.begin(), reference.end());
+  return rel_l2_error_complex(result.data(), expected.data(), result.size());
+}
+
 // Generate C2C sphere indices (either centered or standard, optionally shuffled).
 inline std::vector<spfft::IntType> make_c2c_sphere_indices(int dim_x, int dim_y, int dim_z,
                                                            double radius_frac, bool centered,

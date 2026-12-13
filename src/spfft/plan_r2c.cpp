@@ -49,6 +49,13 @@ void PlanR2C<T>::forward(const T* input, std::complex<T>* output, ScalingType sc
 }
 
 template <SupportedFloat T>
+void PlanR2C<T>::backward_multiply_forward(const std::complex<T>* input, const T* multiplier,
+                                           std::complex<T>* output, ScalingType scaling) {
+  detail::with_memory_alloc_error(
+      [&] { SPFFT_DISPATCH(backward_multiply_forward(input, multiplier, output, scaling)); });
+}
+
+template <SupportedFloat T>
 IntType PlanR2C<T>::batch_size() const noexcept {
   return SPFFT_DISPATCH_CONST(batch_size());
 }

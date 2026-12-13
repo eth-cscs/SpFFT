@@ -108,6 +108,72 @@ public:
     }
   }
 
+  void backward_multiply_forward(const Complex* input, const T* multiplier, Complex* output,
+                                 ScalingType scaling) {
+    auto agreement = transform_agreement(TransformDirection::BackwardMultiplyForward, scaling);
+    std::optional<GpuDeviceGuard> guard;
+    GpuBuffer<T> field;
+    GpuBuffer<Space> grid;
+    GpuBuffer<Complex> work, staging;
+    bool device_input = true, device_output = true;
+    agreement.run([&] {
+      check_scaling(scaling);
+      check_product_buffers(input, multiplier, output);
+      guard.emplace(device_id_);
+      if (sparse_buffer_size_) {
+        device_input = gpu_is_device_pointer(input, device_id_) && sparse_aligned(input);
+        device_output = gpu_is_device_pointer(output, device_id_) && sparse_aligned(output);
+      }
+      if (local_grid_size_ && !gpu_is_device_pointer(multiplier, device_id_) &&
+          num_global_sticks_) {
+        field = alloc_gpu<T>(local_grid_size_);
+      }
+      if (num_global_sticks_) {
+        grid = alloc_gpu<Space>(is_distributed_exchange_ ? dense_buffer_size_ : local_grid_size_);
+      }
+    });
+    if (!num_global_sticks_) {
+      agreement.agree();
+      return;
+    }
+
+    GpuStreamSyncGuard copies(stream_, device_id_);
+    agreement.run([&] {
+      if (!field.empty()) {
+        gpu_memcpy_async(field.data(), multiplier, field.bytes(), kMemcpyDefault, stream_);
+        multiplier = field.data();
+      }
+    });
+    const bool scaled = scaling == ScalingType::Full;
+    if (is_distributed_exchange_) {
+      backward_mpi(input, grid.data(), false, device_input, true, agreement, true);
+      forward_mpi(grid.data(), output, scaled, true, device_output, agreement, multiplier);
+    } else {
+      // Reuse the grid and FFT scratch across batches and both directions.
+      work = alloc_gpu<Complex>(std::max(fft_->backward_work_size(), fft_->forward_work_size()));
+      staging = alloc_gpu<Complex>(device_input && device_output ? 0 : num_local_elements_);
+      for (IntType b = 0; b < batch_size_; ++b) {
+        const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
+        if (!device_input) {
+          gpu_memcpy_async(staging.data(), input + offset, staging.bytes(), kMemcpyDefault,
+                           stream_);
+        }
+        fft_->backward(device_input ? input + offset : staging.data(), grid.data(), work.data(),
+                       false);
+        fft_->forward(grid.data(), device_output ? output + offset : staging.data(), work.data(),
+                      scaled, multiplier);
+        if (!device_output) {
+          gpu_memcpy_async(output + offset, staging.data(), staging.bytes(), kMemcpyDefault,
+                           stream_);
+        }
+      }
+      if (sync_on_return_ || !device_input || !device_output || !field.empty()) {
+        copies.synchronize();
+      }
+    }
+    copies.dismiss();
+  }
+
   void backward(const Complex* input, Space* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
     // reported on all ranks before the next collective call (see RankAgreement).
@@ -417,8 +483,11 @@ private:
   // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
   // RankAgreement).
   void backward_mpi(const Complex* input, Space* output, bool scaled, bool input_on_device,
-                    bool output_on_device, RankAgreement& agreement) {
+                    bool output_on_device, RankAgreement& agreement,
+                    [[maybe_unused]] bool followed_by_forward = false) {
 #ifdef SPFFT_MPI
+    // The combined operation consumes the grid on this stream before returning.
+    const bool wait_for_output = !output_on_device || (sync_on_return_ && !followed_by_forward);
     const MPI_Comm mpi_comm = Access::impl(*comm_)->comm;
     const std::size_t sticks_elems =
         static_cast<std::size_t>(num_local_sticks_) * static_cast<std::size_t>(dim_z_);
@@ -458,7 +527,7 @@ private:
       if (!use_gpu_direct_) {
         h_freq_buf = alloc_pinned<Complex>(sticks_elems);
         h_space_buf = alloc_pinned<Complex>(space_exch_elems);
-        if (space_exch_elems > 0 && !sync_on_return_ && output_on_device) {
+        if (space_exch_elems > 0 && !wait_for_output) {
           h2d_recv_event = GpuEventHandle(device_id_);
         }
       }
@@ -518,7 +587,7 @@ private:
         if (!use_gpu_direct_ && space_exch_elems > 0) {
           gpu_memcpy_async(array1.data(), h_space_buf.data(), space_exch_elems * sizeof(Complex),
                            kMemcpyH2D, stream_);
-          if (!sync_on_return_ && output_on_device && b == batch_size_ - 1) {
+          if (!wait_for_output && b == batch_size_ - 1) {
             h2d_recv_event.record(stream_);
           }
         }
@@ -537,17 +606,19 @@ private:
     }
 
     agreement.run([&] {
-      if (sync_on_return_ || !output_on_device) {
+      if (wait_for_output) {
         gpu_stream_synchronize(stream_);
       } else if (!use_gpu_direct_ && space_exch_elems > 0) {
         // Ensure the final H2D transfer from pinned h_space_buf finished before releasing it.
         h2d_recv_event.synchronize();
       }
     });
-    // Errors after the last exchange are reported on this rank only (as documented), without
-    // another collective call.
-    agreement.finish();
-    copies.dismiss();
+    // On failure leave the copy guard armed. The combined operation reports the
+    // error to all ranks at the next forward exchange.
+    agreement.run([&] { copies.dismiss(); });
+    if (!followed_by_forward) {
+      agreement.finish();
+    }
 #else
     (void)input;
     (void)output;
@@ -561,7 +632,8 @@ private:
   // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
   // RankAgreement).
   void forward_mpi(const Space* input, Complex* output, bool scaled, bool input_on_device,
-                   bool output_on_device, RankAgreement& agreement) {
+                   bool output_on_device, RankAgreement& agreement,
+                   [[maybe_unused]] const T* multiplier = nullptr) {
 #ifdef SPFFT_MPI
     const MPI_Comm mpi_comm = Access::impl(*comm_)->comm;
     const std::size_t sticks_elems =
@@ -620,7 +692,7 @@ private:
                              stream_);
             space_dev = d_space_in.data();
           }
-          fft_->forward_xy(space_dev, array1.data(), array2.data());
+          fft_->forward_xy(space_dev, array1.data(), array2.data(), multiplier);
         }
         if (use_gpu_direct_) {
           gpu_stream_synchronize(stream_);

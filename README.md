@@ -95,6 +95,22 @@ spfft_options_destroy(opts);
 Every C function returns an `SpfftError`; see [`examples/c_api.c`](examples/c_api.c) for a complete
 program with error handling.
 
+## Applying a real field in space
+
+Both C++ plan types support a combined backward transform, pointwise real multiplication
+and forward transform. The plan manages the intermediate grid. The multiplier contains one
+real value per local grid point in `[z][y][x]` order and is shared across batches.
+
+```cpp
+std::vector<double> field(plan.dense_buffer_size() / plan.batch_size(), 1.0);
+std::vector<std::complex<double>> result(plan.sparse_buffer_size());
+plan.backward_multiply_forward(freq.data(), field.data(), result.data(), spfft::ScalingType::Full);
+```
+
+The three buffers must be disjoint. Scaling applies to the forward result only.
+The CPU backend processes one plane per worker. The GPU backend multiplies each sample
+as the forward X transform loads it.
+
 ## Distributed transforms
 
 A distributed plan takes a communicator and the local part of both domains:

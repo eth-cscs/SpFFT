@@ -93,7 +93,7 @@ namespace spfft {
  * library). Device memory must be memory of the plan's device or managed memory; device memory of
  * another GPU throws @c InputError.
  * - If no stream is configured in `Options`, the library manages its own stream and
- * `backward()` / `forward()` synchronize before returning.
+ * all transforms synchronize before returning.
  * - If a stream is explicitly configured (including `nullptr` for the default stream 0), execution
  *   on device pointers is enqueued asynchronously on that stream, with host synchronization for
  *   host I/O pointers and around MPI collectives. Any user-provided stream must remain valid for
@@ -106,7 +106,7 @@ namespace spfft {
  *
  * ## Thread safety & ownership
  *
- * Concurrent `backward()` / `forward()` calls on the same plan instance are not
+ * Concurrent transform calls on the same plan instance are not
  * thread-safe. Distinct plans may be constructed and executed concurrently (for distributed plans,
  * create separate @c Communicator instances; any shared @c Allocator must be thread-safe).
  *
@@ -226,6 +226,26 @@ public:
    * @throws GPUFFTError      If GPU FFT execution fails.
    */
   void forward(const T* input, std::complex<T>* output, ScalingType scaling = ScalingType::None);
+
+  /**
+   * @brief Transform to space, multiply pointwise by a real field, then transform back.
+   *
+   * Equivalent to an unscaled backward(), multiplication, and forward() with @p scaling.
+   * The same field is used for every batch. All buffers must be disjoint and may be null
+   * only when their local size is zero. GPU plans accept host or device pointers.
+   *
+   * @param input Sparse input of sparse_buffer_size() complex elements.
+   * @param multiplier Real field of dim_z_local() * dim_y() * dim_x() elements in [z][y][x] order.
+   * @param output Sparse output of sparse_buffer_size() complex elements.
+   * @param scaling Scaling applied once to the forward result.
+   * @throws InputError For invalid pointers, overlapping buffers or invalid scaling.
+   * @throws MemoryAllocError If scratch allocation fails.
+   * @throws MPIError If an MPI call fails.
+   * @throws GPUError If a GPU runtime error occurs.
+   * @throws GPUFFTError If GPU FFT execution fails.
+   */
+  void backward_multiply_forward(const std::complex<T>* input, const T* multiplier,
+                                 std::complex<T>* output, ScalingType scaling = ScalingType::None);
 
   /** @brief Number of transforms executed in each batch. */
   [[nodiscard]] IntType batch_size() const noexcept;

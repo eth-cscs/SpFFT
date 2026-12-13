@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -203,7 +204,22 @@ protected:
         checked_mul(sparse_buffer_size_, complex_bytes, "SpFFT: Sparse buffer size overflow");
   }
 
-  enum class TransformDirection { Forward, Backward };
+  template <SupportedFloat T>
+  void check_product_buffers(const std::complex<T>* input, const T* multiplier,
+                             std::complex<T>* output) const {
+    const auto sparse = sparse_buffer_size_ * sizeof(std::complex<T>);
+    const auto field = local_grid_size_ * sizeof(T);
+    if ((sparse && (!input || !output)) || (field && !multiplier)) {
+      throw InputError("SpFFT: Non-empty buffers must not be null");
+    }
+    if (buffers_overlap(input, sparse, output, sparse) ||
+        buffers_overlap(input, sparse, multiplier, field) ||
+        buffers_overlap(output, sparse, multiplier, field)) {
+      throw InputError("SpFFT: input, multiplier and output must not overlap");
+    }
+  }
+
+  enum class TransformDirection { Forward, Backward, BackwardMultiplyForward };
 
   // Agreement between the ranks for a transform (see RankAgreement). Active for
   // plans that exchange data between ranks, also when they have no sticks at all, so that a
@@ -212,11 +228,10 @@ protected:
                                                   [[maybe_unused]] ScalingType scaling) const {
 #ifdef SPFFT_MPI
     if (is_distributed_exchange_) {
-      const bool forward = direction == TransformDirection::Forward;
-      RankAgreement agreement(Access::impl(*comm_)->comm,
-                              forward ? "Distributed forward" : "Distributed backward");
-      agreement.expect_equal((forward ? 1 : 0) | (scaling == ScalingType::Full ? 2 : 0),
-                             "SpFFT: Transform direction or scaling differs between MPI ranks");
+      RankAgreement agreement(Access::impl(*comm_)->comm, "Distributed transform");
+      agreement.expect_equal(
+          static_cast<int>(direction) * 2 + (scaling == ScalingType::Full ? 1 : 0),
+          "SpFFT: Transform direction or scaling differs between MPI ranks");
       return agreement;
     }
 #endif

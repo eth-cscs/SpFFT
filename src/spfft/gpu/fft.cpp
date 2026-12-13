@@ -238,7 +238,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     for (Direction* d : {&bwd, &fwd}) {
       for (const Pass& pass : d->pass) {
         if (pass.spectrum_offset) {
-          run_pass(pass, nullptr, roots.data() + pass.spectrum_offset, scratch.data(), 1.0, true);
+          run_pass(pass, nullptr, roots.data() + pass.spectrum_offset, scratch.data(), 1.0);
         }
       }
     }
@@ -676,11 +676,13 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
   }
 
-  void launch_single(const Pass& pass, const void* in, void* out, double scale) const {
+  void launch_single(const Pass& pass, const void* in, void* out, double scale,
+                     const T* multiplier) const {
     const void* indices = pass.map ? pass.map->data() : nullptr;
     const void* twiddles = roots.data() + pass.root_offset;
     Shape layout = pass.shape;
     layout.scale = scale;
+    layout.multiplier = multiplier;
     void* args[] = {&in, &out, &indices, &twiddles, &layout};
     // A long z dimension can exceed the grid y limit of the y pass.
     constexpr int max_planes = 65535;
@@ -698,11 +700,12 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
   }
 
-  void launch_multi(const Pass& pass, const void* in, void* out, Complex* scratch,
-                    double scale) const {
+  void launch_multi(const Pass& pass, const void* in, void* out, Complex* scratch, double scale,
+                    const T* multiplier) const {
     const void* indices = pass.map ? pass.map->data() : nullptr;
     Shape layout = pass.shape;
     layout.scale = scale;
+    layout.multiplier = multiplier;
     const void* chirp = pass.chirp_offset ? roots.data() + pass.chirp_offset : nullptr;
     const int lines = in ? pass.transforms(layout.lines) : 1;
     for (int first = 0; first < lines;) {
@@ -733,14 +736,14 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
 
   // Run a pass from in to out (setup: in == nullptr computes the Bluestein spectrum into out).
   void run_pass(const Pass& pass, const void* in, void* out, Complex* scratch, double scale,
-                bool setup = false) const {
-    if (!setup && (pass.shape.lines == 0 || pass.planes == 0)) {
+                const T* multiplier = nullptr) const {
+    if (in && (pass.shape.lines == 0 || pass.planes == 0)) {
       return;
     }
     if (pass.parts.empty()) {
-      launch_single(pass, in, out, scale);
+      launch_single(pass, in, out, scale, multiplier);
     } else {
-      launch_multi(pass, in, out, scratch, scale);
+      launch_multi(pass, in, out, scratch, scale, multiplier);
     }
   }
 
@@ -809,12 +812,13 @@ std::size_t GpuFft<T, R2C>::forward_work_size() const noexcept {
 }
 
 template <SupportedFloat T, bool R2C>
-void GpuFft<T, R2C>::forward(const Space* input, Complex* output, Complex* work, bool scaled) {
+void GpuFft<T, R2C>::forward(const Space* input, Complex* output, Complex* work, bool scaled,
+                             const T* multiplier) {
   const Impl& m = *impl_;
   const auto& pass = m.fwd.pass;
   Complex* grid = work;
   Complex* scratch = work + m.forward_grid();
-  m.run_pass(pass[0], input, grid, scratch, 1.0);
+  m.run_pass(pass[0], input, grid, scratch, 1.0, multiplier);
   m.run_pass(pass[1], grid, grid, scratch, 1.0);
   m.run_pass(pass[2], grid, output, scratch, m.scale(scaled));
 }
@@ -852,12 +856,13 @@ std::size_t GpuFft<T, R2C>::forward_xy_work_size() const noexcept {
 }
 
 template <SupportedFloat T, bool R2C>
-void GpuFft<T, R2C>::forward_xy(const Space* input, Complex* space_buf, Complex* work) {
+void GpuFft<T, R2C>::forward_xy(const Space* input, Complex* space_buf, Complex* work,
+                                const T* multiplier) {
   const Impl& m = *impl_;
   const auto& pass = m.fwd.pass;
   Complex* grid = work;
   Complex* scratch = work + m.forward_grid();
-  m.run_pass(pass[0], input, grid, scratch, 1.0);
+  m.run_pass(pass[0], input, grid, scratch, 1.0, multiplier);
   m.run_pass(pass[1], grid, space_buf, scratch, 1.0);
 }
 

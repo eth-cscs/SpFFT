@@ -904,6 +904,35 @@ TYPED_TEST(MpiTransformTest, ManyXYPlanesGpu) {
 }
 #endif
 
+TYPED_TEST(MpiTransformTest, BackwardMultiplyForward) {
+  GTEST_MPI_GUARD;
+  using T = TypeParam;
+  auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
+  std::vector<spfft::IntType> idx;
+  if (comm.rank() == comm.size() - 1) {
+    idx = {0, 0, 0, 1, 1, 1, 3, 0, 1};
+  }
+  const auto local = compute_dim_z_local(2, comm.rank(), comm.size(), 0);
+  auto check = [&](const spfft::Options& opts) {
+    spfft::PlanC2C<T> complex_plan(comm, 2, 8, 5, 2, local, idx, opts);
+    spfft::PlanR2C<T> real_plan(comm, 2, 8, 5, 2, local, idx, opts);
+    EXPECT_LT(test_util::product_error<T>(complex_plan, spfft::ScalingType::Full),
+              test_util::default_tol<T>());
+    EXPECT_LT(test_util::product_error<T>(real_plan, spfft::ScalingType::None),
+              test_util::default_tol<T>());
+  };
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(2);
+  check(opts);
+#ifdef SPFFT_GPU
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  for (bool direct : gpu_direct_modes()) {
+    spfft::gpu::set_gpu_direct(opts, direct);
+    check(opts);
+  }
+#endif
+}
+
 TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
   GTEST_MPI_GUARD;
   auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
@@ -1104,8 +1133,12 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
   std::vector<C> back(plan->sparse_buffer_size());
   const auto invalid_scaling = static_cast<spfft::ScalingType>(9);
 
+  std::vector<T> field(plan->dense_buffer_size() / batch, T(1));
   for (int failing_rank : {0, size - 1}) {
     using spfft::InputError;
+    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
+      plan->backward_multiply_forward(sparse.data(), fail ? nullptr : field.data(), back.data());
+    });
     expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
       plan->backward(fail ? nullptr : sparse.data(), dense.data());
     });

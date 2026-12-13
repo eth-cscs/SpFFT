@@ -527,6 +527,39 @@ class GpuTransformTest : public ::testing::Test {};
 using FloatTypes = ::testing::Types<float, double>;
 TYPED_TEST_SUITE(GpuTransformTest, FloatTypes);
 
+TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
+  using T = TypeParam;
+  using C = std::complex<T>;
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  const std::vector<spfft::IntType> idx{0, 0, 0, 1, 1, 1, 3, 0, 1, 1, 1, 2};
+  // Packed real, odd, Bluestein and multi-block x transforms.
+  for (int x : {16, 9, 17, 32768}) {
+    spfft::PlanC2C<T> complex_plan(2, x, 3, 3, idx, opts);
+    spfft::PlanR2C<T> real_plan(2, x, 3, 3, idx, opts);
+    for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
+      EXPECT_LT(test_util::product_error<T>(complex_plan, scale), test_util::default_tol<T>()) << x;
+      EXPECT_LT(test_util::product_error<T>(real_plan, scale), test_util::default_tol<T>()) << x;
+    }
+  }
+  TestStreamGuard stream;
+  spfft::gpu::set_stream(opts, stream.get());
+  spfft::PlanC2C<T> plan(2, 16, 3, 3, idx, opts);
+  std::vector<C> values(plan.sparse_buffer_size(), C(1, 2));
+  std::vector<T> field(plan.dense_buffer_size() / 2, T(-2));
+  TestDeviceBuffer<C> input(values.size()), output(values.size());
+  TestDeviceBuffer<T> multiplier(field.size());
+  input.upload(values, stream.get());
+  multiplier.upload(field, stream.get());
+  plan.backward_multiply_forward(input.data(), multiplier.data(), output.data(),
+                                 spfft::ScalingType::Full);
+  stream.sync();
+  const auto result = output.download();
+  for (auto value : result) {
+    EXPECT_LT(std::abs(value - C(-2, -4)), test_util::default_tol<T>());
+  }
+}
+
 TYPED_TEST(GpuTransformTest, C2CSmallAndUnitDimensions) {
   verify_gpu_c2c_case<TypeParam>(1, 1, 1, 1, {0, 0, 0}, false, true, true);
   verify_gpu_c2c_case<TypeParam>(

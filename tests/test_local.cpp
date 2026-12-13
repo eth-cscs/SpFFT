@@ -352,6 +352,33 @@ class LocalTransformTest : public ::testing::Test {};
 using FloatTypes = ::testing::Types<float, double>;
 TYPED_TEST_SUITE(LocalTransformTest, FloatTypes);
 
+TYPED_TEST(LocalTransformTest, BackwardMultiplyForward) {
+  using T = TypeParam;
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(3);
+  const std::vector<spfft::IntType> idx{0, 0, 0, 1, 1, 1, 3, 0, 1, 1, 1, 2};
+  for (int x : {9, 12}) {
+    spfft::PlanC2C<T> complex_plan(2, x, 5, 7, idx, opts);
+    spfft::PlanR2C<T> real_plan(2, x, 5, 7, idx, opts);
+    for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
+      EXPECT_LT(test_util::product_error<T>(complex_plan, scale), test_util::default_tol<T>());
+      EXPECT_LT(test_util::product_error<T>(real_plan, scale), test_util::default_tol<T>());
+    }
+  }
+  spfft::PlanR2C<T> empty(1, 2, 2, 2, {}, opts);
+  T field[8]{};
+  empty.backward_multiply_forward(nullptr, field, nullptr);
+  spfft::PlanC2C<T> plan(1, 2, 2, 2, std::vector<spfft::IntType>{0, 0, 0}, opts);
+  std::complex<T> in{}, out{};
+  EXPECT_THROW(plan.backward_multiply_forward(&in, nullptr, &out), spfft::InputError);
+  EXPECT_THROW(plan.backward_multiply_forward(&in, field, &in), spfft::InputError);
+  EXPECT_THROW(
+      plan.backward_multiply_forward(&in, field, reinterpret_cast<std::complex<T>*>(field)),
+      spfft::InputError);
+  EXPECT_THROW(plan.backward_multiply_forward(&in, field, &out, static_cast<spfft::ScalingType>(9)),
+               spfft::InputError);
+}
+
 TYPED_TEST(LocalTransformTest, C2CSmallAndUnitDimensions) {
   verify_c2c_case<TypeParam>(1, 1, 1, 1, {0, 0, 0}, 1);
   verify_c2c_case<TypeParam>(2, 1, 5, 7,

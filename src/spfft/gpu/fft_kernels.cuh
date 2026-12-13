@@ -170,6 +170,7 @@ struct Line {
   int dim_x = 0;
   bool ranges = false;
   double scale = 1;
+  const T* multiplier = nullptr;
   int self_conjugate[4] = {-1, -1, -1, -1};
 
   const C* spectrum = nullptr;  // only for the second Bluestein FFT
@@ -187,6 +188,7 @@ struct Line {
     dim_x = s.dim_x;
     ranges = s.ranges;
     scale = s.scale;
+    multiplier = static_cast<const T*>(s.multiplier);
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
       self_conjugate[k] = s.self_conjugate[k];
@@ -296,7 +298,9 @@ struct Line {
     }
     if constexpr (IsReal && Axis == 0) {
       if constexpr (Forward) {
-        return C{reinterpret_cast<const T*>(input)[(long long)line * N + i], T(0)};
+        const long long m = (long long)line * N + i;
+        const T v = reinterpret_cast<const T*>(input)[m];
+        return C{multiplier ? v * multiplier[m] : v, T(0)};
       }
       // Only x >= 0 is stored. After the y and z transforms the omitted negative x frequencies
       // are conjugates in the same row.
@@ -316,9 +320,23 @@ struct Line {
       }
       return v;
     } else if constexpr (Forward) {
-      C v = input[space_index(i)];
+      const long long m = space_index(i);
+      C v = input[m];
       if constexpr (Axis == 0) {
+        if (multiplier) {
+          v.x *= multiplier[m];
+          v.y *= multiplier[m];
+        }
         v.y = -v.y;
+      }
+      return v;
+    } else if constexpr (Axis == 0 && SharedOutput && !SharedInput) {
+      // real_x packs two consecutive real samples into each complex value.
+      const long long m = (long long)line * N + i;
+      C v = input[m];
+      if (multiplier) {
+        v.x *= multiplier[2 * m];
+        v.y *= multiplier[2 * m + 1];
       }
       return v;
     } else if constexpr (Axis == 2) {
@@ -613,6 +631,7 @@ __global__ void __launch_bounds__(
   // output.
   Line<C, 0, H, Threads, Batch, !Forward, false, false, Forward> fft{
       in, out, nullptr, roots, sm, t, lane, row, row < s.lines};
+  fft.multiplier = static_cast<const T*>(s.multiplier);
   fft.lo = H;
   fft.hi = H;
   fft.gap = true;

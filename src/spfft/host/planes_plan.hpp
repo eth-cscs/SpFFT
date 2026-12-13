@@ -101,7 +101,8 @@ public:
       if (num_global_sticks_ > 0) {
         ws = make_workspace();
         // Prepare all FFTW plans for actual pointer alignments before entering parallel regions.
-        prepare_forward_plans(input, ws.blocks.data(), ws.works.data());
+        prepare_forward_plans(input, ws.blocks.data(), ws.works.data(),
+                              dense_buffer_size_ / plane_size_);
       }
     });
     agreement.agree();
@@ -140,7 +141,8 @@ public:
       if (num_global_sticks_ > 0) {
         ws = make_workspace();
         // Prepare all FFTW plans for actual pointer alignments before entering parallel regions.
-        prepare_backward_plans(output, ws.blocks.data(), ws.works.data());
+        prepare_backward_plans(output, ws.blocks.data(), ws.works.data(),
+                               dense_buffer_size_ / plane_size_);
       }
     });
     agreement.agree();
@@ -159,6 +161,94 @@ public:
     } else {
       backward_mpi(input, output, apply_scaling, ws.sticks_t.data(), ws.space_buf.data(),
                    ws.blocks.data(), ws.works.data());
+    }
+  }
+
+  void backward_multiply_forward(const Complex* input, const T* multiplier, Complex* output,
+                                 ScalingType scaling) {
+    auto agreement = transform_agreement(TransformDirection::BackwardMultiplyForward, scaling);
+    Workspace ws;
+    ScopedBuffer<Space> planes;
+    const auto workers = std::min(num_threads_, dim_z_local_);
+    agreement.run([&] {
+      check_scaling(scaling);
+      check_product_buffers(input, multiplier, output);
+      if (num_global_sticks_) {
+        ws = make_workspace();
+        planes = ScopedBuffer<Space>(allocator_, plane_size_ * workers);
+        prepare_backward_plans(planes.data(), ws.blocks.data(), ws.works.data(), workers);
+        prepare_forward_plans(planes.data(), ws.blocks.data(), ws.works.data(), workers);
+      }
+    });
+    agreement.agree();
+    if (!num_global_sticks_) {
+      return;
+    }
+
+    auto* sticks = ws.sticks_t.data();
+    [[maybe_unused]] auto* exchange = ws.space_buf.data();
+    for (IntType b = 0; b < batch_size_; ++b) {
+      const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
+#ifdef SPFFT_OMP
+#pragma omp parallel for if (num_threads_ > 1) num_threads(num_threads_) schedule(static)
+#endif
+      for (IntType k = 0; k < num_blocks(); ++k) {
+        auto* block = ws.blocks.data() + current_thread_id() * block_stride_;
+        run_z_backward_block(k, input + offset, block, sticks, false);
+      }
+#ifdef SPFFT_MPI
+      if (is_distributed_exchange_) {
+        exchange_planes(sticks, exchange, false);
+      }
+#endif
+      // The forward pass writes the same stick positions the backward pass just read.
+      // Each worker needs only one real-space plane, even for a batched transform.
+#ifdef SPFFT_OMP
+#pragma omp parallel for if (workers > 1) num_threads(std::max(1, workers)) schedule(static)
+#endif
+      for (IntType z = 0; z < dim_z_local_; ++z) {
+        const auto t = current_thread_id();
+        auto* work = ws.works.data() + t * work_stride_;
+        auto* plane = planes.data() + t * plane_size_;
+        // Forward x overwrites unoccupied columns too, so reset them on every plane.
+        if (needs_work_zero_) {
+          std::fill_n(work, work_stride_, Complex{});
+        }
+#ifdef SPFFT_MPI
+        if (is_distributed_exchange_) {
+          unpack_mpi_plane(exchange, z, work);
+        } else
+#endif
+        {
+          unpack_local_plane(sticks, z, work);
+        }
+        plan_x_bwd_.execute_prepared(work, plane);
+        const auto* field = multiplier + z * plane_size_;
+        for (std::size_t i = 0; i < plane_size_; ++i) {
+          plane[i] *= field[i];
+        }
+        plan_x_fwd_.execute_prepared(plane, work);
+#ifdef SPFFT_MPI
+        if (is_distributed_exchange_) {
+          pack_mpi_plane(work, z, exchange);
+        } else
+#endif
+        {
+          pack_local_plane(work, z, sticks);
+        }
+      }
+#ifdef SPFFT_MPI
+      if (is_distributed_exchange_) {
+        exchange_planes(sticks, exchange, true);
+      }
+#endif
+#ifdef SPFFT_OMP
+#pragma omp parallel for if (num_threads_ > 1) num_threads(num_threads_) schedule(static)
+#endif
+      for (IntType k = 0; k < num_blocks(); ++k) {
+        auto* block = ws.blocks.data() + current_thread_id() * block_stride_;
+        run_z_forward_block(k, sticks, block, output + offset, scaling == ScalingType::Full);
+      }
     }
   }
 
@@ -531,8 +621,7 @@ private:
                                     1, dim_x_, 1, ld_work_, FFTW_FORWARD);
 
       // Pre-plan out-of-place X transforms for 64-byte aligned space buffers.
-      const std::size_t total_planes =
-          static_cast<std::size_t>(batch_size_) * static_cast<std::size_t>(dim_z_local_);
+      const auto total_planes = dense_buffer_size_ / plane_size_;
       const std::size_t probe_planes = std::min<std::size_t>(total_planes, 16);
       for (std::size_t m = 0; m < probe_planes; ++m) {
         const void* space_probe = alignment_probe(m * plane_size_ * sizeof(Space));
@@ -543,7 +632,8 @@ private:
     }
   }
 
-  void prepare_backward_plans(const Space* output, const Complex* blocks, const Complex* works) {
+  void prepare_backward_plans(const Space* output, const Complex* blocks, const Complex* works,
+                              std::size_t total_planes) {
     if (num_local_sticks_ > 0) {
       for (IntType t = 0; t < num_threads_; ++t) {
         const Complex* blk = blocks + static_cast<std::size_t>(t) * block_stride_;
@@ -553,8 +643,6 @@ private:
       }
     }
     if (dim_z_local_ > 0) {
-      const std::size_t total_planes =
-          static_cast<std::size_t>(batch_size_) * static_cast<std::size_t>(dim_z_local_);
       const std::size_t probe_planes = std::min<std::size_t>(total_planes, 16);
       for (IntType t = 0; t < num_threads_; ++t) {
         const Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
@@ -568,10 +656,9 @@ private:
     }
   }
 
-  void prepare_forward_plans(const Space* input, const Complex* blocks, const Complex* works) {
+  void prepare_forward_plans(const Space* input, const Complex* blocks, const Complex* works,
+                             std::size_t total_planes) {
     if (dim_z_local_ > 0) {
-      const std::size_t total_planes =
-          static_cast<std::size_t>(batch_size_) * static_cast<std::size_t>(dim_z_local_);
       const std::size_t probe_planes = std::min<std::size_t>(total_planes, 16);
       for (IntType t = 0; t < num_threads_; ++t) {
         const Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
@@ -714,6 +801,107 @@ private:
     }
   }
 
+  void unpack_local_plane(const Complex* sticks_t, IntType z, Complex* work) const noexcept {
+    const Complex* row =
+        sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(num_local_sticks_);
+    for (const auto& seg : segments_) {
+      Complex* w = work + seg.pos;
+      if (seg.stick < 0) {
+        for (IntType i = 0; i < seg.len; ++i) {
+          w[i] = Complex{};
+        }
+      } else {
+        const Complex* r = row + seg.stick;
+        for (IntType i = 0; i < seg.len; ++i) {
+          w[i] = r[i];
+        }
+      }
+    }
+    if constexpr (R2C) {
+      plane_symmetry(work);
+    }
+    fft_y(plan_y_bwd_, work);
+  }
+
+  void pack_local_plane(Complex* work, IntType z, Complex* sticks_t) const noexcept {
+    fft_y(plan_y_fwd_, work);
+    Complex* row =
+        sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(num_local_sticks_);
+    for (const auto& seg : segments_) {
+      if (seg.stick < 0) {
+        continue;
+      }
+      const Complex* w = work + seg.pos;
+      Complex* r = row + seg.stick;
+      for (IntType i = 0; i < seg.len; ++i) {
+        r[i] = w[i];
+      }
+    }
+  }
+
+#ifdef SPFFT_MPI
+  void unpack_mpi_plane(const Complex* space_buf, IntType zl, Complex* work) const noexcept {
+    const IntType comm_size = comm_->size();
+    for (const auto& seg : zero_segments_) {
+      Complex* w = work + seg.pos;
+      for (IntType i = 0; i < seg.len; ++i) {
+        w[i] = Complex{};
+      }
+    }
+    for (IntType r = 0; r < comm_size; ++r) {
+      const IntType cnt = rank_stick_counts_[static_cast<std::size_t>(r)];
+      if (cnt == 0) {
+        continue;
+      }
+      const std::size_t pos_off = rank_stick_pos_offset_[static_cast<std::size_t>(r)];
+      const Complex* src_row =
+          space_buf + static_cast<std::size_t>(space_displs_[static_cast<std::size_t>(r)]) +
+          static_cast<std::size_t>(zl) * static_cast<std::size_t>(cnt);
+      const std::size_t* pos = rank_stick_work_pos_.data() + pos_off;
+      for (IntType s = 0; s < cnt; ++s) {
+        work[pos[s]] = src_row[s];
+      }
+    }
+    if constexpr (R2C) {
+      plane_symmetry(work);
+    }
+    fft_y(plan_y_bwd_, work);
+  }
+
+  void pack_mpi_plane(Complex* work, IntType zl, Complex* space_buf) const noexcept {
+    const IntType comm_size = comm_->size();
+    fft_y(plan_y_fwd_, work);
+    for (IntType r = 0; r < comm_size; ++r) {
+      const IntType cnt = rank_stick_counts_[static_cast<std::size_t>(r)];
+      if (cnt == 0) {
+        continue;
+      }
+      const std::size_t pos_off = rank_stick_pos_offset_[static_cast<std::size_t>(r)];
+      Complex* dst_row = space_buf +
+                         static_cast<std::size_t>(space_displs_[static_cast<std::size_t>(r)]) +
+                         static_cast<std::size_t>(zl) * static_cast<std::size_t>(cnt);
+      const std::size_t* pos = rank_stick_work_pos_.data() + pos_off;
+      for (IntType s = 0; s < cnt; ++s) {
+        dst_row[s] = work[pos[s]];
+      }
+    }
+  }
+
+  void exchange_planes(Complex* sticks, Complex* space, bool forward) const {
+    // MPI requires distinct buffers even on ranks with no data.
+    Complex dummy_sticks{}, dummy_space{};
+    if (!sticks) sticks = &dummy_sticks;
+    if (!space) space = &dummy_space;
+    mpi_check(
+        MPI_Alltoallv(forward ? space : sticks, (forward ? space_counts_ : freq_counts_).data(),
+                      (forward ? space_displs_ : freq_displs_).data(), mpi_complex_type_.get(),
+                      forward ? sticks : space, (forward ? freq_counts_ : space_counts_).data(),
+                      (forward ? freq_displs_ : space_displs_).data(), mpi_complex_type_.get(),
+                      Access::impl(*comm_)->comm),
+        "MPI_Alltoallv");
+  }
+#endif
+
   void backward_local(const Complex* input, Space* output, bool apply_scaling, Complex* sticks_t,
                       Complex* blocks, Complex* works) const noexcept {
     const IntType n_blocks = num_blocks();
@@ -750,25 +938,7 @@ private:
 #pragma omp for schedule(static)
 #endif
         for (IntType z = 0; z < dim_z_; ++z) {
-          const Complex* row =
-              sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(num_local_sticks_);
-          for (const auto& seg : segments_) {
-            Complex* w = work + seg.pos;
-            if (seg.stick < 0) {
-              for (IntType i = 0; i < seg.len; ++i) {
-                w[i] = Complex{};
-              }
-            } else {
-              const Complex* r = row + seg.stick;
-              for (IntType i = 0; i < seg.len; ++i) {
-                w[i] = r[i];
-              }
-            }
-          }
-          if constexpr (R2C) {
-            plane_symmetry(work);
-          }
-          fft_y(plan_y_bwd_, work);
+          unpack_local_plane(sticks_t, z, work);
           plan_x_bwd_.execute_prepared(work, batch_out + static_cast<std::size_t>(z) * plane_size_);
         }
       }
@@ -799,19 +969,7 @@ private:
         for (IntType z = 0; z < dim_z_; ++z) {
           plan_x_fwd_.execute_prepared(
               const_cast<Space*>(batch_in) + static_cast<std::size_t>(z) * plane_size_, work);
-          fft_y(plan_y_fwd_, work);
-          Complex* row =
-              sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(num_local_sticks_);
-          for (const auto& seg : segments_) {
-            if (seg.stick < 0) {
-              continue;
-            }
-            const Complex* w = work + seg.pos;
-            Complex* r = row + seg.stick;
-            for (IntType i = 0; i < seg.len; ++i) {
-              r[i] = w[i];
-            }
-          }
+          pack_local_plane(work, z, sticks_t);
         }
 
 #ifdef SPFFT_OMP
@@ -828,8 +986,6 @@ private:
                     Complex* space_buf, Complex* blocks, Complex* works) const {
 #ifdef SPFFT_MPI
     const IntType n_blocks = num_blocks();
-    const IntType comm_size = comm_->size();
-    const MPI_Comm mpi_comm = Access::impl(*comm_)->comm;
     const std::size_t work_plane_elems =
         static_cast<std::size_t>(dim_y_) * static_cast<std::size_t>(ld_work_);
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
@@ -846,12 +1002,6 @@ private:
                     Complex{});
       }
     }
-
-    // Distinct dummies for empty buffers: MPI rejects aliased send and receive buffers.
-    Complex dummy_send{};
-    Complex dummy_recv{};
-    const Complex* send_ptr = (num_local_sticks_ > 0) ? sticks_t : &dummy_send;
-    Complex* recv_ptr = (dim_z_local_ > 0) ? space_buf : &dummy_recv;
 
     for (IntType batch = 0; batch < batch_size_; ++batch) {
       if (num_local_sticks_ > 0) {
@@ -873,10 +1023,7 @@ private:
       }
 
       // Exchange [dim_z][num_local_sticks] -> [src_rank][dim_z_local][num_sticks(src_rank)].
-      mpi_check(MPI_Alltoallv(send_ptr, freq_counts_.data(), freq_displs_.data(),
-                              mpi_complex_type_.get(), recv_ptr, space_counts_.data(),
-                              space_displs_.data(), mpi_complex_type_.get(), mpi_comm),
-                "MPI_Alltoallv");
+      exchange_planes(sticks_t, space_buf, false);
 
       if (dim_z_local_ > 0) {
         Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
@@ -890,30 +1037,7 @@ private:
 #pragma omp for schedule(static)
 #endif
           for (IntType zl = 0; zl < dim_z_local_; ++zl) {
-            for (const auto& seg : zero_segments_) {
-              Complex* w = work + seg.pos;
-              for (IntType i = 0; i < seg.len; ++i) {
-                w[i] = Complex{};
-              }
-            }
-            for (IntType r = 0; r < comm_size; ++r) {
-              const IntType cnt = rank_stick_counts_[static_cast<std::size_t>(r)];
-              if (cnt == 0) {
-                continue;
-              }
-              const std::size_t pos_off = rank_stick_pos_offset_[static_cast<std::size_t>(r)];
-              const Complex* src_row =
-                  space_buf + static_cast<std::size_t>(space_displs_[static_cast<std::size_t>(r)]) +
-                  static_cast<std::size_t>(zl) * static_cast<std::size_t>(cnt);
-              const std::size_t* pos = rank_stick_work_pos_.data() + pos_off;
-              for (IntType s = 0; s < cnt; ++s) {
-                work[pos[s]] = src_row[s];
-              }
-            }
-            if constexpr (R2C) {
-              plane_symmetry(work);
-            }
-            fft_y(plan_y_bwd_, work);
+            unpack_mpi_plane(space_buf, zl, work);
             plan_x_bwd_.execute_prepared(work,
                                          batch_out + static_cast<std::size_t>(zl) * plane_size_);
           }
@@ -935,15 +1059,7 @@ private:
                    Complex* space_buf, Complex* blocks, Complex* works) const {
 #ifdef SPFFT_MPI
     const IntType n_blocks = num_blocks();
-    const IntType comm_size = comm_->size();
-    const MPI_Comm mpi_comm = Access::impl(*comm_)->comm;
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
-
-    // Distinct dummies for empty buffers: MPI rejects aliased send and receive buffers.
-    Complex dummy_send{};
-    Complex dummy_recv{};
-    const Complex* send_ptr = (dim_z_local_ > 0) ? space_buf : &dummy_send;
-    Complex* recv_ptr = (num_local_sticks_ > 0) ? sticks_t : &dummy_recv;
 
     for (IntType batch = 0; batch < batch_size_; ++batch) {
       if (dim_z_local_ > 0) {
@@ -960,30 +1076,13 @@ private:
           for (IntType zl = 0; zl < dim_z_local_; ++zl) {
             plan_x_fwd_.execute_prepared(
                 const_cast<Space*>(batch_in) + static_cast<std::size_t>(zl) * plane_size_, work);
-            fft_y(plan_y_fwd_, work);
-            for (IntType r = 0; r < comm_size; ++r) {
-              const IntType cnt = rank_stick_counts_[static_cast<std::size_t>(r)];
-              if (cnt == 0) {
-                continue;
-              }
-              const std::size_t pos_off = rank_stick_pos_offset_[static_cast<std::size_t>(r)];
-              Complex* dst_row =
-                  space_buf + static_cast<std::size_t>(space_displs_[static_cast<std::size_t>(r)]) +
-                  static_cast<std::size_t>(zl) * static_cast<std::size_t>(cnt);
-              const std::size_t* pos = rank_stick_work_pos_.data() + pos_off;
-              for (IntType s = 0; s < cnt; ++s) {
-                dst_row[s] = work[pos[s]];
-              }
-            }
+            pack_mpi_plane(work, zl, space_buf);
           }
         }
       }
 
       // Exchange [dst_rank][dim_z_local][num_sticks(dst_rank)] -> [dim_z][num_local_sticks].
-      mpi_check(MPI_Alltoallv(send_ptr, space_counts_.data(), space_displs_.data(),
-                              mpi_complex_type_.get(), recv_ptr, freq_counts_.data(),
-                              freq_displs_.data(), mpi_complex_type_.get(), mpi_comm),
-                "MPI_Alltoallv");
+      exchange_planes(sticks_t, space_buf, true);
 
       if (num_local_sticks_ > 0) {
         Complex* batch_out = output + static_cast<std::size_t>(batch) *

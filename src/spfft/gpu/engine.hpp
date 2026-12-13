@@ -48,6 +48,8 @@ public:
   GpuEngine& operator=(GpuEngine&&) noexcept;
 
   void backward(const Complex* input, Space* output, ScalingType scaling);
+  void backward_multiply_forward(const Complex* input, const T* multiplier, Complex* output,
+                                 ScalingType scaling);
   void forward(const Space* input, Complex* output, ScalingType scaling);
 
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept { return ProcessingUnit::GPU; }

@@ -83,7 +83,8 @@ public:
   [[nodiscard]] std::size_t backward_work_size() const noexcept;
   void backward(const Complex* input, Space* output, Complex* work, bool scaled);
   [[nodiscard]] std::size_t forward_work_size() const noexcept;
-  void forward(const Space* input, Complex* output, Complex* work, bool scaled);
+  void forward(const Space* input, Complex* output, Complex* work, bool scaled,
+               const T* multiplier = nullptr);
 
   // Distributed plans: the stages of one batch. The inputs are not modified.
   [[nodiscard]] std::size_t backward_z_work_size() const noexcept;
@@ -91,7 +92,8 @@ public:
   [[nodiscard]] std::size_t backward_xy_work_size() const noexcept;
   void backward_xy(const Complex* space_buf, Space* output, Complex* work);
   [[nodiscard]] std::size_t forward_xy_work_size() const noexcept;
-  void forward_xy(const Space* input, Complex* space_buf, Complex* work);
+  void forward_xy(const Space* input, Complex* space_buf, Complex* work,
+                  const T* multiplier = nullptr);
   [[nodiscard]] std::size_t forward_z_work_size() const noexcept;
   void forward_z(const Complex* freq_buf, Complex* output, Complex* work, bool scaled);
 

@@ -49,10 +49,11 @@ $ ctest --preset cuda
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
 at installed packages via `CMAKE_PREFIX_PATH` or `GTest_ROOT`.
 
-For CUDA, `CMAKE_CUDA_ARCHITECTURES` defaults to `all-major`. The GPU FFT kernels of common
-lengths are compiled ahead of time for each listed architecture (the others at plan creation with
-NVRTC), so each architecture adds build time and library size. The `cuda` preset uses `native`
-instead.
+For CUDA, SpFFT defaults to `CMAKE_CUDA_ARCHITECTURES=native`, targeting the GPUs visible
+during configuration. When building without a GPU or targeting other machines, set the target
+architectures explicitly, for example `-DCMAKE_CUDA_ARCHITECTURES="80;90"`. Each additional
+architecture increases build time and library size because common FFT lengths are compiled
+ahead of time. Other lengths are compiled with NVRTC at plan creation.
 
 ## Using SpFFT from CMake
 

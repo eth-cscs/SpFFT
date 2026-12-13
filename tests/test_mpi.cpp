@@ -1122,8 +1122,13 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
       // Aliased input and output
       plan->backward(fail ? reinterpret_cast<const C*>(dense.data()) : sparse.data(), dense.data());
     });
-    // Valid but differing scaling types: InputError on all ranks.
+    // Valid but differing directions or scaling types: InputError on all ranks.
     if (size > 1) {
+      if (rank == failing_rank) {
+        EXPECT_THROW(plan->forward(dense.data(), back.data()), InputError);
+      } else {
+        EXPECT_THROW(plan->backward(sparse.data(), dense.data()), InputError);
+      }
       const auto scaling =
           rank == failing_rank ? spfft::ScalingType::None : spfft::ScalingType::Full;
       EXPECT_THROW(plan->backward(sparse.data(), dense.data(), scaling), InputError);
@@ -1158,8 +1163,7 @@ TYPED_TEST(MpiTransformTest, TransformFailureOnOneRank) {
 #endif
 }
 
-// Local creation failures on one rank, and a processing unit (engine) that differs between the
-// ranks, fail the creation on all ranks instead of deadlocking or exchanging inconsistently.
+// Local creation failures and incompatible plans must fail creation on all ranks.
 TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   GTEST_MPI_GUARD;
   auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
@@ -1183,6 +1187,17 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   EXPECT_EQ(err, SPFFT_INPUT_ERROR);
   EXPECT_EQ(plan, nullptr);
   EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
+
+  if (size > 1) {
+    // Empty indices are valid for both transform types, so only the plan type differs.
+    if (rank == 0) {
+      EXPECT_THROW(spfft::PlanR2C<double>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
+      EXPECT_THROW(spfft::PlanC2C<float>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
+    } else {
+      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
+      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
+    }
+  }
 
 #ifdef SPFFT_GPU
   if (size > 1) {

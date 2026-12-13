@@ -305,9 +305,16 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
 
     // An even x of a direct half-length FFT packs adjacent real samples into the two lanes.
     // Odd, Bluestein and multi-block x use real I/O on a full complex FFT.
+    // Packing requires the single-block real_x kernel. Include its shared-memory padding
+    // in both the packing decision and the kernel selection below.
+    const auto needs_multi_block = [&](int length) {
+      return static_cast<std::size_t>(gpu_fft::line_stride(length, sizeof(Complex))) *
+                 complex_bytes >
+             limits.shared_optin;
+    };
     const int half_x = dim_x / 2;
     const bool packed = R2C && dim_x >= 4 && dim_x % 2 == 0 && Factors(half_x).remainder == 1 &&
-                        static_cast<std::size_t>(half_x) * complex_bytes <= limits.shared_optin;
+                        !needs_multi_block(half_x);
     const int dims[] = {packed ? half_x : dim_x, dim_y, dim_z};
     int lengths[3];
     for (int a = 0; a < 3; ++a) {
@@ -521,9 +528,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       const bool real_packed = a == 0 && packed;
       const bool blue = length != n;
       const int bytes = static_cast<int>(complex_bytes);
-      const bool multi =
-          static_cast<std::size_t>(gpu_fft::line_stride(length, bytes)) * complex_bytes >
-          limits.shared_optin;
+      const bool multi = needs_multi_block(length);
       Pass& pass = d.pass[a];
       pass.paired = R2C && !forward && a == 0 && dim_x % 2 == 1;
       pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);

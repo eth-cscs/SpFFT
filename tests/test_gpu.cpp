@@ -663,6 +663,15 @@ TYPED_TEST(GpuTransformTest, C2CManyPlanes) {
                                  false, true, false);
 }
 
+// On GH200, the half-length double-precision FFT fits in one block before padding
+// but needs multiple blocks after padding. Check both directions against the reference.
+TEST(GpuEdgeAndOptions, R2CPaddedHalfLength) {
+  for (int n : {27648, 28800}) {
+    SCOPED_TRACE(n);
+    verify_gpu_r2c_case<double>(1, n, 1, 1, 0.6, true, true, false, true, false, true, true);
+  }
+}
+
 TYPED_TEST(GpuTransformTest, R2CSmallAndUnitDimensions) {
   verify_gpu_r2c_case<TypeParam>(1, 1, 1, 1, 1.5, false, true, false, false, false, true, true);
   verify_gpu_r2c_case<TypeParam>(2, 1, 5, 7, 1.5, true, true, false, true, true, true, true);

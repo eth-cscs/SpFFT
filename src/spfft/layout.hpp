@@ -203,13 +203,21 @@ protected:
         checked_mul(sparse_buffer_size_, complex_bytes, "SpFFT: Sparse buffer size overflow");
   }
 
-  // Agreement between the ranks for a transform named operation (see RankAgreement). Active for
+  enum class TransformDirection { Forward, Backward };
+
+  // Agreement between the ranks for a transform (see RankAgreement). Active for
   // plans that exchange data between ranks, also when they have no sticks at all, so that a
   // failure on one rank fails the transform on all.
-  [[nodiscard]] RankAgreement transform_agreement([[maybe_unused]] const char* operation) const {
+  [[nodiscard]] RankAgreement transform_agreement([[maybe_unused]] TransformDirection direction,
+                                                  [[maybe_unused]] ScalingType scaling) const {
 #ifdef SPFFT_MPI
     if (is_distributed_exchange_) {
-      return RankAgreement(Access::impl(*comm_)->comm, operation);
+      const bool forward = direction == TransformDirection::Forward;
+      RankAgreement agreement(Access::impl(*comm_)->comm,
+                              forward ? "Distributed forward" : "Distributed backward");
+      agreement.expect_equal((forward ? 1 : 0) | (scaling == ScalingType::Full ? 2 : 0),
+                             "SpFFT: Transform direction or scaling differs between MPI ranks");
+      return agreement;
     }
 #endif
     return {};

@@ -75,10 +75,8 @@ if(SPFFT_CUDA)
   # enable_language(CUDA) initializes CMAKE_CUDA_ARCHITECTURES from the CUDAARCHS environment
   # variable, which takes precedence over the default below.
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND "$ENV{CUDAARCHS}" STREQUAL "")
-    # Portable default. The FFT kernels of common lengths are compiled ahead of time for each
-    # architecture (the others with NVRTC at plan creation), so every listed architecture adds to
-    # the build time and the library size. Use "native" for local development builds (see
-    # CMakePresets.json).
+    # Target visible GPUs by default. Each additional architecture requires another copy
+    # of the ahead-of-time FFT kernels for common lengths.
     set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures")
   endif()
   enable_language(CUDA)

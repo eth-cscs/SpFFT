@@ -63,9 +63,7 @@ public:
   void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
     // reported on all ranks before the next collective call (see RankAgreement).
-    RankAgreement agreement = transform_agreement("Distributed forward");
-    agreement.expect_equal(static_cast<int>(scaling),
-                           "SpFFT: ScalingType differs between MPI ranks");
+    RankAgreement agreement = transform_agreement(TransformDirection::Forward, scaling);
     std::optional<GpuDeviceGuard> guard;
     bool input_on_device = true;
     bool output_on_device = true;
@@ -113,9 +111,7 @@ public:
   void backward(const Complex* input, Space* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
     // reported on all ranks before the next collective call (see RankAgreement).
-    RankAgreement agreement = transform_agreement("Distributed backward");
-    agreement.expect_equal(static_cast<int>(scaling),
-                           "SpFFT: ScalingType differs between MPI ranks");
+    RankAgreement agreement = transform_agreement(TransformDirection::Backward, scaling);
     std::optional<GpuDeviceGuard> guard;
     bool input_on_device = true;
     bool output_on_device = true;

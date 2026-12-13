@@ -90,7 +90,7 @@ template <SupportedFloat T, bool R2C, typename... Args>
 }
 
 // Distributed plans: the selection fails on all ranks if it fails on any, or if the ranks select
-// different engines (their exchanges differ), before the collective calls of the engine
+// incompatible plans (their exchanges differ), before the collective calls of the engine
 // construction.
 template <SupportedFloat T, bool R2C, typename... Args>
 [[nodiscard]] Engine<T, R2C> make_engine(const Options& opts, const Communicator& comm,
@@ -99,9 +99,10 @@ template <SupportedFloat T, bool R2C, typename... Args>
 #ifdef SPFFT_MPI
   RankAgreement agreement(Access::impl(comm)->comm, "Distributed plan creation");
   agreement.run([&] { gpu = select_gpu(opts); });
-  agreement.expect_equal(gpu ? 1 : 0,
-                         "SpFFT: The processing unit (host or GPU) of a distributed "
-                         "plan differs between MPI ranks");
+  // Compare all three properties in the existing collective, before interpreting stick keys.
+  const int plan_type = (gpu ? 1 : 0) | (R2C ? 2 : 0) | (std::same_as<T, double> ? 4 : 0);
+  agreement.expect_equal(
+      plan_type, "SpFFT: Processing unit, transform type or precision differs between MPI ranks");
   agreement.agree();
 #else
   gpu = select_gpu(opts);

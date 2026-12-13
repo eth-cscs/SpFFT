@@ -84,9 +84,7 @@ public:
   void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
     // agree on its outcome there.
-    RankAgreement agreement = transform_agreement("Distributed forward");
-    agreement.expect_equal(static_cast<int>(scaling),
-                           "SpFFT: ScalingType differs between MPI ranks");
+    RankAgreement agreement = transform_agreement(TransformDirection::Forward, scaling);
     Workspace ws;
     agreement.run([&] {
       check_scaling(scaling);
@@ -125,9 +123,7 @@ public:
   void backward(const Complex* input, Space* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
     // agree on its outcome there.
-    RankAgreement agreement = transform_agreement("Distributed backward");
-    agreement.expect_equal(static_cast<int>(scaling),
-                           "SpFFT: ScalingType differs between MPI ranks");
+    RankAgreement agreement = transform_agreement(TransformDirection::Backward, scaling);
     Workspace ws;
     agreement.run([&] {
       check_scaling(scaling);

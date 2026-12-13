@@ -79,7 +79,7 @@ if(SPFFT_CUDA)
     # architecture (the others with NVRTC at plan creation), so every listed architecture adds to
     # the build time and the library size. Use "native" for local development builds (see
     # CMakePresets.json).
-    set(CMAKE_CUDA_ARCHITECTURES all-major CACHE STRING "CUDA architectures")
+    set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures")
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)

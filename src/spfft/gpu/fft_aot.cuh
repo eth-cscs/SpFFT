@@ -26,23 +26,23 @@ const void* specialized(int band) {
   return reinterpret_cast<const void*>(fn);
 }
 
-template <class C, int Axis, int N, bool Forward, bool IsReal>
+template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply = false>
 const void* select_kernel(int band) {
   if constexpr (IsReal && Axis == 0 && N % 2 == 0) {
-    return reinterpret_cast<const void*>(real_x<C, N / 2, Forward>);
-  } else if constexpr (IsReal) {
-    return reinterpret_cast<const void*>(stockham<C, Axis, N, 0, Forward, true>);
+    return reinterpret_cast<const void*>(real_x<C, N / 2, Forward, Multiply>);
+  } else if constexpr (IsReal || Multiply) {
+    return reinterpret_cast<const void*>(stockham<C, Axis, N, 0, Forward, IsReal, Multiply>);
   } else {
     return specialized<C, Axis, N, Forward>(band);
   }
 }
 
-template <class C, int Axis, bool Forward, bool IsReal>
+template <class C, int Axis, bool Forward, bool IsReal, bool Multiply = false>
 const void* select_length(int n, int band) {
   switch (n) {
 #define SPFFT_FFT_LENGTH(N) \
   case N:                   \
-    return select_kernel<C, Axis, N, Forward, IsReal>(band)
+    return select_kernel<C, Axis, N, Forward, IsReal, Multiply>(band)
     SPFFT_FFT_LENGTH(32);
     SPFFT_FFT_LENGTH(64);
     SPFFT_FFT_LENGTH(90);

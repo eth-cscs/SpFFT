@@ -127,6 +127,7 @@ if(SPFFT_GPU)
     spfft/gpu/fft_aot_fp32_forward.cu
     spfft/gpu/fft_aot_fp64_backward.cu
     spfft/gpu/fft_aot_fp64_forward.cu
+    spfft/gpu/fft_aot_multiply.cu
   )
   target_sources(spfft_gpu PRIVATE ${_spfft_aot_sources})
   # The kernel sources, compiled at runtime for the lengths without precompiled kernels.

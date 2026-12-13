@@ -10,6 +10,10 @@ namespace spfft::detail::gpu_fft {
 [[nodiscard]] const void* precompiled(int axis, int n, int band, bool fp64, bool forward,
                                       bool real);
 
+// Forward x with a real field. Kept in its own translation unit so the extra
+// instantiations do not affect code generation for standalone transforms.
+[[nodiscard]] const void* precompiled_multiply_x(int n, bool fp64, bool real);
+
 namespace aot {
 // precompiled() of one precision and direction each (gpu/fft_aot_*.cu).
 [[nodiscard]] const void* precompiled_fp32_backward(int axis, int n, int band, bool real);

@@ -152,7 +152,8 @@ __device__ __forceinline__ void butterfly(C* a) {
 // SharedInput / SharedOutput: the first stage reads, the last stage writes the shared tile
 // instead of global memory (Bluestein, multi-block and packed real transforms).
 template <class C, int Axis, int N, int Threads, int Batch, bool SharedInput = false,
-          bool Forward = false, bool IsReal = false, bool SharedOutput = SharedInput>
+          bool Forward = false, bool IsReal = false, bool SharedOutput = SharedInput,
+          bool Multiply = false>
 struct Line {
   using T = Real<C>;
 
@@ -188,7 +189,7 @@ struct Line {
     dim_x = s.dim_x;
     ranges = s.ranges;
     scale = s.scale;
-    multiplier = static_cast<const T*>(s.multiplier);
+    if constexpr (Multiply) multiplier = static_cast<const T*>(s.multiplier);
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
       self_conjugate[k] = s.self_conjugate[k];
@@ -299,8 +300,9 @@ struct Line {
     if constexpr (IsReal && Axis == 0) {
       if constexpr (Forward) {
         const long long m = (long long)line * N + i;
-        const T v = reinterpret_cast<const T*>(input)[m];
-        return C{multiplier ? v * multiplier[m] : v, T(0)};
+        T v = reinterpret_cast<const T*>(input)[m];
+        if constexpr (Multiply) v *= multiplier[m];
+        return C{v, T(0)};
       }
       // Only x >= 0 is stored. After the y and z transforms the omitted negative x frequencies
       // are conjugates in the same row.
@@ -323,22 +325,19 @@ struct Line {
       const long long m = space_index(i);
       C v = input[m];
       if constexpr (Axis == 0) {
-        if (multiplier) {
+        if constexpr (Multiply) {
           v.x *= multiplier[m];
           v.y *= multiplier[m];
         }
         v.y = -v.y;
       }
       return v;
-    } else if constexpr (Axis == 0 && SharedOutput && !SharedInput) {
-      // real_x packs two consecutive real samples into each complex value.
+    } else if constexpr (Multiply && Axis == 0 && SharedOutput && !SharedInput) {
+      // real_x packs consecutive samples. Keep ordinary loads on the original
+      // frequency_index path below to preserve code generation for standalone FFTs.
       const long long m = (long long)line * N + i;
-      C v = input[m];
-      if (multiplier) {
-        v.x *= multiplier[2 * m];
-        v.y *= multiplier[2 * m + 1];
-      }
-      return v;
+      const C v = input[m];
+      return C{v.x * multiplier[2 * m], v.y * multiplier[2 * m + 1]};
     } else if constexpr (Axis == 2) {
       long long m = frequency_index(i);
       if constexpr (IsReal) {
@@ -510,7 +509,8 @@ __device__ __forceinline__ void stages(F& line) {
 // Direct Stockham FFT of length N along Axis, Batch lines per block. Band != 0 specializes the
 // backward x pass for a known zero band of the frequencies (1: half_band(N) wide on both sides, 2:
 // the typical wave-function band N / 4).
-template <class C, int Axis, int N, int Band, bool Forward = false, bool IsReal = false>
+template <class C, int Axis, int N, int Band, bool Forward = false, bool IsReal = false,
+          bool Multiply = false>
 __global__ void __launch_bounds__(
     Geometry(Axis, N, sizeof(C)).threads* Geometry(Axis, N, sizeof(C)).batch)
     stockham(const C* in, C* out, const int* map, const C* roots, Shape s) {
@@ -526,8 +526,8 @@ __global__ void __launch_bounds__(
   // pass, in either transform direction.
   const int block = Axis == 0 ? gridDim.x - 1 - blockIdx.x : blockIdx.x;
   const int l = block * Batch + lane;
-  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal> f{in, out,  map, roots,      sm,
-                                                             t,  lane, l,   l < s.lines};
+  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal, false, Multiply> f{
+      in, out, map, roots, sm, t, lane, l, l < s.lines};
   f.set_shape(s);
   f.plane_index = s.first_plane + blockIdx.y;
   f.select_rows(s.lines);
@@ -549,7 +549,8 @@ __global__ void __launch_bounds__(
 // 2N - 1 in one shared tile. Conjugating the inputs implements the negative-sign transform without
 // a second butterfly family. The table holds the stage twiddles, N chirps and M spectral
 // coefficients.
-template <class C, int Axis, int N, int M, bool Forward = false, bool IsReal = false>
+template <class C, int Axis, int N, int M, bool Forward = false, bool IsReal = false,
+          bool Multiply = false>
 __global__ void __launch_bounds__(
     Geometry(Axis, M, sizeof(C)).threads* Geometry(Axis, M, sizeof(C)).batch)
     bluestein(const C* in, C* out, const int* map, const C* roots, Shape s) {
@@ -567,8 +568,8 @@ __global__ void __launch_bounds__(
   const int lane = interleave ? id % Batch : id / Threads;
   const int l = blockIdx.x * Batch + lane;
   // Sparse addressing and output strides use N. Only the FFT tile uses M.
-  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal> io{in, out,  map, roots,      sm,
-                                                              t,  lane, l,   l < s.lines};
+  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal, false, Multiply> io{
+      in, out, map, roots, sm, t, lane, l, l < s.lines};
   io.set_shape(s);
   io.plane_index = s.first_plane + blockIdx.y;
   io.select_rows(s.lines);
@@ -614,7 +615,7 @@ __global__ void __launch_bounds__(
 // A length-2H real transform along x through a length-H complex FFT. The real and imaginary
 // lanes carry the even and odd samples. The grid holds only the nonnegative x frequencies, with a
 // separate Nyquist slot when requested.
-template <class C, int H, bool Forward>
+template <class C, int H, bool Forward, bool Multiply = false>
 __global__ void __launch_bounds__(
     Geometry(0, H, sizeof(C)).threads* Geometry(0, H, sizeof(C)).batch)
     real_x(const C* in, C* out, const int* map, const C* roots, Shape s) {
@@ -629,9 +630,9 @@ __global__ void __launch_bounds__(
   // Forward reads packed samples in the first butterfly and leaves the spectrum in shared memory.
   // Backward starts with a shared spectrum and writes the final butterfly directly into the real
   // output.
-  Line<C, 0, H, Threads, Batch, !Forward, false, false, Forward> fft{
+  Line<C, 0, H, Threads, Batch, !Forward, false, false, Forward, Multiply> fft{
       in, out, nullptr, roots, sm, t, lane, row, row < s.lines};
-  fft.multiplier = static_cast<const T*>(s.multiplier);
+  if constexpr (Multiply) fft.multiplier = static_cast<const T*>(s.multiplier);
   fft.lo = H;
   fft.hi = H;
   fft.gap = true;

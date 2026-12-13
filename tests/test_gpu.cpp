@@ -533,8 +533,9 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   const std::vector<spfft::IntType> idx{0, 0, 0, 1, 1, 1, 3, 0, 1, 1, 1, 2};
-  // Packed real, odd, Bluestein and multi-block x transforms.
-  for (int x : {16, 9, 17, 32768}) {
+  // Precompiled even and odd rows, runtime-compiled direct and Bluestein rows,
+  // and multi-block transforms with and without a chirp.
+  for (int x : {128, 125, 16, 9, 17, 32768, 16381}) {
     spfft::PlanC2C<T> complex_plan(2, x, 3, 3, idx, opts);
     spfft::PlanR2C<T> real_plan(2, x, 3, 3, idx, opts);
     for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {

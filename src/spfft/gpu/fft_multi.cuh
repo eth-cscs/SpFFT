@@ -13,7 +13,7 @@ namespace spfft::detail::gpu_fft {
 // phase: 0 direct, 1 chirped forward, 2 spectral product and inverse, -1 a null chirped input
 // that generates the normalized spectrum during setup.
 template <class C, int Axis, int N, int L, int P, int R, int Batch, bool Forward,
-          bool IsReal = false>
+          bool IsReal = false, bool Multiply = false>
 __global__ void multi(const C* src, C* dst, const int* map, const C* roots, const C* chirp, Shape s,
                       int first_line, int phase) {
   using T = Real<C>;
@@ -36,8 +36,8 @@ __global__ void multi(const C* src, C* dst, const int* map, const C* roots, cons
   }
   extern __shared__ double2 tile[];
   auto sm = reinterpret_cast<C*>(tile);
-  Line<C, Axis, N, Threads, 1, false, Forward, IsReal> io{src, dst, map,  roots, sm,
-                                                          t,   0,   line, true};
+  Line<C, Axis, N, Threads, 1, false, Forward, IsReal, false, Multiply> io{
+      src, dst, map, roots, sm, t, 0, line, true};
   io.set_shape(s);
   io.plane_index = plane;
   io.select_rows(s.lines);

@@ -550,7 +550,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         std::copy(std::begin(conj_lines), std::end(conj_lines), pass.shape.self_conjugate);
       }
       const std::string args = precision + "," + std::to_string(a) + "," + std::to_string(n) + ",";
-      const std::string suffix = "," + direction + (real_axis ? ",true>" : ",false>");
+      const std::string suffix = "," + direction + (real_axis ? ",true" : ",false");
       const int prev = static_cast<int>(std::find(dims, dims + a, n) - dims);
       const bool reuse = prev < a;
       if (multi) {
@@ -561,9 +561,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
           // Adjacent lanes handle adjacent subtransforms to coalesce global accesses. Keep the
           // tile below 2048 complex values.
           const int group = r <= 512 ? 4 : 2;
-          part.expression = "&spfft::detail::gpu_fft::multi<" + args + std::to_string(length) +
-                            "," + std::to_string(prefix) + "," + std::to_string(r) + "," +
-                            std::to_string(group) + suffix;
+          const auto expression = "&spfft::detail::gpu_fft::multi<" + args +
+                                  std::to_string(length) + "," + std::to_string(prefix) + "," +
+                                  std::to_string(r) + "," + std::to_string(group) + suffix;
+          part.expression = expression + ">";
           part.blocks = (length / r + group - 1) / group;
           part.threads = group * ((r + 3) / 4);
           part.shared = group * r * static_cast<int>(complex_bytes);
@@ -572,6 +573,11 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
           } else {
             part.root_offset = roots_host.size();
             append_twiddles<T>(r, roots_host);
+          }
+          // Only the first stage reads the original space-domain samples.
+          if (forward && a == 0 && prefix == 1) {
+            multiply_x.shared = part.shared;
+            multiply_x.expression = expression + ",true>";
           }
           pass.parts.push_back(part);
           prefix *= r;
@@ -597,22 +603,31 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         const bool interleaved = a == 1 || (forward && a == 2 && !blue && !real_packed);
         const int tile = interleaved ? length : gpu_fft::line_stride(length, bytes);
         pass.shared = tile * geometry.batch * bytes;
-        if (!blue) {
-          const void* fn =
-              gpu_fft::precompiled(a, real_packed ? dim_x : n, band, fp64, forward, real_axis);
-          if (fn && gpu_fft::precompiled_available(fn)) {
-            pass.kernel = Kernel{fn, false};
+        auto select_kernel = [&](KernelPart& part, bool multiply) {
+          if (!blue) {
+            const int size = real_packed ? dim_x : n;
+            const void* fn = multiply
+                                 ? gpu_fft::precompiled_multiply_x(size, fp64, real_axis)
+                                 : gpu_fft::precompiled(a, size, band, fp64, forward, real_axis);
+            if (fn && gpu_fft::precompiled_available(fn)) {
+              part.kernel = Kernel{fn, false};
+              return;
+            }
           }
-        }
-        if (!pass.kernel) {
           if (real_packed) {
-            pass.expression = "&spfft::detail::gpu_fft::real_x<" + precision + "," +
-                              std::to_string(n) + "," + direction + ">";
+            part.expression = "&spfft::detail::gpu_fft::real_x<" + precision + "," +
+                              std::to_string(n) + "," + direction;
           } else {
-            pass.expression = std::string("&spfft::detail::gpu_fft::") +
+            part.expression = std::string("&spfft::detail::gpu_fft::") +
                               (blue ? "bluestein<" : "stockham<") + args +
                               std::to_string(blue ? length : band) + suffix;
           }
+          part.expression += multiply ? ",true>" : ">";
+        };
+        select_kernel(pass, false);
+        if (forward && a == 0) {
+          multiply_x.shared = pass.shared;
+          select_kernel(multiply_x, true);
         }
         pass.root_offset = reuse ? d.pass[prev].root_offset : roots_host.size();
         if (!reuse) {
@@ -659,6 +674,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         }
       }
     }
+    all.push_back(&multiply_x);
     for (KernelPart* k : all) {
       if (!k->kernel) {
         expressions.push_back(k->expression);
@@ -689,9 +705,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     int remaining = in ? pass.planes : 1;
     while (true) {
       const int height = std::min(remaining, max_planes);
-      gpu_fft::launch(pass.kernel, in ? static_cast<unsigned>(pass.blocks) : 1u,
-                      static_cast<unsigned>(height), static_cast<unsigned>(pass.threads),
-                      static_cast<unsigned>(pass.shared), ctx.stream, args);
+      gpu_fft::launch(multiplier ? multiply_x.kernel : pass.kernel,
+                      in ? static_cast<unsigned>(pass.blocks) : 1u, static_cast<unsigned>(height),
+                      static_cast<unsigned>(pass.threads), static_cast<unsigned>(pass.shared),
+                      ctx.stream, args);
       remaining -= height;
       if (remaining == 0) {
         break;
@@ -723,7 +740,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                                                               pass.batch * pass.length);
           const void* twiddles = roots.data() + part.root_offset;
           void* args[] = {&src, &dst, &indices, &twiddles, &chirp, &layout, &first, &phase};
-          gpu_fft::launch(part.kernel, static_cast<unsigned>(count * part.blocks), 1,
+          // Bluestein revisits the first stage for its inverse FFT on scratch.
+          const bool multiply = multiplier && phase != 2 && &part == &pass.parts.front();
+          gpu_fft::launch(multiply ? multiply_x.kernel : part.kernel,
+                          static_cast<unsigned>(count * part.blocks), 1,
                           static_cast<unsigned>(part.threads), static_cast<unsigned>(part.shared),
                           ctx.stream, args);
           src = dst;
@@ -777,6 +797,8 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
   std::vector<std::pair<std::vector<int>, MapBuffer>> host_maps;  // during construction
   Direction bwd;
   Direction fwd;
+  // Alternative input kernel for forward x. Shares launch geometry and twiddles with fwd.
+  KernelPart multiply_x;
   bool separate_spectrum = false;
   std::size_t scratch_size = 0;
   GpuBuffer<Complex> roots;

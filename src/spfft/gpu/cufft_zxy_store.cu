@@ -21,8 +21,9 @@ template <typename C>
 __device__ __forceinline__ void store_xy_stick(const CufftZxyParams& p, std::int32_t s,
                                                unsigned long long z, C element) {
   if (s >= 0) {
-    static_cast<C*>(p.xy_sticks)[z * p.fwd_stride_z +
-                                 static_cast<unsigned long long>(s) * p.fwd_stride_s] = element;
+    static_cast<C*>(
+        p.xy_sticks)[z * p.fwd_stride_z + static_cast<unsigned long long>(s) * p.fwd_stride_s] =
+        element;
   }
 }
 
@@ -30,8 +31,8 @@ __device__ __forceinline__ void store_xy_stick(const CufftZxyParams& p, std::int
 // data of the execution: writes stick elements to the xy side, drops the rest. Replaces the
 // transpose (local) or the pack (distributed).
 template <typename C>
-__device__ __forceinline__ void xy_store(const void* data_out, unsigned long long offset,
-                                         C element, void* caller_info) {
+__device__ __forceinline__ void xy_store(const void* data_out, unsigned long long offset, C element,
+                                         void* caller_info) {
   const auto& p = *static_cast<const CufftZxyParams*>(caller_info);
   const unsigned long long off =
       offset + static_cast<unsigned long long>(static_cast<const C*>(data_out) -
@@ -61,8 +62,7 @@ __device__ __forceinline__ void z_store_exchange(unsigned long long offset, C el
   const unsigned long long s = p.dim_z.div(offset);
   const unsigned long long z = offset - s * p.dim_z.n;
   static_cast<C*>(p.z_sticks)[static_cast<unsigned long long>(__ldg(p.z_base + z)) +
-                              s * static_cast<unsigned long long>(__ldg(p.z_stride + z))] =
-      element;
+                              s * static_cast<unsigned long long>(__ldg(p.z_stride + z))] = element;
 }
 
 // Forward z FFT, offset = stick * dim_z + z: writes the scaled element to its output value, drops
@@ -85,9 +85,8 @@ __device__ __forceinline__ void z_store(unsigned long long offset, C element, vo
 
 }  // namespace
 
-__device__ void spfft_zxy_xy_store(void* data_out, unsigned long long offset,
-                                   cufftComplex element, void* caller_info,
-                                   void* /*shared_ptr*/) {
+__device__ void spfft_zxy_xy_store(void* data_out, unsigned long long offset, cufftComplex element,
+                                   void* caller_info, void* /*shared_ptr*/) {
   xy_store(data_out, offset, element, caller_info);
 }
 
@@ -98,8 +97,7 @@ __device__ void spfft_zxy_xy_store_double(void* data_out, unsigned long long off
 }
 
 __device__ void spfft_zxy_y_store(void* /*data_out*/, unsigned long long offset,
-                                  cufftComplex element, void* caller_info,
-                                  void* /*shared_ptr*/) {
+                                  cufftComplex element, void* caller_info, void* /*shared_ptr*/) {
   y_store(offset, element, caller_info);
 }
 
@@ -122,8 +120,7 @@ __device__ void spfft_zxy_z_store_exchange_double(void* /*data_out*/, unsigned l
 }
 
 __device__ void spfft_zxy_z_store(void* /*data_out*/, unsigned long long offset,
-                                  cufftComplex element, void* caller_info,
-                                  void* /*shared_ptr*/) {
+                                  cufftComplex element, void* caller_info, void* /*shared_ptr*/) {
   z_store(offset, element, caller_info);
 }
 

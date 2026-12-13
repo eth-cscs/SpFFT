@@ -13,13 +13,93 @@
 #   FFTWF_ROOT / ENV{FFTWF_ROOT} - Optional override prefix for single-precision fftw3f (library
 #                                  and header)
 #
+# Providers:
+#   FFTW_PROVIDER - Library providing the FFTW3 interface: FFTW (default) or MKL. MKL uses the
+#                   FFTW3 interface of Intel oneMKL, found with find_package(MKL CONFIG) (hints:
+#                   MKL_DIR, MKL_ROOT / ENV{MKLROOT}). Its threading layer defaults to
+#                   MKL_THREADING=sequential and its interface to MKL_INTERFACE=lp64; set these to
+#                   override. Both components then refer to the same MKL libraries.
+#
 # Result variables:
 #   FFTW_FOUND
 #   FFTW_VERSION
 #   FFTW_INCLUDE_DIRS
 #   FFTW_LIBRARIES
+#   FFTW_MKL_THREADING, FFTW_MKL_INTERFACE - The MKL threading layer and interface (MKL only)
 
 include(FindPackageHandleStandardArgs)
+
+function(_spfft_find_fftw_mkl)
+  set(_requested_components ${FFTW_FIND_COMPONENTS})
+  if(NOT _requested_components)
+    set(_requested_components fftw3)
+  endif()
+
+  # Callers of the FFTW interface thread themselves (as SpFFT does), so run MKL sequentially in
+  # each calling thread unless asked otherwise. The FFTW3 interface takes int arguments.
+  if(NOT DEFINED MKL_THREADING)
+    set(MKL_THREADING sequential)
+  endif()
+  if(NOT DEFINED MKL_INTERFACE)
+    set(MKL_INTERFACE lp64)
+  endif()
+  set(_quiet)
+  if(FFTW_FIND_QUIETLY)
+    set(_quiet QUIET)
+  endif()
+  find_package(MKL CONFIG ${_quiet})
+  set(FFTW_MKL_THREADING "${MKL_THREADING}" PARENT_SCOPE)
+  set(FFTW_MKL_INTERFACE "${MKL_INTERFACE}" PARENT_SCOPE)
+
+  # The FFTW3 headers of MKL are in include/fftw.
+  set(_include_hints)
+  if(MKL_INCLUDE)
+    list(APPEND _include_hints ${MKL_INCLUDE})
+  endif()
+  if(TARGET MKL::MKL)
+    get_target_property(_mkl_includes MKL::MKL INTERFACE_INCLUDE_DIRECTORIES)
+    if(_mkl_includes)
+      list(APPEND _include_hints ${_mkl_includes})
+    endif()
+  endif()
+  find_path(FFTW_MKL_INCLUDE_DIR
+    NAMES "fftw3.h"
+    HINTS ${_include_hints}
+    PATH_SUFFIXES "fftw"
+    NO_DEFAULT_PATH
+  )
+  mark_as_advanced(FFTW_MKL_INCLUDE_DIR)
+
+  set(_found FALSE)
+  if(MKL_FOUND AND TARGET MKL::MKL AND FFTW_MKL_INCLUDE_DIR)
+    set(_found TRUE)
+  endif()
+
+  foreach(_comp IN LISTS _requested_components)
+    if(_found AND (_comp STREQUAL "fftw3" OR _comp STREQUAL "fftw3f"))
+      set(FFTW_${_comp}_FOUND TRUE PARENT_SCOPE)
+      if(NOT TARGET FFTW::${_comp})
+        add_library(FFTW::${_comp} INTERFACE IMPORTED)
+        set_target_properties(FFTW::${_comp} PROPERTIES
+          INTERFACE_INCLUDE_DIRECTORIES "${FFTW_MKL_INCLUDE_DIR}"
+          INTERFACE_LINK_LIBRARIES MKL::MKL
+        )
+      endif()
+    else()
+      set(FFTW_${_comp}_FOUND FALSE PARENT_SCOPE)
+    endif()
+  endforeach()
+
+  if(_found)
+    set(FFTW_INCLUDE_DIRS "${FFTW_MKL_INCLUDE_DIR}" PARENT_SCOPE)
+    set(FFTW_LIBRARIES MKL::MKL PARENT_SCOPE)
+  else()
+    set(FFTW_INCLUDE_DIRS "" PARENT_SCOPE)
+    set(FFTW_LIBRARIES "" PARENT_SCOPE)
+  endif()
+  # The version of MKL, not of the FFTW interface it implements.
+  set(FFTW_VERSION "" PARENT_SCOPE)
+endfunction()
 
 function(_spfft_find_fftw_impl)
   set(_requested_components ${FFTW_FIND_COMPONENTS})
@@ -196,6 +276,25 @@ function(_spfft_find_fftw_impl)
   endif()
   set(FFTW_INCLUDE_DIRS "${_include_dirs}" PARENT_SCOPE)
 endfunction()
+
+if(NOT DEFINED FFTW_PROVIDER OR FFTW_PROVIDER STREQUAL "")
+  set(_spfft_fftw_provider FFTW)
+else()
+  string(TOUPPER "${FFTW_PROVIDER}" _spfft_fftw_provider)
+endif()
+if(_spfft_fftw_provider STREQUAL "MKL")
+  _spfft_find_fftw_mkl()
+  find_package_handle_standard_args(FFTW
+    REQUIRED_VARS FFTW_INCLUDE_DIRS FFTW_LIBRARIES
+    HANDLE_COMPONENTS
+    REASON_FAILURE_MESSAGE "The FFTW3 interface of Intel oneMKL (FFTW_PROVIDER=MKL) was not found."
+  )
+  unset(_spfft_fftw_provider)
+  return()
+elseif(NOT _spfft_fftw_provider STREQUAL "FFTW")
+  message(FATAL_ERROR "Invalid FFTW_PROVIDER='${FFTW_PROVIDER}'. Expected FFTW or MKL.")
+endif()
+unset(_spfft_fftw_provider)
 
 _spfft_find_fftw_impl()
 

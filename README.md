@@ -158,7 +158,8 @@ collective. All SpFFT objects holding a communicator must be destroyed before `M
 
 - CMake 3.24 or newer
 - A C++20 compiler
-- [FFTW 3](https://www.fftw.org/), single and double precision (`fftw3` and `fftw3f`)
+- [FFTW 3](https://www.fftw.org/), single and double precision (`fftw3` and `fftw3f`), or the
+  FFTW3 interface of Intel oneMKL (`-DSPFFT_FFTW_PROVIDER=MKL`)
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution

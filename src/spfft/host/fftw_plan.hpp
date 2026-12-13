@@ -10,6 +10,10 @@
 
 #include <fftw3.h>
 
+#ifdef SPFFT_FFTW_MKL
+#include <mkl_service.h>
+#endif
+
 #include <algorithm>
 #include <cassert>
 #include <complex>
@@ -25,6 +29,29 @@
 namespace spfft::detail {
 
 std::mutex& global_fftw_mutex() noexcept;
+
+// Keeps the FFTW3 interface of oneMKL single-threaded in the calling thread for its lifetime, and
+// restores the thread's previous setting afterwards. SpFFT threads the host transforms itself,
+// while an application may link a threaded MKL layer (e.g. for BLAS): its threads would otherwise
+// oversubscribe the cores, in particular with a different OpenMP runtime than SpFFT. Empty with
+// FFTW, and harmless with the sequential MKL layer.
+class SingleThreadedFftScope {
+public:
+#ifdef SPFFT_FFTW_MKL
+  SingleThreadedFftScope() noexcept : previous_(mkl_set_num_threads_local(1)) {}
+  ~SingleThreadedFftScope() { mkl_set_num_threads_local(previous_); }
+#else
+  SingleThreadedFftScope() noexcept = default;
+#endif
+
+  SingleThreadedFftScope(const SingleThreadedFftScope&) = delete;
+  SingleThreadedFftScope& operator=(const SingleThreadedFftScope&) = delete;
+
+#ifdef SPFFT_FFTW_MKL
+private:
+  int previous_;  // 0: no thread-local setting
+#endif
+};
 
 template <SupportedFloat T>
 struct FftwTraits;
@@ -210,14 +237,17 @@ public:
   }
 
   void execute_prepared(std::complex<T>* in, std::complex<T>* out) const noexcept {
+    [[maybe_unused]] const SingleThreadedFftScope single_threaded;
     FftwTraits<T>::execute_dft(find_prepared(in, out), in, out);
   }
 
   void execute_prepared(std::complex<T>* in, T* out) const noexcept {
+    [[maybe_unused]] const SingleThreadedFftScope single_threaded;
     FftwTraits<T>::execute_dft_c2r(find_prepared(in, out), in, out);
   }
 
   void execute_prepared(T* in, std::complex<T>* out) const noexcept {
+    [[maybe_unused]] const SingleThreadedFftScope single_threaded;
     FftwTraits<T>::execute_dft_r2c(find_prepared(in, out), in, out);
   }
 
@@ -283,6 +313,8 @@ private:
       throw InternalError("SpFFT: Failed to reproduce array alignment for FFTW plan");
     }
 
+    // Plans of MKL may fix their thread count when created.
+    [[maybe_unused]] const SingleThreadedFftScope single_threaded;
     const unsigned flags = FFTW_ESTIMATE | extra_flags_;
     typename FftwTraits<T>::Plan raw_plan = nullptr;
     switch (kind_) {

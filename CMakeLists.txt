@@ -42,6 +42,10 @@ option(SPFFT_WARNINGS "Enable compiler warnings" ${PROJECT_IS_TOP_LEVEL})
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
 
+set(SPFFT_FFTW_PROVIDER "FFTW" CACHE STRING
+  "Library providing the FFTW3 interface of the host backend (FFTW, MKL)")
+set_property(CACHE SPFFT_FFTW_PROVIDER PROPERTY STRINGS "FFTW" "MKL")
+
 option(SPFFT_FETCH_DEPS "Download missing dependencies via FetchContent" ON)
 cmake_dependent_option(SPFFT_FETCH_GOOGLETEST
   "Download GoogleTest v1.15.2 via FetchContent when not found via find_package"
@@ -145,6 +149,10 @@ if(SPFFT_OMP)
   find_package(OpenMP COMPONENTS CXX REQUIRED)
 endif()
 
+string(TOUPPER "${SPFFT_FFTW_PROVIDER}" FFTW_PROVIDER)
+if(NOT FFTW_PROVIDER STREQUAL "FFTW" AND NOT FFTW_PROVIDER STREQUAL "MKL")
+  message(FATAL_ERROR "Invalid SPFFT_FFTW_PROVIDER='${SPFFT_FFTW_PROVIDER}'. Expected FFTW or MKL.")
+endif()
 find_package(FFTW REQUIRED COMPONENTS fftw3 fftw3f)
 
 # Recorded in config.h for consumers of a static library that use neither CMake nor pkg-config

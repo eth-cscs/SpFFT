@@ -61,6 +61,9 @@ generate_export_header(spfft
 target_include_directories(spfft PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
 target_link_libraries(spfft PRIVATE FFTW::fftw3 FFTW::fftw3f)
+if(FFTW_PROVIDER STREQUAL "MKL")
+  target_compile_definitions(spfft PRIVATE SPFFT_FFTW_MKL)
+endif()
 if(SPFFT_MPI)
   target_link_libraries(spfft PRIVATE MPI::MPI_CXX)
 

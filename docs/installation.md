@@ -4,7 +4,8 @@
 
 - CMake 3.24 or newer
 - A C++20 compiler
-- [FFTW 3](https://www.fftw.org/), single and double precision (`fftw3` and `fftw3f`)
+- [FFTW 3](https://www.fftw.org/), single and double precision (`fftw3` and `fftw3f`), or the
+  FFTW3 interface of [Intel oneMKL](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html)
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
@@ -33,6 +34,7 @@ $ ctest --preset cuda
 | Option | Default | Description |
 | --- | --- | --- |
 | `SPFFT_GPU_BACKEND` | `OFF` | GPU backend: `OFF`, `CUDA` or `ROCM`. |
+| `SPFFT_FFTW_PROVIDER` | `FFTW` | Library providing the FFTW3 interface of the host backend: `FFTW` or `MKL` (see [below](#intel-onemkl)). |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
 | `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
@@ -54,6 +56,28 @@ during configuration. When building without a GPU or targeting other machines, s
 architectures explicitly, for example `-DCMAKE_CUDA_ARCHITECTURES="80;90"`. Each additional
 architecture increases build time and library size because common FFT lengths are compiled
 ahead of time. Other lengths are compiled with NVRTC at plan creation.
+
+### Intel oneMKL
+
+With `-DSPFFT_FFTW_PROVIDER=MKL`, the host backend uses the FFTW3 interface of Intel oneMKL
+instead of FFTW. SpFFT finds oneMKL through its CMake package (`MKLConfig.cmake`): point CMake at
+it with `MKL_DIR`, `MKL_ROOT` or the `MKLROOT` environment variable (set by oneMKL's `vars.sh`).
+
+```console
+$ cmake -S . -B build -DSPFFT_FFTW_PROVIDER=MKL -DMKL_ROOT=/opt/intel/oneapi/mkl/latest
+```
+
+SpFFT threads the host transforms itself with OpenMP, so it links the sequential threading layer
+of oneMKL (`MKL_THREADING=sequential`) and its 32-bit integer interface (`MKL_INTERFACE=lp64`) by
+default. Both can be overridden with the variables of `MKLConfig.cmake`. Whatever layer is linked,
+SpFFT runs its FFTs single-threaded in each of its threads (`mkl_set_num_threads_local(1)`, restored
+afterwards), so an application can use a threaded MKL layer for other functions, such as BLAS.
+
+An application that links a threaded MKL layer should build SpFFT with the same layer, so that only
+one layer is loaded, and choose the layer that matches the OpenMP runtime of the compiler:
+`MKL_THREADING=gnu_thread` with GCC, `intel_thread` with Intel compilers. With `intel_thread` and
+GCC, the process loads two OpenMP runtimes, and SpFFT's threads can end up sharing a single core
+when thread binding is enabled (`OMP_PROC_BIND`).
 
 ## Using SpFFT from CMake
 

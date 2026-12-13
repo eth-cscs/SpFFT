@@ -7,6 +7,12 @@
 // precompile another direct Stockham length. The gpu/fft_aot_*.cu sources instantiate the kernels
 // of one precision and direction each, so that they compile in parallel.
 
+// nvcc includes the CUDA runtime header implicitly; HIP compilers do not. fft_kernels.cuh itself
+// stays free of runtime headers for runtime compilation.
+#if defined(__HIP__) || defined(__HIPCC__)
+#include <hip/hip_runtime.h>
+#endif
+
 #include "spfft/gpu/fft_aot.hpp"
 #include "spfft/gpu/fft_kernels.cuh"
 

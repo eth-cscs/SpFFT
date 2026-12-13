@@ -382,6 +382,12 @@ struct Line {
     }
   }
 
+  // Lines stored one after the other (see line_stride()).
+  static constexpr int stride = line_stride(N, sizeof(C));
+  static constexpr int pad_every = 8;
+
+  __device__ static int padded(int i) { return stride == N ? i : i + i / pad_every; }
+
   __device__ int slot(int i) {
     if constexpr (Axis == 1 || (Forward && Axis == 2)) {
       if constexpr ((N & (N - 1)) == 0 && N >= 64) {
@@ -391,15 +397,16 @@ struct Line {
     } else if constexpr ((N & (N - 1)) == 0 && N >= 64) {
       return lane * N + (i ^ (i >> 3));
     } else {
-      return lane * N + i;
+      return lane * stride + padded(i);
     }
   }
 
-  __device__ int transpose(int z, int stick) {
+  // Slot of value z of the given stick in the transposed tile of the backward z pass.
+  __device__ static int transposed(int z, int stick) {
     if constexpr ((N & (N - 1)) == 0 && N >= 32) {
-      return z ^ ((stick * 4) & 31);
+      return stick * N + (z ^ ((stick * 4) & 31));
     } else {
-      return z;
+      return stick * stride + padded(z);
     }
   }
 
@@ -448,7 +455,7 @@ struct Line {
           } else if constexpr (M * R == N && !transpose_z) {
             store(i, v[g][j]);
           } else if constexpr (M * R == N && transpose_z) {
-            sm[lane * N + transpose(i, lane)] = v[g][j];
+            sm[transposed(i, lane)] = v[g][j];
           } else {
             sm[slot(i)] = v[g][j];
           }
@@ -465,8 +472,7 @@ struct Line {
       for (int k = 0; k < N; k += Threads) {
         const int z = threadIdx.x / Batch + k;
         if (stick < ns && z < N) {
-          const int i = transpose(z, threadIdx.x % Batch);
-          store_stick(stick, z, sm[(threadIdx.x % Batch) * N + i]);
+          store_stick(stick, z, sm[transposed(z, threadIdx.x % Batch)]);
         }
       }
     }
@@ -487,9 +493,10 @@ __device__ __forceinline__ void stages(F& line) {
 // backward x pass for a known zero band of the frequencies (1: half_band(N) wide on both sides, 2:
 // the typical wave-function band N / 4).
 template <class C, int Axis, int N, int Band, bool Forward = false, bool IsReal = false>
-__global__ void __launch_bounds__(Geometry(Axis, N).threads* Geometry(Axis, N).batch)
+__global__ void __launch_bounds__(
+    Geometry(Axis, N, sizeof(C)).threads* Geometry(Axis, N, sizeof(C)).batch)
     stockham(const C* in, C* out, const int* map, const C* roots, Shape s) {
-  constexpr Geometry geometry(Axis, N);
+  constexpr Geometry geometry(Axis, N, sizeof(C));
   constexpr int Threads = geometry.threads, Batch = geometry.batch;
   extern __shared__ double2 tile[];
   auto sm = reinterpret_cast<C*>(tile);
@@ -525,10 +532,11 @@ __global__ void __launch_bounds__(Geometry(Axis, N).threads* Geometry(Axis, N).b
 // a second butterfly family. The table holds the stage twiddles, N chirps and M spectral
 // coefficients.
 template <class C, int Axis, int N, int M, bool Forward = false, bool IsReal = false>
-__global__ void __launch_bounds__(Geometry(Axis, M).threads* Geometry(Axis, M).batch)
+__global__ void __launch_bounds__(
+    Geometry(Axis, M, sizeof(C)).threads* Geometry(Axis, M, sizeof(C)).batch)
     bluestein(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(Axis, M);
+  constexpr Geometry geometry(Axis, M, sizeof(C));
   constexpr int Threads = geometry.threads, Batch = geometry.batch;
   constexpr int twiddles = M - Factors(M).radix[0];
   const C* chirp = roots + twiddles;
@@ -589,10 +597,11 @@ __global__ void __launch_bounds__(Geometry(Axis, M).threads* Geometry(Axis, M).b
 // lanes carry the even and odd samples. The grid holds only the nonnegative x frequencies, with a
 // separate Nyquist slot when requested.
 template <class C, int H, bool Forward>
-__global__ void __launch_bounds__(Geometry(0, H).threads* Geometry(0, H).batch)
+__global__ void __launch_bounds__(
+    Geometry(0, H, sizeof(C)).threads* Geometry(0, H, sizeof(C)).batch)
     real_x(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(0, H);
+  constexpr Geometry geometry(0, H, sizeof(C));
   constexpr int Threads = geometry.threads, Batch = geometry.batch;
   const C* split = roots + H - Factors(H).radix[0];
   extern __shared__ double2 tile[];

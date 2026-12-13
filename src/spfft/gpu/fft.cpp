@@ -520,7 +520,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       const bool real_axis = R2C && (a == 0 || (a == 2 && !forward));
       const bool real_packed = a == 0 && packed;
       const bool blue = length != n;
-      const bool multi = static_cast<std::size_t>(length) * complex_bytes > limits.shared_optin;
+      const int bytes = static_cast<int>(complex_bytes);
+      const bool multi =
+          static_cast<std::size_t>(gpu_fft::line_stride(length, bytes)) * complex_bytes >
+          limits.shared_optin;
       Pass& pass = d.pass[a];
       pass.paired = R2C && !forward && a == 0 && dim_x % 2 == 1;
       pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);
@@ -578,13 +581,17 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                                           static_cast<int>(budget / complex_bytes / per_line)));
         scratch_size = std::max(scratch_size, per_line * static_cast<std::size_t>(pass.batch));
       } else {
-        const Geometry geometry(a, length);
+        const Geometry geometry(a, length, bytes);
         if (plane_grid) {
           pass.planes = planes;
         }
         pass.blocks = (pass.transforms(num_lines) + geometry.batch - 1) / geometry.batch;
         pass.threads = geometry.threads * geometry.batch;
-        pass.shared = length * geometry.batch * static_cast<int>(complex_bytes);
+        // The y pass, and the Stockham kernels of the forward z pass, interleave their lines in
+        // shared memory; the others store them one after the other, padded (line_stride()).
+        const bool interleaved = a == 1 || (forward && a == 2 && !blue && !real_packed);
+        const int tile = interleaved ? length : gpu_fft::line_stride(length, bytes);
+        pass.shared = tile * geometry.batch * bytes;
         if (!blue) {
           const void* fn =
               gpu_fft::precompiled(a, real_packed ? dim_x : n, band, fp64, forward, real_axis);

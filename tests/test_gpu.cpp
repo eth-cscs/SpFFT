@@ -628,8 +628,13 @@ TYPED_TEST(GpuTransformTest, C2CSpheresPrimesAndHighIndex) {
 // GPU FFT paths the other cases do not reach. Wave-function spheres on a precompiled length, in
 // storage order (compressed z and y maps), with both zero-band specializations of the backward x
 // pass (radius 0.48: band 1, 0.5: band 2). Dense grids with y and z axes too long for the shared
-// memory of a block: the multi-block passes, direct (32768) and Bluestein (16381, prime).
+// memory of a block: the multi-block passes, direct (32768) and Bluestein (16381, prime). Lengths
+// whose shared memory lines are padded in double precision (first radix 8): 120 (precompiled) and
+// the Bluestein length 120 of 59.
 TYPED_TEST(GpuTransformTest, C2CKernelPaths) {
+  verify_gpu_c2c_case<TypeParam>(1, 120, 59, 120,
+                                 test_util::make_c2c_sphere_indices(120, 59, 120, 0.7, true, false),
+                                 false, true, true);
   for (double radius : {0.48, 0.5}) {
     verify_gpu_c2c_case<TypeParam>(
         1, 128, 128, 128, test_util::make_c2c_sphere_indices(128, 128, 128, radius, true, false),
@@ -683,6 +688,8 @@ TYPED_TEST(GpuTransformTest, R2CSpheresSymmetryAndPointers) {
   verify_gpu_r2c_case<TypeParam>(1, 32768, 2, 3, 0.6, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 32769, 2, 3, 0.6, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 4, 16381, 3, 2.0, true, true, false, false, false, true, true);
+  // Padded shared memory lines in double precision: x through a complex FFT of 40, and z of 120.
+  verify_gpu_r2c_case<TypeParam>(1, 80, 59, 120, 0.7, true, true, false, false, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 5, 3, 32768, 2.0, true, true, true, true, false, true, true);
 }
 

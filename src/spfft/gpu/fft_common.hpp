@@ -49,12 +49,25 @@ struct Factors {
 // Half width of the zero band of the specialized backward x kernels (Band == 1).
 SPFFT_FFT_HD constexpr int half_band(int n) { return (n / 16) * 4; }
 
-// Launch geometry of a single-block transform of length n along axis (0: x, 1: y, 2: z): threads
-// per line and lines per block. Identical for precompiled and runtime-compiled kernels.
+// Shared memory elements per line of a single-block transform of length n whose lines are stored
+// one after the other (x, z backward). The first Stockham stage of radix R stores with a stride of
+// R values: for 16-byte values, a gcd(R, 8)-way bank conflict. Lengths of a first radix 4 or 8
+// (other than powers of two, which use an XOR swizzle) are padded by one value every 128 bytes,
+// which removes it. Elsewhere the padding costs more (registers, occupancy) than it saves.
+SPFFT_FFT_HD constexpr int line_stride(int n, int complex_bytes) {
+  if (complex_bytes != 16 || (n & (n - 1)) == 0 || Factors(n).radix[0] % 4 != 0) {
+    return n;
+  }
+  return n + n / 8;
+}
+
+// Launch geometry of a single-block transform of length n along axis (0: x, 1: y, 2: z) of
+// complex values of complex_bytes bytes: threads per line and lines per block. Identical for
+// precompiled and runtime-compiled kernels.
 struct Geometry {
   int threads, batch;
 
-  SPFFT_FFT_HD constexpr Geometry(int axis, int n) : threads(1), batch(1) {
+  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes) : threads(1), batch(1) {
     const int first = Factors(n).radix[0];
     // With a leading radix 7, n / 7 threads leave a partial second group for radix 6 and a
     // partial third for radix 3. n / 6 covers them exactly.
@@ -87,6 +100,17 @@ struct Geometry {
     }
     if (axis == 1 && threads > 25 && threads < 32) {
       batch = 4;
+    }
+    // The y and z passes access the grid with a stride: each block reads and writes batch
+    // adjacent values per grid row. Keep that at least 64 bytes (more was slower on a GH200),
+    // while the block stays within 1024 threads and 64 KiB of shared memory.
+    constexpr int min_row_bytes = 64;
+    if (axis != 0 && batch * complex_bytes < min_row_bytes) {
+      const int wide = min_row_bytes / complex_bytes;
+      if (wide * threads <= 1024 &&
+          line_stride(n, complex_bytes) * wide * complex_bytes <= 64 * 1024) {
+        batch = wide;
+      }
     }
   }
 };

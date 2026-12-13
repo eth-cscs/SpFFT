@@ -24,6 +24,10 @@
 #include <omp.h>
 #endif
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #include <algorithm>
 #include <cassert>
 #include <complex>
@@ -114,10 +118,10 @@ public:
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
       forward_local(input, output, apply_scaling, ws.sticks_t.data(), ws.blocks.data(),
-                    ws.works.data());
+                    ws.works.data(), ws.x_rows.data());
     } else {
       forward_mpi(input, output, apply_scaling, ws.sticks_t.data(), ws.space_buf.data(),
-                  ws.blocks.data(), ws.works.data());
+                  ws.blocks.data(), ws.works.data(), ws.x_rows.data());
     }
   }
 
@@ -256,6 +260,17 @@ public:
   [[nodiscard]] IntType num_threads() const noexcept { return num_threads_; }
 
 private:
+#if defined(__SSE2__)
+  static constexpr bool kHaveStreamingStores = true;
+#else
+  static constexpr bool kHaveStreamingStores = false;
+#endif
+  // Smallest sticks_t written with streaming stores (see init_local_z_layout).
+  static constexpr std::size_t kStreamSticksMinBytes = std::size_t{16} << 20;
+  // Smallest plane of a C2C forward x-FFT read in row chunks, and the chunk size.
+  static constexpr std::size_t kChunkXMinPlaneBytes = std::size_t{512} << 10;
+  static constexpr std::size_t kChunkXBytes = std::size_t{32} << 10;
+
   PlanesPlan(PlanSetup setup, const Options& opts)
       : PlanLayout(std::move(setup.layout)),
         num_threads_(resolve_num_threads(opts)),
@@ -287,14 +302,15 @@ private:
     ScopedBuffer<Complex> space_buf;  // distributed exchange buffer
     ScopedBuffer<Complex> blocks;     // per-thread z-stick blocks
     ScopedBuffer<Complex> works;      // per-thread xy work planes
+    ScopedBuffer<Space> x_rows;       // per-thread row chunks of the forward x-FFT input
   };
 
   [[nodiscard]] Workspace make_workspace() const {
     Workspace ws;
     ws.sticks_t = ScopedBuffer<Complex>(
-        allocator_, num_local_sticks_ > 0 ? static_cast<std::size_t>(dim_z_) *
-                                                static_cast<std::size_t>(num_local_sticks_)
-                                          : 0);
+        allocator_, num_local_sticks_ > 0
+                        ? static_cast<std::size_t>(dim_z_) * static_cast<std::size_t>(ld_sticks_)
+                        : 0);
     ws.space_buf =
         ScopedBuffer<Complex>(allocator_, (is_distributed_exchange_ && dim_z_local_ > 0)
                                               ? static_cast<std::size_t>(dim_z_local_) *
@@ -305,6 +321,10 @@ private:
         num_local_sticks_ > 0 ? static_cast<std::size_t>(num_threads_) * block_stride_ : 0);
     ws.works = ScopedBuffer<Complex>(
         allocator_, dim_z_local_ > 0 ? static_cast<std::size_t>(num_threads_) * work_stride_ : 0);
+    ws.x_rows = ScopedBuffer<Space>(allocator_,
+                                    (dim_z_local_ > 0 && x_chunk_rows_ > 0)
+                                        ? static_cast<std::size_t>(num_threads_) * x_rows_stride_
+                                        : 0);
     return ws;
   }
 
@@ -321,12 +341,16 @@ private:
   };
 
   void compute_work_sizes() {
-    // Pad work-plane rows by 3 cache lines so strided y-FFTs avoid L1 cache set conflicts.
-    constexpr IntType kPad = 3 * 64 / static_cast<IntType>(sizeof(Complex));
-    if (dim_x_freq_ > std::numeric_limits<IntType>::max() - kPad) {
+    // Pad work-plane rows to an odd number of cache lines, so that the rows read by the strided
+    // y-FFTs map to distinct cache sets. A fixed pad can produce a row of a power of two bytes,
+    // which slows the y-FFTs down by ~1.5x.
+    constexpr IntType kLine = static_cast<IntType>(kHostAlignment / sizeof(Complex));
+    if (dim_x_freq_ > std::numeric_limits<IntType>::max() - 2 * kLine) {
       throw InputError("SpFFT: dim_x too large for padded work plane");
     }
-    ld_work_ = dim_x_freq_ + kPad;
+    IntType lines = (dim_x_freq_ + kLine - 1) / kLine;
+    lines += 1 - lines % 2;
+    ld_work_ = lines * kLine;
 
     constexpr const char* kOverflow = "SpFFT: Work plane size overflow";
     const std::size_t work_elems = checked_mul(static_cast<std::size_t>(dim_y_),
@@ -352,23 +376,37 @@ private:
   }
 
   void init_local_z_layout(const LocalStickData& local) {
-    // Choose block size of ~64 KiB (L2-resident), even, and small enough for thread load balance,
-    // but at least a cache line of sticks: the threads write the columns of their blocks into the
-    // rows of sticks_t ([dim_z][num_local_sticks]), which would otherwise share cache lines.
+    // Choose block size of ~128 KiB (L2-resident), a multiple of a cache line of sticks, and small
+    // enough for thread load balance: the threads write the columns of their blocks into the rows
+    // of sticks_t ([dim_z][ld_sticks]), which would otherwise share cache lines. Larger blocks
+    // give longer contiguous runs in the rows of sticks_t.
     constexpr IntType kMinBlock = static_cast<IntType>(kHostAlignment / sizeof(Complex));
     static_assert(kMinBlock >= 2 && kMinBlock % 2 == 0);
     const std::size_t bytes_per_stick = static_cast<std::size_t>(dim_z_) * sizeof(Complex);
-    IntType bs = static_cast<IntType>((std::size_t{64 * 1024} / bytes_per_stick) & ~std::size_t{1});
+    IntType bs =
+        static_cast<IntType>(std::size_t{128 * 1024} / bytes_per_stick / kMinBlock * kMinBlock);
     bs = std::max<IntType>(kMinBlock, bs);
     if (num_threads_ > 1 && num_local_sticks_ > 0) {
-      const auto target = static_cast<IntType>(
-          (std::int64_t{num_local_sticks_} / (std::int64_t{4} * num_threads_)) & ~std::int64_t{1});
+      const auto target =
+          static_cast<IntType>(std::int64_t{num_local_sticks_} / (std::int64_t{4} * num_threads_) /
+                               kMinBlock * kMinBlock);
       bs = std::max<IntType>(kMinBlock, std::min(bs, target));
     }
     bs = std::min(bs, std::max<IntType>(1, num_local_sticks_));
     const IntType max_bs = std::numeric_limits<IntType>::max() / dim_z_;
     bs = std::min(bs, std::max<IntType>(1, max_bs));
     block_size_ = bs;
+
+    // Local plans pad the rows of sticks_t to whole cache lines, so that each block covers whole
+    // lines of a row and no two threads write the same line. Distributed plans exchange unpadded
+    // rows.
+    ld_sticks_ = num_local_sticks_;
+    if (!is_distributed_exchange_) {
+      if (num_local_sticks_ > std::numeric_limits<IntType>::max() - kMinBlock) {
+        throw InputError("SpFFT: Too many sticks for padded stick buffer");
+      }
+      ld_sticks_ = (num_local_sticks_ + kMinBlock - 1) / kMinBlock * kMinBlock;
+    }
 
     constexpr const char* kOverflow = "SpFFT: Stick block size overflow";
     const std::size_t block_elems = checked_mul(static_cast<std::size_t>(block_size_),
@@ -380,9 +418,16 @@ private:
     std::ignore =
         checked_mul(checked_mul(static_cast<std::size_t>(num_threads_), block_stride_, kOverflow),
                     sizeof(Complex), kOverflow);
-    std::ignore = checked_mul(checked_mul(static_cast<std::size_t>(dim_z_),
-                                          static_cast<std::size_t>(num_local_sticks_), kOverflow),
-                              sizeof(Complex), kOverflow);
+    const std::size_t sticks_bytes =
+        checked_mul(checked_mul(static_cast<std::size_t>(dim_z_),
+                                static_cast<std::size_t>(ld_sticks_), kOverflow),
+                    sizeof(Complex), kOverflow);
+    // Write sticks_t with streaming stores when it exceeds the caches anyway: this saves reading
+    // the lines before writing them, which for lines last held by another core's cache also costs
+    // a cross-core transfer. Smaller sticks_t are better kept in cache. Streaming stores of whole
+    // cache lines need the padded rows of local plans.
+    stream_sticks_ =
+        kHaveStreamingStores && !is_distributed_exchange_ && sticks_bytes >= kStreamSticksMinBytes;
 
     entry_offset_ = local.entry_offset;
     entry_value_ = local.entry_value;
@@ -620,6 +665,8 @@ private:
       plan_x_fwd_ = FlexiblePlan<T>(allocator_, R2C ? FftKind::R2C : FftKind::C2C, dim_x_, dim_y_,
                                     1, dim_x_, 1, ld_work_, FFTW_FORWARD);
 
+      init_x_forward_chunks();
+
       // Pre-plan out-of-place X transforms for 64-byte aligned space buffers.
       const auto total_planes = dense_buffer_size_ / plane_size_;
       const std::size_t probe_planes = std::min<std::size_t>(total_planes, 16);
@@ -629,6 +676,54 @@ private:
         plan_x_bwd_.prepare_alignments(/*in_place=*/false, 0, space_align);
         plan_x_fwd_.prepare_alignments(/*in_place=*/false, space_align, 0);
       }
+    }
+  }
+
+  // Forward x-FFTs of C2C planes too large to stay in L2 read their input in row chunks copied
+  // into a small per-thread buffer: FFTW's strided reads stream poorly from memory, which
+  // otherwise makes them up to ~2x slower than the backward x-FFTs. Smaller planes and R2C
+  // transforms (half the input bytes) are faster without the copy.
+  void init_x_forward_chunks() {
+    const std::size_t plane_bytes = plane_size_ * sizeof(Space);
+    if (R2C || plane_bytes < kChunkXMinPlaneBytes) {
+      return;
+    }
+    const std::size_t row_bytes = static_cast<std::size_t>(dim_x_) * sizeof(Space);
+    x_chunk_rows_ = static_cast<IntType>(
+        std::clamp<std::size_t>(kChunkXBytes / row_bytes, 1, static_cast<std::size_t>(dim_y_)));
+    constexpr std::size_t kElemsPerLine = kHostAlignment / sizeof(Space);
+    const std::size_t elems =
+        static_cast<std::size_t>(x_chunk_rows_) * static_cast<std::size_t>(dim_x_);
+    x_rows_stride_ = (elems + kElemsPerLine - 1) / kElemsPerLine * kElemsPerLine;
+    // The buffer and the rows of the work plane are cache line aligned.
+    plan_x_fwd_chunk_ = FlexiblePlan<T>(allocator_, FftKind::C2C, dim_x_, x_chunk_rows_, 1, dim_x_,
+                                        1, ld_work_, FFTW_FORWARD);
+    plan_x_fwd_chunk_.prepare_alignments(/*in_place=*/false, 0, 0);
+    if (const IntType tail = dim_y_ % x_chunk_rows_; tail > 0) {
+      plan_x_fwd_tail_ = FlexiblePlan<T>(allocator_, FftKind::C2C, dim_x_, tail, 1, dim_x_, 1,
+                                         ld_work_, FFTW_FORWARD);
+      plan_x_fwd_tail_.prepare_alignments(/*in_place=*/false, 0, 0);
+    }
+  }
+
+  // Forward x-FFT of a space-domain plane into a work plane (see init_x_forward_chunks).
+  void x_forward(const Space* plane, Complex* work, Space* rows) const noexcept {
+    if (x_chunk_rows_ == 0) {
+      plan_x_fwd_.execute_prepared(const_cast<Space*>(plane), work);
+      return;
+    }
+    const std::size_t row = static_cast<std::size_t>(dim_x_);
+    const std::size_t ld = static_cast<std::size_t>(ld_work_);
+    IntType y = 0;
+    for (; y + x_chunk_rows_ <= dim_y_; y += x_chunk_rows_) {
+      std::copy_n(plane + static_cast<std::size_t>(y) * row,
+                  static_cast<std::size_t>(x_chunk_rows_) * row, rows);
+      plan_x_fwd_chunk_.execute_prepared(rows, work + static_cast<std::size_t>(y) * ld);
+    }
+    if (y < dim_y_) {
+      std::copy_n(plane + static_cast<std::size_t>(y) * row,
+                  static_cast<std::size_t>(dim_y_ - y) * row, rows);
+      plan_x_fwd_tail_.execute_prepared(rows, work + static_cast<std::size_t>(y) * ld);
     }
   }
 
@@ -720,35 +815,129 @@ private:
     }
   }
 
-  // Transpose between contiguous z-block [len][dim_z] and sticks_t columns
-  // [dim_z][num_local_sticks] in cache-line tiles along z.
-  template <bool ToSticksT>
-  void copy_block(Complex* blk, IntType len, Complex* st) const noexcept {
+  // Copy n elements, with streaming stores if available. dst must be aligned to the element size.
+  static void stream_copy(Complex* dst, const Complex* src, IntType n) noexcept {
+    IntType i = 0;
+#if defined(__SSE2__)
+    if constexpr (std::is_same_v<T, double>) {
+      for (; i < n; ++i) {
+        _mm_stream_pd(reinterpret_cast<double*>(dst + i),
+                      _mm_loadu_pd(reinterpret_cast<const double*>(src + i)));
+      }
+    } else {
+      if (n > 0 && (reinterpret_cast<std::uintptr_t>(dst) & 15) != 0) {
+        dst[0] = src[0];
+        i = 1;
+      }
+      for (; i + 2 <= n; i += 2) {
+        _mm_stream_ps(reinterpret_cast<float*>(dst + i),
+                      _mm_loadu_ps(reinterpret_cast<const float*>(src + i)));
+      }
+    }
+#endif
+    for (; i < n; ++i) {
+      dst[i] = src[i];
+    }
+  }
+
+  // Order the streaming stores of this thread before later loads of other threads.
+  static void stream_fence() noexcept {
+#if defined(__SSE2__)
+    _mm_sfence();
+#endif
+  }
+
+  // Transpose a contiguous z-block [len][dim_z] into the columns of sticks_t [dim_z][ld_sticks].
+  void store_block(const Complex* blk, IntType len, Complex* st) const noexcept {
+    const std::size_t ld = static_cast<std::size_t>(ld_sticks_);
+    const std::size_t dz = static_cast<std::size_t>(dim_z_);
+    if (stream_sticks_) {
+      // Row by row, so that the streaming stores fill whole cache lines in sequence.
+      for (IntType z = 0; z < dim_z_; ++z) {
+        Complex* dst = st + static_cast<std::size_t>(z) * ld;
+        const Complex* src = blk + z;
+        IntType j = 0;
+#if defined(__SSE2__)
+        if constexpr (std::is_same_v<T, double>) {
+          for (; j < len; ++j) {
+            _mm_stream_pd(reinterpret_cast<double*>(dst + j),
+                          _mm_loadu_pd(reinterpret_cast<const double*>(src + j * dz)));
+          }
+        } else {
+          // Blocks start on cache lines, so pairs of elements are 16-byte aligned.
+          for (; j + 2 <= len; j += 2) {
+            const __m128d lo = _mm_load_sd(reinterpret_cast<const double*>(src + j * dz));
+            _mm_stream_pd(reinterpret_cast<double*>(dst + j),
+                          _mm_loadh_pd(lo, reinterpret_cast<const double*>(src + (j + 1) * dz)));
+          }
+        }
+#endif
+        for (; j < len; ++j) {
+          dst[j] = src[j * dz];
+        }
+      }
+      stream_fence();
+      return;
+    }
+    // In cache-line tiles along z.
     constexpr IntType kTile = 64 / static_cast<IntType>(sizeof(Complex));
-    const std::size_t ld = static_cast<std::size_t>(num_local_sticks_);
-    const std::size_t dz_stride = static_cast<std::size_t>(dim_z_);
     IntType z0 = 0;
     for (; z0 <= dim_z_ - kTile; z0 += kTile) {
       for (IntType j = 0; j < len; ++j) {
-        Complex* b = blk + static_cast<std::size_t>(j) * dz_stride + z0;
-        for (IntType dz = 0; dz < kTile; ++dz) {
-          if constexpr (ToSticksT) {
-            st[static_cast<std::size_t>(z0 + dz) * ld + static_cast<std::size_t>(j)] = b[dz];
-          } else {
-            b[dz] = st[static_cast<std::size_t>(z0 + dz) * ld + static_cast<std::size_t>(j)];
-          }
+        const Complex* b = blk + static_cast<std::size_t>(j) * dz + z0;
+        for (IntType d = 0; d < kTile; ++d) {
+          st[static_cast<std::size_t>(z0 + d) * ld + static_cast<std::size_t>(j)] = b[d];
         }
       }
     }
     for (; z0 < dim_z_; ++z0) {
       for (IntType j = 0; j < len; ++j) {
-        if constexpr (ToSticksT) {
-          st[static_cast<std::size_t>(z0) * ld + static_cast<std::size_t>(j)] =
-              blk[static_cast<std::size_t>(j) * dz_stride + static_cast<std::size_t>(z0)];
-        } else {
-          blk[static_cast<std::size_t>(j) * dz_stride + static_cast<std::size_t>(z0)] =
+        st[static_cast<std::size_t>(z0) * ld + static_cast<std::size_t>(j)] =
+            blk[static_cast<std::size_t>(j) * dz + static_cast<std::size_t>(z0)];
+      }
+    }
+  }
+
+  // Transpose the columns of sticks_t [dim_z][ld_sticks] into a contiguous z-block [len][dim_z].
+  void load_block(Complex* blk, IntType len, const Complex* st) const noexcept {
+    const std::size_t ld = static_cast<std::size_t>(ld_sticks_);
+    const std::size_t dz = static_cast<std::size_t>(dim_z_);
+    if (!stream_sticks_) {
+      // sticks_t is likely cached: in cache-line tiles along z.
+      constexpr IntType kTile = 64 / static_cast<IntType>(sizeof(Complex));
+      IntType z0 = 0;
+      for (; z0 <= dim_z_ - kTile; z0 += kTile) {
+        for (IntType j = 0; j < len; ++j) {
+          Complex* b = blk + static_cast<std::size_t>(j) * dz + z0;
+          for (IntType d = 0; d < kTile; ++d) {
+            b[d] = st[static_cast<std::size_t>(z0 + d) * ld + static_cast<std::size_t>(j)];
+          }
+        }
+      }
+      for (; z0 < dim_z_; ++z0) {
+        for (IntType j = 0; j < len; ++j) {
+          blk[static_cast<std::size_t>(j) * dz + static_cast<std::size_t>(z0)] =
               st[static_cast<std::size_t>(z0) * ld + static_cast<std::size_t>(j)];
         }
+      }
+      return;
+    }
+    // sticks_t is in memory: row by row, prefetching the short runs of the rows a few rows ahead.
+    constexpr IntType kPrefetchRows = 8;
+    constexpr IntType kLine = static_cast<IntType>(64 / sizeof(Complex));
+    for (IntType z = 0; z < dim_z_; ++z) {
+#if defined(__GNUC__) || defined(__clang__)
+      if (z + kPrefetchRows < dim_z_) {
+        const Complex* p = st + static_cast<std::size_t>(z + kPrefetchRows) * ld;
+        for (IntType j = 0; j < len; j += kLine) {
+          __builtin_prefetch(p + j, 0, 3);
+        }
+      }
+#endif
+      const Complex* src = st + static_cast<std::size_t>(z) * ld;
+      Complex* dst = blk + z;
+      for (IntType j = 0; j < len; ++j) {
+        dst[static_cast<std::size_t>(j) * dz] = src[j];
       }
     }
   }
@@ -776,14 +965,14 @@ private:
       stick_symmetry(blk, k0, len);
     }
     plan_z_bwd_.at(len).execute_prepared(blk, blk);
-    copy_block<true>(blk, len, sticks_t + k0);
+    store_block(blk, len, sticks_t + k0);
   }
 
   void run_z_forward_block(IntType b, const Complex* sticks_t, Complex* blk, Complex* batch_out,
                            bool apply_scaling) const noexcept {
     const IntType k0 = b * block_size_;
     const IntType len = block_length(b);
-    copy_block<false>(blk, len, const_cast<Complex*>(sticks_t) + k0);
+    load_block(blk, len, sticks_t + k0);
     plan_z_fwd_.at(len).execute_prepared(blk, blk);
     const IntType e_begin = entry_offset_[static_cast<std::size_t>(k0)];
     const IntType e_end = entry_offset_[static_cast<std::size_t>(k0 + len)];
@@ -803,7 +992,7 @@ private:
 
   void unpack_local_plane(const Complex* sticks_t, IntType z, Complex* work) const noexcept {
     const Complex* row =
-        sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(num_local_sticks_);
+        sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(ld_sticks_);
     for (const auto& seg : segments_) {
       Complex* w = work + seg.pos;
       if (seg.stick < 0) {
@@ -825,17 +1014,24 @@ private:
 
   void pack_local_plane(Complex* work, IntType z, Complex* sticks_t) const noexcept {
     fft_y(plan_y_fwd_, work);
-    Complex* row =
-        sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(num_local_sticks_);
+    Complex* row = sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(ld_sticks_);
     for (const auto& seg : segments_) {
       if (seg.stick < 0) {
         continue;
       }
       const Complex* w = work + seg.pos;
       Complex* r = row + seg.stick;
-      for (IntType i = 0; i < seg.len; ++i) {
-        r[i] = w[i];
+      if (stream_sticks_) {
+        // The segments fill the row in order, so the streaming stores fill whole cache lines.
+        stream_copy(r, w, seg.len);
+      } else {
+        for (IntType i = 0; i < seg.len; ++i) {
+          r[i] = w[i];
+        }
       }
+    }
+    if (stream_sticks_) {
+      stream_fence();
     }
   }
 
@@ -946,7 +1142,7 @@ private:
   }
 
   void forward_local(const Space* input, Complex* output, bool apply_scaling, Complex* sticks_t,
-                     Complex* blocks, Complex* works) const noexcept {
+                     Complex* blocks, Complex* works, Space* x_rows) const noexcept {
     const IntType n_blocks = num_blocks();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
@@ -957,6 +1153,7 @@ private:
       const IntType t = current_thread_id();
       Complex* blk = blocks + static_cast<std::size_t>(t) * block_stride_;
       Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
+      Space* rows = x_rows + static_cast<std::size_t>(t) * x_rows_stride_;
 
       for (IntType batch = 0; batch < batch_size_; ++batch) {
         const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
@@ -967,8 +1164,7 @@ private:
 #pragma omp for schedule(static)
 #endif
         for (IntType z = 0; z < dim_z_; ++z) {
-          plan_x_fwd_.execute_prepared(
-              const_cast<Space*>(batch_in) + static_cast<std::size_t>(z) * plane_size_, work);
+          x_forward(batch_in + static_cast<std::size_t>(z) * plane_size_, work, rows);
           pack_local_plane(work, z, sticks_t);
         }
 
@@ -1056,7 +1252,7 @@ private:
   }
 
   void forward_mpi(const Space* input, Complex* output, bool apply_scaling, Complex* sticks_t,
-                   Complex* space_buf, Complex* blocks, Complex* works) const {
+                   Complex* space_buf, Complex* blocks, Complex* works, Space* x_rows) const {
 #ifdef SPFFT_MPI
     const IntType n_blocks = num_blocks();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
@@ -1070,12 +1266,12 @@ private:
         {
           const IntType t = current_thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
+          Space* rows = x_rows + static_cast<std::size_t>(t) * x_rows_stride_;
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static)
 #endif
           for (IntType zl = 0; zl < dim_z_local_; ++zl) {
-            plan_x_fwd_.execute_prepared(
-                const_cast<Space*>(batch_in) + static_cast<std::size_t>(zl) * plane_size_, work);
+            x_forward(batch_in + static_cast<std::size_t>(zl) * plane_size_, work, rows);
             pack_mpi_plane(work, zl, space_buf);
           }
         }
@@ -1110,6 +1306,7 @@ private:
     (void)space_buf;
     (void)blocks;
     (void)works;
+    (void)x_rows;
 #endif
   }
 
@@ -1121,6 +1318,8 @@ private:
   std::vector<IntType> rank_stick_counts_;
 
   IntType block_size_ = 1;
+  IntType ld_sticks_ = 0;  // leading dimension of sticks_t
+  bool stream_sticks_ = false;
   IntType ld_work_ = 0;
   std::size_t block_stride_ = 0;
   std::size_t work_stride_ = 0;
@@ -1159,6 +1358,11 @@ private:
   // FFTW plans (shared across threads; prepared before parallel regions).
   FlexiblePlan<T> plan_x_bwd_;
   FlexiblePlan<T> plan_x_fwd_;
+  // Forward x-FFTs of row chunks (see init_x_forward_chunks); disabled if x_chunk_rows_ == 0.
+  FlexiblePlan<T> plan_x_fwd_chunk_;
+  FlexiblePlan<T> plan_x_fwd_tail_;
+  IntType x_chunk_rows_ = 0;
+  std::size_t x_rows_stride_ = 0;
   std::map<IntType, FlexiblePlan<T>> plan_y_bwd_;
   std::map<IntType, FlexiblePlan<T>> plan_y_fwd_;
   std::map<IntType, FlexiblePlan<T>> plan_z_bwd_;

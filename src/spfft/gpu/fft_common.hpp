@@ -55,6 +55,11 @@ SPFFT_FFT_HD constexpr int half_band(int n) { return (n / 16) * 4; }
 // (other than powers of two, which use an XOR swizzle) are padded by one value every 128 bytes,
 // which removes it. Elsewhere the padding costs more (registers, occupancy) than it saves.
 SPFFT_FFT_HD constexpr int line_stride(int n, int complex_bytes) {
+#ifdef __HIP_PLATFORM_AMD__
+  // AMD GPUs: the padding was slower than the bank conflicts it removes.
+  (void)complex_bytes;
+  return n;
+#endif
   if (complex_bytes != 16 || (n & (n - 1)) == 0 || Factors(n).radix[0] % 4 != 0) {
     return n;
   }
@@ -92,9 +97,12 @@ struct Geometry {
     }
     // Keep x blocks short: one warp for a warp-sized row. For y and z prefer multiples of four
     // adjacent columns for aligned transfers.
+#ifndef __HIP_PLATFORM_AMD__
+    // (AMD GPUs: one row would leave half of a 64-wide wavefront idle.)
     if (axis == 0 && threads >= 28 && threads <= 32) {
       batch = 1;
     }
+#endif
     if (axis != 0 && batch == 5 && threads >= 32) {
       batch = 4;
     }
@@ -104,7 +112,12 @@ struct Geometry {
     // The y and z passes access the grid with a stride: each block reads and writes batch
     // adjacent values per grid row. Keep that at least 64 bytes (more was slower on a GH200),
     // while the block stays within 1024 threads and 64 KiB of shared memory.
+#ifdef __HIP_PLATFORM_AMD__
+    // AMD GPUs (128-byte cache lines): 128 bytes for y, eight values for z.
+    const int min_row_bytes = axis == 1 ? 128 : 8 * complex_bytes;
+#else
     constexpr int min_row_bytes = 64;
+#endif
     if (axis != 0 && batch * complex_bytes < min_row_bytes) {
       const int wide = min_row_bytes / complex_bytes;
       if (wide * threads <= 1024 &&

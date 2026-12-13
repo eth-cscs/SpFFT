@@ -19,7 +19,6 @@
  * spfft_options_set_processing_unit(opts, SPFFT_PU_GPU);
  * spfft_gpu_options_set_device_id(opts, 0);
  * spfft_gpu_options_set_stream(opts, (void*)stream);  // cudaStream_t or hipStream_t
- * spfft_gpu_options_set_fft_backend(opts, SPFFT_GPU_FFT_VKFFT);  // optional
  * @endcode
  */
 
@@ -36,18 +35,6 @@
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-/** @brief FFT library that computes the transforms of GPU plans. */
-enum SpfftGpuFftBackend {
-  SPFFT_GPU_FFT_AUTO = 0,  /**< VkFFT, which is faster than cuFFT on most problems (default). */
-  SPFFT_GPU_FFT_VKFFT = 1, /**< VkFFT, with kernels compiled at runtime. Available in every GPU
-                              build. */
-  SPFFT_GPU_FFT_CUFFT = 2  /**< cuFFT with LTO callbacks. Only in CUDA builds. */
-};
-
-#ifndef __cplusplus
-typedef enum SpfftGpuFftBackend SpfftGpuFftBackend;
 #endif
 
 /* ============================================================
@@ -100,7 +87,7 @@ SPFFT_EXPORT SpfftError spfft_gpu_options_stream(SpfftConstOptions opts, void** 
  * @brief Enable (`enable != 0`) or disable (`enable == 0`) GPU-aware MPI (GPUDirect).
  *
  * Has no effect on local plans or in builds without MPI support. When unset (library default),
- * GPU-aware MPI is disabled unless enabled as the build's default.
+ * GPU-aware MPI is enabled, unless the library was built with `SPFFT_GPU_DIRECT=OFF`.
  */
 SPFFT_EXPORT SpfftError spfft_gpu_options_set_gpu_direct(SpfftOptions opts, int enable);
 
@@ -111,26 +98,12 @@ SPFFT_EXPORT SpfftError spfft_gpu_options_clear_gpu_direct(SpfftOptions opts);
 SPFFT_EXPORT SpfftError spfft_gpu_options_gpu_direct(SpfftConstOptions opts, int* enable,
                                                      int* has_value);
 
-/**
- * @brief Select the FFT library of GPU plans (defaults to SPFFT_GPU_FFT_AUTO).
- *
- * Requesting a backend that is not part of the build makes plan creation fail with
- * SPFFT_NOT_IMPLEMENTED_ERROR.
- */
-SPFFT_EXPORT SpfftError spfft_gpu_options_set_fft_backend(SpfftOptions opts,
-                                                          SpfftGpuFftBackend backend);
-
-/** @brief Get the requested FFT backend. */
-SPFFT_EXPORT SpfftError spfft_gpu_options_fft_backend(SpfftConstOptions opts,
-                                                      SpfftGpuFftBackend* backend);
-
 /* ============================================================
  * Plan queries
  *
  * GPU device ordinal and active GPU stream bound to a plan. `has_value` is 0 if the plan
  * executes on host (leaving the value out-parameter unmodified), and 1 if it executes on GPU.
  * For stream queries on GPU plans, `*stream` may be NULL if the plan uses default stream 0.
- * The FFT backend of a GPU plan is never SPFFT_GPU_FFT_AUTO.
  * ============================================================ */
 
 SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_float_device_id(SpfftConstPlanC2CFloat plan,
@@ -150,19 +123,6 @@ SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_float_stream(SpfftConstPlanR2CFloat p
                                                         int* has_value);
 SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_double_stream(SpfftConstPlanR2CDouble plan,
                                                          void** stream, int* has_value);
-
-SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_float_fft_backend(SpfftConstPlanC2CFloat plan,
-                                                             SpfftGpuFftBackend* backend,
-                                                             int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_double_fft_backend(SpfftConstPlanC2CDouble plan,
-                                                              SpfftGpuFftBackend* backend,
-                                                              int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_float_fft_backend(SpfftConstPlanR2CFloat plan,
-                                                             SpfftGpuFftBackend* backend,
-                                                             int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_double_fft_backend(SpfftConstPlanR2CDouble plan,
-                                                              SpfftGpuFftBackend* backend,
-                                                              int* has_value);
 
 #ifdef __cplusplus
 }

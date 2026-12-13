@@ -76,15 +76,6 @@ Declared in `<spfft/gpu.hpp>`, which is only installed in builds with GPU suppor
 ```{doxygenfunction} spfft::gpu::gpu_direct
 ```
 
-```{doxygenfunction} spfft::gpu::set_fft_backend
-```
-
-```{doxygenfunction} spfft::gpu::fft_backend(const Options &opts) noexcept
-```
-
-```{doxygenenum} spfft::gpu::FftBackend
-```
-
 ```{doxygenconcept} spfft::gpu::StreamHandle
 ```
 
@@ -97,9 +88,6 @@ These functions are overloaded for `PlanC2C<float>`, `PlanC2C<double>`, `PlanR2C
 ```
 
 ```{doxygenfunction} spfft::gpu::stream(const PlanC2C<double> &plan) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::fft_backend(const PlanC2C<double> &plan) noexcept
 ```
 
 ## Memory

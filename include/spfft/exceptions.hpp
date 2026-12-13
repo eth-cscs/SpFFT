@@ -102,7 +102,7 @@ public:
   SpfftError error_code() const noexcept override;
 };
 
-/** @brief GPU FFT library error (cuFFT or VkFFT). */
+/** @brief GPU FFT error: the runtime compilation of the FFT kernels failed. */
 class SPFFT_EXPORT GPUFFTError : public GPUError {
 public:
   GPUFFTError() : GPUError("SpFFT: GPU FFT error") {}

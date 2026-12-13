@@ -31,7 +31,7 @@ include(CMakeDependentOption)
 
 option(SPFFT_OMP "Compile with OpenMP support" ON)
 option(SPFFT_MPI "Compile with MPI support" ON)
-option(SPFFT_GPU_DIRECT "Enable GPU-aware MPI (GPUDirect) by default for distributed GPU plans" OFF)
+option(SPFFT_GPU_DIRECT "Enable GPU-aware MPI (GPUDirect) by default for distributed GPU plans" ON)
 option(SPFFT_BUILD_TESTS "Build tests" OFF)
 option(SPFFT_BUILD_BENCHMARKS "Build benchmarks" OFF)
 option(SPFFT_BUILD_EXAMPLES "Build examples (run as tests if SPFFT_BUILD_TESTS is ON)" OFF)
@@ -43,14 +43,11 @@ set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
 
 option(SPFFT_FETCH_DEPS "Download missing dependencies via FetchContent" ON)
-cmake_dependent_option(SPFFT_FETCH_VKFFT
-  "Download VkFFT v1.3.4 via FetchContent when not found via find_package"
-  ON "SPFFT_FETCH_DEPS" OFF)
 cmake_dependent_option(SPFFT_FETCH_GOOGLETEST
   "Download GoogleTest v1.15.2 via FetchContent when not found via find_package"
   ON "SPFFT_FETCH_DEPS" OFF)
 
-# Prepend, so SpFFT's find modules (FindFFTW.cmake, FindVkFFT.cmake) win over modules of a parent
+# Prepend, so SpFFT's find modules (FindFFTW.cmake) win over modules of a parent
 # project when SpFFT is built as a subproject.
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
 
@@ -78,17 +75,18 @@ if(SPFFT_CUDA)
   # enable_language(CUDA) initializes CMAKE_CUDA_ARCHITECTURES from the CUDAARCHS environment
   # variable, which takes precedence over the default below.
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND "$ENV{CUDAARCHS}" STREQUAL "")
-    # Portable default: only gpu/kernels.cu and the LTO-IR of the cuFFT callbacks are compiled
-    # ahead of time (VkFFT kernels are built at runtime through NVRTC, cuFFT
-    # links the callbacks at plan creation), so building for every major architecture is cheap.
-    # Use "native" for local development builds (see CMakePresets.json).
+    # Portable default. The FFT kernels of common lengths are compiled ahead of time for each
+    # architecture (the others with NVRTC at plan creation), so every listed architecture adds to
+    # the build time and the library size. Use "native" for local development builds (see
+    # CMakePresets.json).
     set(CMAKE_CUDA_ARCHITECTURES all-major CACHE STRING "CUDA architectures")
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  if(CUDAToolkit_VERSION VERSION_LESS 12.6)
-    # cufftXtSetJITCallback (LTO callbacks of the cuFFT backend) first shipped with CUDA 12.6.
-    message(FATAL_ERROR "SPFFT_GPU_BACKEND=CUDA requires CUDA 12.6 or newer (found ${CUDAToolkit_VERSION}).")
+  if(CUDAToolkit_VERSION VERSION_LESS 12.0)
+    # Context-independent loading of the runtime-compiled kernels (cuLibraryLoadData) and C++20
+    # in device code first shipped with CUDA 12.0.
+    message(FATAL_ERROR "SPFFT_GPU_BACKEND=CUDA requires CUDA 12.0 or newer (found ${CUDAToolkit_VERSION}).")
   endif()
 endif()
 
@@ -98,36 +96,6 @@ if(SPFFT_ROCM)
   # Use the package (not a bare library path) so the target can be re-found by the installed
   # SpFFTConfig.cmake for static builds.
   find_package(hiprtc CONFIG REQUIRED)
-endif()
-
-if(SPFFT_GPU)
-  if(SPFFT_FETCH_VKFFT)
-    find_package(VkFFT QUIET)
-    if(VkFFT_FOUND)
-      message(STATUS "Found VkFFT: ${VkFFT_INCLUDE_DIRS}")
-    else()
-      include(FetchContent)
-      # VkFFT is header-only. SOURCE_SUBDIR points at a directory without a CMakeLists.txt, so
-      # FetchContent_MakeAvailable() only downloads the sources and does not add VkFFT's own
-      # top-level project (which would build its benchmark suite).
-      FetchContent_Declare(
-        vkfft
-        URL https://github.com/DTolm/VkFFT/archive/refs/tags/v1.3.4.tar.gz
-        URL_HASH SHA256=b61055393adb3adc79009fe12401cbfbbdfba584e665e9c35fcbf4b32fb31f30
-        SOURCE_SUBDIR vkFFT
-      )
-      FetchContent_MakeAvailable(vkfft)
-      set(VkFFT_INCLUDE_DIRS "${vkfft_SOURCE_DIR}/vkFFT")
-      if(NOT TARGET VkFFT::VkFFT)
-        add_library(VkFFT::VkFFT INTERFACE IMPORTED)
-        set_target_properties(VkFFT::VkFFT PROPERTIES
-          INTERFACE_INCLUDE_DIRECTORIES "${VkFFT_INCLUDE_DIRS}"
-        )
-      endif()
-    endif()
-  else()
-    find_package(VkFFT REQUIRED)
-  endif()
 endif()
 
 include(GNUInstallDirs)

@@ -82,64 +82,17 @@ endif()
 if(SPFFT_OMP)
   target_link_libraries(spfft PRIVATE OpenMP::OpenMP_CXX)
 endif()
-# cuFFT LTO callback <name>, defined in spfft/gpu/<name>.cu: compiled to an LTO-IR fatbin for
-# CMAKE_CUDA_ARCHITECTURES and embedded into spfft_gpu as spfft::detail::<name>_fatbin[] and
-# <name>_fatbin_size. The remaining arguments are the headers it includes from src/.
-function(spfft_add_lto_callback name)
-  # The custom commands below call the CUDA compiler with nvcc options.
-  if(NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
-    message(FATAL_ERROR
-      "SPFFT_GPU_BACKEND=CUDA compiles the cuFFT LTO callbacks with nvcc, but the CUDA compiler "
-      "is ${CMAKE_CUDA_COMPILER_ID} (${CMAKE_CUDA_COMPILER}).")
-  endif()
-  # The callbacks are LTO-IR for the listed architectures: there must be at least one.
-  if(NOT CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "OFF")
-    message(FATAL_ERROR
-      "SPFFT_GPU_BACKEND=CUDA requires CMAKE_CUDA_ARCHITECTURES (e.g. native, all-major or a list "
-      "such as 80;90) for the cuFFT LTO callbacks.")
-  endif()
-  if(CMAKE_CUDA_ARCHITECTURES MATCHES "^(native|all|all-major)$")
-    set(_arch_flags "-arch=${CMAKE_CUDA_ARCHITECTURES}" -dlto)
-  else()
-    set(_arch_flags)
-    foreach(_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
-      string(REGEX REPLACE "-(real|virtual)$" "" _arch "${_arch}")
-      list(APPEND _arch_flags "-gencode=arch=compute_${_arch},code=lto_${_arch}")
-    endforeach()
-    # e.g. 80-real;80-virtual: one LTO-IR per architecture.
-    list(REMOVE_DUPLICATES _arch_flags)
-  endif()
-  set(_host_flags)
-  if(CMAKE_CUDA_HOST_COMPILER)
-    set(_host_flags -ccbin "${CMAKE_CUDA_HOST_COMPILER}")
-  endif()
-  # The toolkit headers (cufftXt.h) can live outside nvcc's default include path, e.g. the math
-  # libraries of the NVIDIA HPC SDK.
-  list(TRANSFORM CUDAToolkit_INCLUDE_DIRS PREPEND "-I" OUTPUT_VARIABLE _toolkit_includes)
-  # The user's CUDA flags (e.g. -allow-unsupported-compiler), as for the other CUDA sources.
-  separate_arguments(_user_flags NATIVE_COMMAND "${CMAKE_CUDA_FLAGS}")
-
-  set(_src "${CMAKE_CURRENT_SOURCE_DIR}/spfft/gpu/${name}.cu")
-  set(_fatbin "${CMAKE_CURRENT_BINARY_DIR}/lto_callbacks/${name}.fatbin")
-  set(_cpp "${CMAKE_CURRENT_BINARY_DIR}/lto_callbacks/${name}_fatbin.cpp")
-  list(TRANSFORM ARGN PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" OUTPUT_VARIABLE _headers)
-  add_custom_command(
-    OUTPUT "${_fatbin}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/lto_callbacks"
-    COMMAND "${CMAKE_CUDA_COMPILER}" ${_host_flags} ${_user_flags} -std=c++20 -O3 -rdc=true -fatbin
-            ${_arch_flags} "-I${CMAKE_CURRENT_SOURCE_DIR}" ${_toolkit_includes} "${_src}"
-            -o "${_fatbin}"
-    DEPENDS "${_src}" ${_headers}
-    COMMENT "Compiling cuFFT LTO callback ${name}"
-    COMMAND_EXPAND_LISTS
-    VERBATIM
-  )
+# Embeds the source file <file> (relative to this directory) into spfft_gpu as
+# spfft::detail::<name>[] and <name>_size, for the runtime compilation of the FFT kernels.
+function(spfft_embed_source name file)
+  set(_src "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
+  set(_cpp "${CMAKE_CURRENT_BINARY_DIR}/fft_sources/${name}.cpp")
   add_custom_command(
     OUTPUT "${_cpp}"
-    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${_fatbin}" "-DOUTPUT=${_cpp}" "-DNAME=${name}_fatbin"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${_src}" "-DOUTPUT=${_cpp}" "-DNAME=${name}"
             -P "${PROJECT_SOURCE_DIR}/cmake/embed_binary.cmake"
-    DEPENDS "${_fatbin}" "${PROJECT_SOURCE_DIR}/cmake/embed_binary.cmake"
-    COMMENT "Embedding cuFFT LTO callback ${name}"
+    DEPENDS "${_src}" "${PROJECT_SOURCE_DIR}/cmake/embed_binary.cmake"
+    COMMENT "Embedding ${file}"
     VERBATIM
   )
   target_sources(spfft_gpu PRIVATE "${_cpp}")
@@ -158,20 +111,28 @@ if(SPFFT_GPU)
         "${PROJECT_SOURCE_DIR}/include/spfft/spfft_gpu.h"
   )
 
-  # Sources that use the GPU runtime, GPU kernels or the FFT libraries (VkFFT, and cuFFT in CUDA
-  # builds). They form a separate object library, so only they see the CUDA/HIP and VkFFT
-  # headers. Host sources reach the GPU backend through gpu/engine.hpp and gpu/memory.hpp, which
-  # include no GPU runtime headers. The FFT backends are selected at runtime (gpu/backend.cpp).
+  # Sources that use the GPU runtime, the GPU kernels or runtime compilation. They form a separate
+  # object library, so only they see the CUDA/HIP headers. Host sources reach the GPU backend
+  # through gpu/engine.hpp and gpu/memory.hpp, which include no GPU runtime headers.
   add_library(spfft_gpu OBJECT
-    spfft/gpu/backend.cpp
     spfft/gpu/engine.cpp
+    spfft/gpu/fft.cpp
+    spfft/gpu/fft_aot.cpp
+    spfft/gpu/fft_rtc.cpp
     spfft/gpu/memory.cpp
-    spfft/gpu/kernels.cu
-    spfft/gpu/vkfft.cpp
   )
-  if(SPFFT_CUDA)
-    target_sources(spfft_gpu PRIVATE spfft/gpu/cufft.cpp)
-  endif()
+  # The precompiled FFT kernels, one source per precision and direction to compile in parallel.
+  set(_spfft_aot_sources
+    spfft/gpu/fft_aot_fp32_backward.cu
+    spfft/gpu/fft_aot_fp32_forward.cu
+    spfft/gpu/fft_aot_fp64_backward.cu
+    spfft/gpu/fft_aot_fp64_forward.cu
+  )
+  target_sources(spfft_gpu PRIVATE ${_spfft_aot_sources})
+  # The kernel sources, compiled at runtime for the lengths without precompiled kernels.
+  spfft_embed_source(fft_common_source spfft/gpu/fft_common.hpp)
+  spfft_embed_source(fft_kernels_source spfft/gpu/fft_kernels.cuh)
+  spfft_embed_source(fft_multi_source spfft/gpu/fft_multi.cuh)
   set_target_properties(spfft_gpu PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     CUDA_VISIBILITY_PRESET hidden
@@ -191,33 +152,22 @@ if(SPFFT_GPU)
       "${PROJECT_BINARY_DIR}/include"
       "${PROJECT_SOURCE_DIR}/src"
   )
-  if(VkFFT_INCLUDE_DIRS)
-    target_include_directories(spfft_gpu SYSTEM PRIVATE ${VkFFT_INCLUDE_DIRS})
-  elseif(TARGET VkFFT::VkFFT)
-    target_link_libraries(spfft_gpu PRIVATE VkFFT::VkFFT)
-  endif()
   if(SPFFT_MPI)
     target_link_libraries(spfft_gpu PRIVATE MPI::MPI_CXX)
   endif()
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
-     AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    set_source_files_properties(spfft/gpu/vkfft.cpp PROPERTIES COMPILE_OPTIONS "-w")
-  elseif(MSVC)
-    set_source_files_properties(spfft/gpu/vkfft.cpp PROPERTIES COMPILE_OPTIONS "/W0")
-  endif()
-
   if(SPFFT_CUDA)
     set_target_properties(spfft_gpu PROPERTIES
       CUDA_STANDARD 20
       CUDA_STANDARD_REQUIRED ON
       CUDA_EXTENSIONS OFF
     )
-    # LTO callbacks only work with the shared cuFFT library, also in static SpFFT builds.
-    set(_spfft_gpu_libs CUDA::cudart CUDA::cuda_driver CUDA::nvrtc CUDA::cufft)
-    spfft_add_lto_callback(cufft_zxy_load spfft/gpu/cufft_fastdiv.hpp spfft/gpu/cufft_zxy.hpp)
-    spfft_add_lto_callback(cufft_zxy_store spfft/gpu/cufft_fastdiv.hpp spfft/gpu/cufft_zxy.hpp)
+    set(_spfft_gpu_libs CUDA::cudart CUDA::cuda_driver CUDA::nvrtc)
+    # Uncompressed device code: the first plan does not decompress all precompiled kernels.
+    if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.4)
+      set_source_files_properties(${_spfft_aot_sources} PROPERTIES COMPILE_OPTIONS "--no-compress")
+    endif()
   elseif(SPFFT_ROCM)
-    set_source_files_properties(spfft/gpu/kernels.cu PROPERTIES LANGUAGE HIP)
+    set_source_files_properties(${_spfft_aot_sources} PROPERTIES LANGUAGE HIP)
     set_target_properties(spfft_gpu PROPERTIES
       HIP_STANDARD 20
       HIP_STANDARD_REQUIRED ON
@@ -284,7 +234,7 @@ if(SPFFT_INSTALL)
       list(APPEND _spfft_pc_deps OpenMP::OpenMP_CXX)
     endif()
     if(SPFFT_CUDA)
-      list(APPEND _spfft_pc_deps CUDA::cudart CUDA::cuda_driver CUDA::nvrtc CUDA::cufft)
+      list(APPEND _spfft_pc_deps CUDA::cudart CUDA::cuda_driver CUDA::nvrtc)
     elseif(SPFFT_ROCM)
       list(APPEND _spfft_pc_deps hip::host hiprtc::hiprtc)
     endif()

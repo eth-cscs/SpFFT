@@ -561,14 +561,12 @@ void verify_mpi_gpu_c2c_with_scaling(const spfft::Communicator& comm, int batch_
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   opts.set_allocator(allocator);
-  test_util::set_test_fft_backend(opts);
   spfft::gpu::set_gpu_direct(opts, gpu_direct);
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
   }
   spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
-  EXPECT_EQ(spfft::gpu::fft_backend(plan), test_util::expected_fft_backend());
   EXPECT_EQ(plan.num_threads(), 1);
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
@@ -723,7 +721,6 @@ void verify_mpi_gpu_r2c_mode(const spfft::Communicator& comm, int batch_size, in
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   opts.set_allocator(allocator);
-  test_util::set_test_fft_backend(opts);
   spfft::gpu::set_gpu_direct(opts, gpu_direct);
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
@@ -843,12 +840,17 @@ TYPED_TEST(MpiTransformTest, C2CDistributedGpu) {
   verify_mpi_gpu_c2c<TypeParam>(comm, 2, 12, 14, 10, 0.6, 2, 1, true, true);
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 8, 8, 2, 1.5, 0, 0, true, false);
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 6, 6, 1, 1.5, 0, 0, true, false);  // dim_z == 1
-  // Long z sticks over all ranks: the fused backward z kernel of the VkFFT backend with one stick
-  // per block (600 = 2^3 3 5^2) and at its longest stick (1536), and its fallback beyond (1537).
+  // Long z sticks over all ranks: a runtime-compiled direct length (600 = 2^3 3 5^2, 1536) and a
+  // prime one through Bluestein (1537 = 29 * 53).
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 6, 5, 600, 0.6, 3, 0, true, false);
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 4, 5, 1536, 0.6, 0, 3, true, false);
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 4, 5, 1537, 0.6, 0, 0, true, false);
-  // Sticks in 13 of 32 x columns (<= 45%): the forward split path of the cuFFT backend.
+  // y and z axes too long for shared memory: the multi-block passes (the y pass over the local
+  // planes, from the exchange buffer).
+  verify_mpi_gpu_c2c<TypeParam>(comm, 1, 3, 32768, 5, 2.0, 0, 0, true, false);
+  verify_mpi_gpu_c2c<TypeParam>(comm, 1, 3, 16381, 4, 2.0, 1, 1, false, false);
+  verify_mpi_gpu_c2c<TypeParam>(comm, 1, 2, 3, 32768, 2.0, 0, 2, true, false);
+  // Sticks in 13 of 32 x columns.
   verify_mpi_gpu_c2c<TypeParam>(comm, 2, 32, 20, 12, 0.4, 0, 0, true, false);
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 32, 20, 12, 0.4, 1, 1, false, true);
   // A single z stick (no xy FFT), on one rank.
@@ -870,9 +872,10 @@ TYPED_TEST(MpiTransformTest, R2CDistributedGpu) {
   verify_mpi_gpu_r2c<TypeParam>(comm, 1, 8, 8, 2, 1.5, true, 0, 0, true, false);
   verify_mpi_gpu_r2c<TypeParam>(comm, 1, 1, 6, 6, 1.5, true, 0, 0, true, false);  // dim_x == 1
   verify_mpi_gpu_r2c<TypeParam>(comm, 2, 6, 5, 600, 0.6, true, 3, 0, true, false);
-  // x axis too long for shared memory (VkFFT's bigSequenceEvenR2C gave NaN).
+  // Axes too long for shared memory: the multi-block passes.
   verify_mpi_gpu_r2c<TypeParam>(comm, 1, 32768, 2, 4, 0.6, true, 0, 0, true, false);
-  // Sticks in 7 of 17 x columns (<= 45%): the forward split path of the cuFFT backend.
+  verify_mpi_gpu_r2c<TypeParam>(comm, 1, 4, 16381, 3, 2.0, true, 0, 0, true, false);
+  // Sticks in 7 of 17 x columns.
   verify_mpi_gpu_r2c<TypeParam>(comm, 2, 32, 20, 12, 0.4, true, 0, 0, true, false);
   // Unscaled, and the negative conjugate half.
   verify_mpi_gpu_r2c<TypeParam>(comm, 2, 12, 14, 10, 0.6, true, 0, 0, true, false, nullptr,
@@ -888,12 +891,9 @@ TYPED_TEST(MpiTransformTest, R2CDistributedGpu) {
                                 spfft::ScalingType::None, false, 0.05);
 }
 
-// All 605 xy planes on the last rank: its batched 2D xy transforms have more than 511 batches
-// (in chunks of 303 and 302, so the plan of the last chunk differs).
-// cuFFT 12.5 ignores the load callback of batched 2D C2C plans with >= 512 batches for 64 x 64
-// planes and reads the input buffer instead, so this checks that the cuFFT backend executes them
-// in chunks. The xy transforms run on the plan's poisoned buffers (host pointers for C2C, which
-// would otherwise transform the output buffer in place), so reading their zero block fails.
+// All 605 xy planes on the last rank. The xy transforms run on the plan's poisoned buffers (host
+// pointers for C2C, which would otherwise transform the output buffer in place), so reading the
+// grid where no stick or x frequency was written fails.
 TYPED_TEST(MpiTransformTest, ManyXYPlanesGpu) {
   GTEST_MPI_GUARD;
   auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
@@ -1091,7 +1091,6 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
   opts.set_processing_unit(pu);
   opts.set_allocator(alloc);
 #ifdef SPFFT_GPU
-  test_util::set_test_fft_backend(opts);
 #endif
   auto plan = std::make_unique<Plan>(comm, batch, dx, dy, dz, dz_local, local_idx, opts);
 
@@ -1189,7 +1188,6 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   if (size > 1) {
     spfft::Options opts;
     opts.set_processing_unit(rank == 0 ? spfft::ProcessingUnit::Host : spfft::ProcessingUnit::GPU);
-    test_util::set_test_fft_backend(opts);
     EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, local_idx, opts),
                  spfft::InputError);
   }

@@ -136,12 +136,10 @@ def main() -> int:
     parser.add_argument("-n", "--iters", type=int, default=10)
     parser.add_argument("--flush", action="store_true")
     parser.add_argument("--gpu", action="store_true", help="Run on GPU with device buffers")
-    parser.add_argument("--gpu-direct", action="store_true", help="Enable GPU-aware MPI (v2)")
     parser.add_argument(
-        "--fft",
-        choices=["auto", "vkfft", "cufft"],
-        default="auto",
-        help="GPU FFT backend of v2",
+        "--no-gpu-direct",
+        action="store_true",
+        help="Stage the MPI exchanges of v2 through host memory instead of GPU-aware MPI",
     )
     parser.add_argument(
         "--launcher",
@@ -164,10 +162,8 @@ def main() -> int:
     if args.gpu:
         common_v1.append("--gpu")
         common_v2.append("--gpu")
-    if args.gpu_direct:
-        common_v2.append("--gpu-direct")
-    if args.gpu:
-        common_v2.extend(["--fft", args.fft])
+    if args.no_gpu_direct:
+        common_v2.append("--no-gpu-direct")
     if args.flush:
         common_v1.append("--flush")
         common_v2.append("--flush")

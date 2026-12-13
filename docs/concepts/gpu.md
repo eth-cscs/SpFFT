@@ -1,8 +1,7 @@
 # GPU execution
 
-Builds with `SPFFT_GPU_BACKEND=CUDA` or `ROCM` can execute plans on a GPU. The FFTs are computed by
-[VkFFT](https://github.com/DTolm/VkFFT), whose kernels are compiled at runtime (NVRTC or hipRTC)
-when a plan is created, or in CUDA builds by cuFFT (see [FFT backends](#fft-backends)).
+Builds with `SPFFT_GPU_BACKEND=CUDA` or `ROCM` can execute plans on a GPU, with FFT kernels of
+SpFFT that work on the sparse data directly (see [GPU FFT](#gpu-fft)).
 
 ## Selecting the processing unit
 
@@ -62,32 +61,40 @@ If no device is set with `spfft::gpu::set_device_id()`, a plan uses the device t
 when it is created. `spfft::gpu::device_id(plan)` and `spfft::gpu::stream(plan)` return the device
 and stream of a plan (`std::nullopt` for host plans).
 
-## FFT backends
+## GPU FFT
 
-The FFT library is selected per plan at runtime with `spfft::gpu::set_fft_backend()`:
+A transform runs as three passes of 1D FFTs, each fused with the scatter or gather of its pass.
+Backward:
 
-| `spfft::gpu::FftBackend` | Plans use |
-| --- | --- |
-| `Auto` (default) | VkFFT. |
-| `VkFFT` | VkFFT. Available in every GPU build. |
-| `cuFFT` | cuFFT with LTO callbacks. Only in CUDA builds: plan creation throws `spfft::NotImplementedError` in ROCm builds. |
+1. **z**: each block gathers the sparse values of one or more z-columns, transforms them, and
+   writes them directly into their columns of the dense `[z][y][x]` output (distributed plans:
+   into the MPI exchange buffer). Missing values are zeros on load.
+2. **y**: the x columns that hold z-columns are transformed in place (distributed plans: from the
+   exchange buffer into the output).
+3. **x**: the rows are transformed in place, reading only the x frequencies that hold
+   z-columns.
 
-```cpp
-spfft::gpu::set_fft_backend(opts, spfft::gpu::FftBackend::VkFFT);
-spfft::PlanR2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
-spfft::gpu::fft_backend(plan);  // FftBackend::VkFFT
-```
+The forward transform runs the passes in reverse order: the x pass stores only the occupied x
+frequencies, the y pass only the occupied z-columns, and the z pass scatters the (scaled) values
+to the output. No pass reads a part of the grid that was not written before, so the grid is never
+cleared, and backward transforms need no grid buffer besides the output (except R2C with an odd
+`dim_x` or values on the Nyquist plane, whose half spectrum is wider than the real output).
 
-`spfft::gpu::fft_backend(plan)` returns the backend a plan uses (never `Auto`), or `std::nullopt`
-for host plans.
+Lengths with prime factors up to 7 use a mixed-radix Stockham FFT, other lengths Bluestein's
+algorithm. A line is transformed by one block where it fits in the block's shared memory, and by a
+sequence of multi-block Cooley–Tukey stages through a scratch buffer of a few MiB otherwise.
+Kernels of common lengths (a selection of the 2, 3, 5-smooth lengths from 32 to 1024 that
+plane-wave codes use) are compiled ahead of time; the others are compiled with NVRTC or hipRTC when a plan is created, and
+cached for the lifetime of the process, so later plans with the same lengths do not compile
+again.
 
-VkFFT is the default because it is faster than cuFFT on most problems: measured in single
-precision without MPI on an RTX 4070 Ti SUPER, it is 1.4-3x faster on grids up to 128³ and on
-sparse problems, and at most about 15% slower (forward plus backward) on large dense ones.
+The index maps that drive the gathers are compact where the input allows it: when the values of
+each z-column are consecutive in the input, z ascending in storage order (`0, 1, …, -2, -1`), a
+z-column is described by its zero gap instead of a map entry per z. Inputs in another order work
+as well, with a larger map.
 
-Both backends compute the same transforms and accept the same buffers, except that
-cuFFT requires the dense device buffers to be aligned to the size of a complex element; other
-device buffers are staged through an aligned copy.
+R2C plans compute an even x length through a complex FFT of half the length where that is a
+single-block Stockham FFT, and transform two rows of an odd x length with one complex FFT.
 
 ## Memory
 
@@ -105,5 +112,4 @@ does not wait for the transform to finish. A custom allocator can provide the me
 
 The same options are available in C from `<spfft/spfft_gpu.h>`:
 `spfft_gpu_options_set_device_id()`, `spfft_gpu_options_set_stream()`,
-`spfft_gpu_options_set_gpu_direct()`, `spfft_gpu_options_set_fft_backend()` and the matching
-getters.
+`spfft_gpu_options_set_gpu_direct()` and the matching getters.

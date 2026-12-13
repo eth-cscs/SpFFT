@@ -31,7 +31,7 @@ file(WRITE "${OUTPUT}.tmp"
 
 namespace spfft::detail {
 
-// Fatbins are read with 8-byte loads.
+// Aligned for binaries read with wide loads.
 extern const unsigned char ${NAME}[];
 alignas(64) const unsigned char ${NAME}[] = {
   ${_bytes}

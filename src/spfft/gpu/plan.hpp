@@ -3,23 +3,21 @@
 #pragma once
 
 // GPU plan: validates the arguments, stages host data, allocates the transient buffers and runs the
-// MPI exchange of distributed plans. The FFT stages are computed by a GpuFftBackend (see
-// gpu/backend.hpp), selected at plan creation.
+// MPI exchange of distributed plans. The FFT stages are computed by GpuFft (see gpu/fft.hpp).
 
 #include <spfft/config.h>
 
 #include <spfft/allocator.hpp>
 #include <spfft/communicator.hpp>
 #include <spfft/exceptions.hpp>
-#include <spfft/gpu.hpp>
 #include <spfft/options.hpp>
 #include <spfft/types.hpp>
 
 #include "spfft/access.hpp"
 #include "spfft/allocator_util.hpp"
 #include "spfft/communicator_impl.hpp"
-#include "spfft/gpu/backend.hpp"
 #include "spfft/gpu/buffer.hpp"
+#include "spfft/gpu/fft.hpp"
 #include "spfft/gpu/memory.hpp"
 #include "spfft/gpu/runtime.hpp"
 #include "spfft/layout.hpp"
@@ -178,7 +176,6 @@ public:
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }
   [[nodiscard]] IntType device_id() const noexcept { return static_cast<IntType>(device_id_); }
   [[nodiscard]] void* stream() const noexcept { return static_cast<void*>(stream_); }
-  [[nodiscard]] gpu::FftBackend fft_backend() const noexcept { return fft_backend_; }
 
 private:
   static void check_scaling(ScalingType scaling) {
@@ -200,8 +197,6 @@ private:
   }
 
   void init(const PlanSetup& setup, const Options& opts) {
-    fft_backend_ =
-        resolve_fft_backend(static_cast<gpu::FftBackend>(Access::impl(opts).gpu.fft_backend));
     init_gpu_context(opts);
     if (num_global_sticks_ == 0) {
       return;
@@ -212,10 +207,10 @@ private:
 #ifdef SPFFT_MPI
       init_exchange(setup.ranks);
       const GpuExchangeLayout exchange{setup.ranks, freq_displs_, space_displs_};
-      backend_ = make_gpu_fft_backend<T, R2C>(fft_backend_, ctx, *this, setup.local, &exchange);
+      fft_ = std::make_unique<GpuFft<T, R2C>>(ctx, *this, setup.local, &exchange);
 #endif
     } else {
-      backend_ = make_gpu_fft_backend<T, R2C>(fft_backend_, ctx, *this, setup.local, nullptr);
+      fft_ = std::make_unique<GpuFft<T, R2C>>(ctx, *this, setup.local, nullptr);
     }
     gpu_stream_synchronize(stream_);
   }
@@ -229,7 +224,7 @@ private:
   // Whether the FFT library can work directly on the dense data of every batch in the buffer at
   // ptr (batch b starts at element b * local_grid_size_).
   [[nodiscard]] bool dense_fft_aligned(const Space* ptr) const noexcept {
-    const std::size_t align = backend_->dense_alignment();
+    constexpr std::size_t align = GpuFft<T, R2C>::dense_alignment();
     return reinterpret_cast<std::uintptr_t>(ptr) % align == 0 &&
            (batch_size_ <= 1 || (local_grid_size_ * sizeof(Space)) % align == 0);
   }
@@ -343,7 +338,7 @@ private:
       d_sparse_in = alloc_gpu<Complex>(sparse_buffer_size_);
       sparse_dev = d_sparse_in.data();
     }
-    GpuBuffer<Complex> work = alloc_gpu<Complex>(backend_->backward_work_size());
+    GpuBuffer<Complex> work = alloc_gpu<Complex>(fft_->backward_work_size());
     GpuBuffer<Space> d_out;
     if (!output_on_device) {
       d_out = alloc_gpu<Space>(local_grid_size_);
@@ -368,7 +363,7 @@ private:
           sparse_dev + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
       Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
       Space* target = output_on_device ? batch_out : d_out.data();
-      backend_->backward(batch_in, target, work.data(), scaled);
+      fft_->backward(batch_in, target, work.data(), scaled);
       if (!output_on_device) {
         gpu_memcpy_async(batch_out, target, local_grid_size_ * sizeof(Space), kMemcpyDefault,
                          stream_);
@@ -397,7 +392,7 @@ private:
     if (!input_on_device) {
       d_space_in = alloc_gpu<Space>(local_grid_size_);
     }
-    GpuBuffer<Complex> work = alloc_gpu<Complex>(backend_->forward_work_size());
+    GpuBuffer<Complex> work = alloc_gpu<Complex>(fft_->forward_work_size());
     // Waits for the copies of the caller's buffers when an exception leaves.
     GpuStreamSyncGuard copies(stream_, device_id_);
 
@@ -410,7 +405,7 @@ private:
         gpu_memcpy_async(d_space_in.data(), batch_in, d_space_in.bytes(), kMemcpyDefault, stream_);
         space_dev = d_space_in.data();
       }
-      backend_->forward(space_dev, batch_out, work.data(), scaled);
+      fft_->forward(space_dev, batch_out, work.data(), scaled);
     }
 
     if (!output_on_device) {
@@ -459,10 +454,10 @@ private:
       // Two reusable transient GPU workspace buffers:
       // array1 holds: z work -> space_buf
       // array2 holds: freq_buf -> xy work
-      array1 = alloc_gpu<Complex>(std::max(
-          space_exch_elems, has_sticks ? backend_->backward_z_work_size() : std::size_t{0}));
+      array1 = alloc_gpu<Complex>(
+          std::max(space_exch_elems, has_sticks ? fft_->backward_z_work_size() : std::size_t{0}));
       array2 = alloc_gpu<Complex>(
-          std::max(sticks_elems, has_planes ? backend_->backward_xy_work_size() : std::size_t{0}));
+          std::max(sticks_elems, has_planes ? fft_->backward_xy_work_size() : std::size_t{0}));
 
       if (!use_gpu_direct_) {
         h_freq_buf = alloc_pinned<Complex>(sticks_elems);
@@ -485,7 +480,7 @@ private:
         if (has_sticks) {
           const Complex* batch_in = sparse_dev + static_cast<std::size_t>(b) *
                                                      static_cast<std::size_t>(num_local_elements_);
-          backend_->backward_z(batch_in, array2.data(), array1.data(), scaled);
+          fft_->backward_z(batch_in, array2.data(), array1.data(), scaled);
         }
         if (use_gpu_direct_) {
           gpu_stream_synchronize(stream_);
@@ -536,7 +531,7 @@ private:
         if (has_planes) {
           Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
           Space* target = output_on_device ? batch_out : d_out.data();
-          backend_->backward_xy(array1.data(), target, array2.data());
+          fft_->backward_xy(array1.data(), target, array2.data());
           if (!output_on_device) {
             gpu_memcpy_async(batch_out, target, local_grid_size_ * sizeof(Space), kMemcpyDefault,
                              stream_);
@@ -602,10 +597,10 @@ private:
 
       // array1 holds: space_buf -> z work
       // array2 holds: xy work -> freq_buf
-      array1 = alloc_gpu<Complex>(std::max(
-          space_exch_elems, has_sticks ? backend_->forward_z_work_size() : std::size_t{0}));
+      array1 = alloc_gpu<Complex>(
+          std::max(space_exch_elems, has_sticks ? fft_->forward_z_work_size() : std::size_t{0}));
       array2 = alloc_gpu<Complex>(
-          std::max(sticks_elems, has_planes ? backend_->forward_xy_work_size() : std::size_t{0}));
+          std::max(sticks_elems, has_planes ? fft_->forward_xy_work_size() : std::size_t{0}));
 
       if (!use_gpu_direct_) {
         h_freq_buf = alloc_pinned<Complex>(sticks_elems);
@@ -629,7 +624,7 @@ private:
                              stream_);
             space_dev = d_space_in.data();
           }
-          backend_->forward_xy(space_dev, array1.data(), array2.data());
+          fft_->forward_xy(space_dev, array1.data(), array2.data());
         }
         if (use_gpu_direct_) {
           gpu_stream_synchronize(stream_);
@@ -681,7 +676,7 @@ private:
         if (has_sticks) {
           Complex* batch_out = sparse_dev + static_cast<std::size_t>(b) *
                                                 static_cast<std::size_t>(num_local_elements_);
-          backend_->forward_z(array2.data(), batch_out, array1.data(), scaled);
+          fft_->forward_z(array2.data(), batch_out, array1.data(), scaled);
         }
       });
     }
@@ -712,7 +707,7 @@ private:
 #endif
   }
 
-  // Declared first so owned_stream_ is destroyed LAST (after the backend and all GPU buffers).
+  // Declared first so owned_stream_ is destroyed LAST (after the FFT and all GPU buffers).
   int device_id_ = 0;
   GpuPoolUser pool_user_;  // keeps the default device memory pool cached while the plan exists
   GpuStreamHandle owned_stream_;
@@ -721,8 +716,7 @@ private:
   bool use_gpu_direct_ = false;
 
   std::shared_ptr<Allocator> allocator_;
-  gpu::FftBackend fft_backend_ = gpu::FftBackend::Auto;  // resolved, never Auto
-  std::unique_ptr<GpuFftBackend<T, R2C>> backend_;       // null if there are no sticks
+  std::unique_ptr<GpuFft<T, R2C>> fft_;  // null if there are no sticks
 
 #ifdef SPFFT_MPI
   // MPI exchange metadata.

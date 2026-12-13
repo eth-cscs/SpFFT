@@ -32,16 +32,6 @@ if(SPFFT_GPU)
   set(_spfft_gpu_test_properties RESOURCE_LOCK gpu)
 endif()
 
-# The GPU tests run with each FFT backend of the build, selected through
-# SPFFT_TEST_GPU_FFT_BACKEND (see test_util.hpp): CUDA builds with cuFFT, then again with VkFFT;
-# ROCm builds with Auto, which is VkFFT there.
-set(_spfft_fft_backend_env)
-set(_spfft_extra_fft_backends)
-if(SPFFT_CUDA)
-  set(_spfft_fft_backend_env ENVIRONMENT "SPFFT_TEST_GPU_FFT_BACKEND=cufft")
-  list(APPEND _spfft_extra_fft_backends vkfft)
-endif()
-
 add_executable(test_local test_local.cpp)
 target_link_libraries(test_local PRIVATE SpFFT::spfft FFTW::fftw3 GTest::gtest_main)
 spfft_apply_warnings(test_local)
@@ -78,17 +68,7 @@ if(SPFFT_GPU)
     target_link_libraries(test_gpu PRIVATE hip::host)
   endif()
   spfft_apply_warnings(test_gpu)
-  gtest_discover_tests(test_gpu
-    PROPERTIES ${_spfft_fft_backend_env} ${_spfft_gpu_test_properties}
-  )
-  foreach(_backend IN LISTS _spfft_extra_fft_backends)
-    gtest_discover_tests(test_gpu
-      TEST_PREFIX "${_backend}."
-      PROPERTIES
-        ENVIRONMENT "SPFFT_TEST_GPU_FFT_BACKEND=${_backend}"
-        ${_spfft_gpu_test_properties}
-    )
-  endforeach()
+  gtest_discover_tests(test_gpu PROPERTIES ${_spfft_gpu_test_properties})
 endif()
 
 if(SPFFT_MPI)
@@ -116,24 +96,8 @@ if(SPFFT_MPI)
       # Lets `ctest -j` account for the ranks each test occupies.
       set_tests_properties(test_mpi_np${np} PROPERTIES
         PROCESSORS ${np}
-        ${_spfft_fft_backend_env}
         ${_spfft_gpu_test_properties}
       )
-      # The tests that depend on the FFT backend, with each other backend.
-      foreach(_backend IN LISTS _spfft_extra_fft_backends)
-        add_test(
-          NAME test_mpi_np${np}_${_backend}
-          COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
-                  ${MPIEXEC_PREFLAGS} ${SPFFT_MPIEXEC_EXTRA_FLAGS}
-                  $<TARGET_FILE:test_mpi> ${MPIEXEC_POSTFLAGS}
-                  --gtest_filter=*Gpu*:*TransformFailureOnOneRank*
-        )
-        set_tests_properties(test_mpi_np${np}_${_backend} PROPERTIES
-          PROCESSORS ${np}
-          ENVIRONMENT "SPFFT_TEST_GPU_FFT_BACKEND=${_backend}"
-          ${_spfft_gpu_test_properties}
-        )
-      endforeach()
     endforeach()
   else()
     message(WARNING "MPIEXEC_EXECUTABLE not found; MPI tests will not be registered with CTest.")

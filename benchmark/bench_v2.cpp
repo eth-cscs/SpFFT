@@ -110,10 +110,6 @@ private:
 #ifdef SPFFT_BENCH_GPU
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
       spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
-      spfft::gpu::set_fft_backend(opts, cfg.fft_backend == "vkfft" ? spfft::gpu::FftBackend::VkFFT
-                                        : cfg.fft_backend == "cufft"
-                                            ? spfft::gpu::FftBackend::cuFFT
-                                            : spfft::gpu::FftBackend::Auto);
 #else
       throw std::runtime_error("GPU benchmark requires GPU build");
 #endif

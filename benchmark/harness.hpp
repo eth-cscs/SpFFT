@@ -186,8 +186,7 @@ struct BenchConfig {
   bool use_pool = false;
   bool help = false;  // --help: usage printed, nothing to run
   bool use_gpu = false;
-  bool gpu_direct = false;
-  std::string fft_backend = "auto";
+  bool gpu_direct = true;
   std::string exchange = "default";
   bool json_output = false;
 };
@@ -230,8 +229,7 @@ inline void print_usage(const char* prog) {
       << "  --flush              Flush L3 cache before every timed iteration\n"
       << "  --pool               (v2 only) Use pooling spfft::Allocator\n"
       << "  --gpu                (GPU builds) Execute on GPU with device buffers\n"
-      << "  --gpu-direct         (GPU+MPI builds) Enable GPU-aware MPI\n"
-      << "  --fft <backend>      (v2 GPU only) auto | vkfft | cufft\n"
+      << "  --no-gpu-direct      (GPU+MPI builds) Stage MPI exchanges through host memory\n"
       << "  --exchange <type>    (v1 MPI only) default | buffered | compact | unbuffered\n"
       << "  --json               Emit compact JSON output line\n";
 }
@@ -356,13 +354,8 @@ inline BenchConfig parse_args(int argc, char** argv) {
       cfg.use_pool = true;
     } else if (arg == "--gpu") {
       cfg.use_gpu = true;
-    } else if (arg == "--gpu-direct") {
-      cfg.gpu_direct = true;
-    } else if (arg == "--fft") {
-      cfg.fft_backend = std::string(need_val(i, arg));
-      if (cfg.fft_backend != "auto" && cfg.fft_backend != "vkfft" && cfg.fft_backend != "cufft") {
-        throw std::runtime_error("Invalid --fft value: " + cfg.fft_backend);
-      }
+    } else if (arg == "--no-gpu-direct") {
+      cfg.gpu_direct = false;
     } else if (arg == "--exchange") {
       cfg.exchange = std::string(need_val(i, arg));
     } else if (arg == "--json") {

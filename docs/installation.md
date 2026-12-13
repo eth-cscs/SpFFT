@@ -8,9 +8,8 @@
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
-  - CUDA 12.6 or newer, or ROCm (HIP and hipRTC), for GPU execution.
-    [VkFFT](https://github.com/DTolm/VkFFT) is downloaded automatically if it is not found. CUDA
-    builds need the shared cuFFT, nvJitLink and NVRTC libraries at runtime.
+  - CUDA 12.0 or newer, or ROCm (HIP and hipRTC), for GPU execution. GPU builds need the NVRTC
+    (or hipRTC) library at runtime.
 
 ## Building
 
@@ -36,10 +35,9 @@ $ ctest --preset cuda
 | `SPFFT_GPU_BACKEND` | `OFF` | GPU backend: `OFF`, `CUDA` or `ROCM`. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
-| `SPFFT_GPU_DIRECT` | `OFF` | Use GPU-aware MPI by default for distributed GPU plans. |
+| `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |
-| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`VkFFT`, `GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
-| `SPFFT_FETCH_VKFFT` | `ON` | Download VkFFT v1.3.4 if not found via `find_package(VkFFT)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
+| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
 | `SPFFT_FETCH_GOOGLETEST` | `ON` | Download GoogleTest v1.15.2 if not found via `find_package(GTest)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
 | `SPFFT_BUILD_TESTS` | `OFF` | Build the tests. |
 | `SPFFT_BUILD_EXAMPLES` | `OFF` | Build the [examples](examples/c2c_local.md). They run as tests if `SPFFT_BUILD_TESTS` is also `ON`. |
@@ -49,11 +47,11 @@ $ ctest --preset cuda
 | `SPFFT_WARNINGS` | `ON` (top level) | Enable compiler warnings. |
 
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
-at installed packages via `CMAKE_PREFIX_PATH`, `VkFFT_ROOT`, or `GTest_ROOT`.
+at installed packages via `CMAKE_PREFIX_PATH` or `GTest_ROOT`.
 
-For CUDA, `CMAKE_CUDA_ARCHITECTURES` defaults to `all-major`. Only a small part of the library is
-compiled ahead of time (VkFFT compiles its kernels at runtime with NVRTC, cuFFT links its
-callbacks at plan creation), so this costs little build time. The `cuda` preset uses `native`
+For CUDA, `CMAKE_CUDA_ARCHITECTURES` defaults to `all-major`. The GPU FFT kernels of common
+lengths are compiled ahead of time for each listed architecture (the others at plan creation with
+NVRTC), so each architecture adds build time and library size. The `cuda` preset uses `native`
 instead.
 
 ## Using SpFFT from CMake

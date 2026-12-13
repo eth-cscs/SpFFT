@@ -17,7 +17,6 @@ struct GpuOptions {
   std::optional<IntType> device_id = std::nullopt;
   std::optional<void*> stream = std::nullopt;
   std::optional<bool> gpu_direct = std::nullopt;
-  int fft_backend = 0;  // spfft::gpu::FftBackend (<spfft/gpu.hpp> exists in GPU builds only)
 };
 
 struct Options::Impl {

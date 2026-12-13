@@ -32,14 +32,6 @@ std::optional<void*> engine_stream(const spfft::detail::Engine<T, R2C>& engine) 
   return std::nullopt;
 }
 
-template <SupportedFloat T, bool R2C>
-std::optional<FftBackend> engine_fft_backend(const spfft::detail::Engine<T, R2C>& engine) noexcept {
-  if (const auto* gpu = std::get_if<spfft::detail::GpuEngine<T, R2C>>(&engine)) {
-    return gpu->fft_backend();
-  }
-  return std::nullopt;
-}
-
 }  // namespace
 
 namespace detail {
@@ -91,21 +83,6 @@ std::optional<bool> gpu_direct(const Options& opts) noexcept {
   return spfft::detail::Access::impl(opts).gpu.gpu_direct;
 }
 
-Options& set_fft_backend(Options& opts, FftBackend backend) {
-  switch (backend) {
-    case FftBackend::Auto:
-    case FftBackend::VkFFT:
-    case FftBackend::cuFFT:
-      spfft::detail::Access::impl(opts).gpu.fft_backend = static_cast<int>(backend);
-      return opts;
-  }
-  throw InputError("SpFFT: Invalid GPU FFT backend");
-}
-
-FftBackend fft_backend(const Options& opts) noexcept {
-  return static_cast<FftBackend>(spfft::detail::Access::impl(opts).gpu.fft_backend);
-}
-
 std::optional<IntType> device_id(const PlanC2C<float>& plan) noexcept {
   return engine_device_id(spfft::detail::Access::impl(plan).engine);
 }
@@ -136,22 +113,6 @@ std::optional<void*> stream(const PlanR2C<float>& plan) noexcept {
 
 std::optional<void*> stream(const PlanR2C<double>& plan) noexcept {
   return engine_stream(spfft::detail::Access::impl(plan).engine);
-}
-
-std::optional<FftBackend> fft_backend(const PlanC2C<float>& plan) noexcept {
-  return engine_fft_backend(spfft::detail::Access::impl(plan).engine);
-}
-
-std::optional<FftBackend> fft_backend(const PlanC2C<double>& plan) noexcept {
-  return engine_fft_backend(spfft::detail::Access::impl(plan).engine);
-}
-
-std::optional<FftBackend> fft_backend(const PlanR2C<float>& plan) noexcept {
-  return engine_fft_backend(spfft::detail::Access::impl(plan).engine);
-}
-
-std::optional<FftBackend> fft_backend(const PlanR2C<double>& plan) noexcept {
-  return engine_fft_backend(spfft::detail::Access::impl(plan).engine);
 }
 
 }  // namespace spfft::gpu

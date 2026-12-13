@@ -54,7 +54,6 @@ public:
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }
   [[nodiscard]] IntType device_id() const noexcept;
   [[nodiscard]] void* stream() const noexcept;
-  [[nodiscard]] gpu::FftBackend fft_backend() const noexcept;
 
 private:
   explicit GpuEngine(std::unique_ptr<GpuPlan<T, R2C>> plan);

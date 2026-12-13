@@ -251,7 +251,6 @@ void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(alloc);
-  test_util::set_test_fft_backend(opts);
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
   }
@@ -266,7 +265,6 @@ void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
 
     EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
     EXPECT_EQ(plan.num_threads(), 1);
-    EXPECT_EQ(spfft::gpu::fft_backend(plan), test_util::expected_fft_backend());
     ASSERT_TRUE(spfft::gpu::device_id(plan).has_value());
     ASSERT_TRUE(spfft::gpu::stream(plan).has_value());
     if (use_user_stream) {
@@ -395,7 +393,6 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(alloc);
-  test_util::set_test_fft_backend(opts);
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
   }
@@ -417,7 +414,6 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
 
   {
     spfft::PlanR2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
-    EXPECT_EQ(spfft::gpu::fft_backend(plan), test_util::expected_fft_backend());
 
     const std::size_t num_elems = indices.size() / 3;
     const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
@@ -570,7 +566,6 @@ TYPED_TEST(GpuTransformTest, C2CMisalignedDevicePointers) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(opts);
   spfft::PlanC2C<T> plan(kBatch, kDimX, kDimY, kDimZ, idx, opts);
   const std::size_t dense = plan.dense_buffer_size();
   const std::size_t sparse = plan.sparse_buffer_size();
@@ -630,12 +625,30 @@ TYPED_TEST(GpuTransformTest, C2CSpheresPrimesAndHighIndex) {
   verify_gpu_c2c_case<TypeParam>(2, 8, 8, 8, {5, 5, 5}, true, true, true);
 }
 
-// More than 511 xy planes (605, in chunks of 303 and 302 planes, so the plan of the last chunk
-// differs): cuFFT 12.5 ignores callbacks of single-precision batched 2D C2C plans
-// with >= 512 planes of some sizes (32 x 32 among them), so the cuFFT backend transforms them in
-// chunks. Host output: the backward xy FFT then runs in place on the plan's poisoned buffer, so
-// reading it instead of calling the callback fails. A sparse sphere (forward split path: sticks in
-// 13 of 32 x columns, <= 45%) and a dense one (forward 2D xy path).
+// GPU FFT paths the other cases do not reach. Wave-function spheres on a precompiled length, in
+// storage order (compressed z and y maps), with both zero-band specializations of the backward x
+// pass (radius 0.48: band 1, 0.5: band 2). Dense grids with y and z axes too long for the shared
+// memory of a block: the multi-block passes, direct (32768) and Bluestein (16381, prime).
+TYPED_TEST(GpuTransformTest, C2CKernelPaths) {
+  for (double radius : {0.48, 0.5}) {
+    verify_gpu_c2c_case<TypeParam>(
+        1, 128, 128, 128, test_util::make_c2c_sphere_indices(128, 128, 128, radius, true, false),
+        false, true, true);
+  }
+  verify_gpu_c2c_case<TypeParam>(1, 4, 32768, 3,
+                                 test_util::make_c2c_sphere_indices(4, 32768, 3, 2.0, true, false),
+                                 false, true, true);
+  verify_gpu_c2c_case<TypeParam>(1, 3, 4, 32768,
+                                 test_util::make_c2c_sphere_indices(3, 4, 32768, 2.0, true, true),
+                                 false, true, true);
+  verify_gpu_c2c_case<TypeParam>(1, 3, 16381, 2,
+                                 test_util::make_c2c_sphere_indices(3, 16381, 2, 2.0, true, false),
+                                 false, true, true);
+}
+
+// Many xy planes (605). Host output: the backward transform then runs in place on the plan's
+// poisoned buffer, so reading the grid where no stick or x frequency was written fails. A sparse
+// sphere (sticks in 13 of 32 x columns) and a dense one.
 TYPED_TEST(GpuTransformTest, C2CManyPlanes) {
   verify_gpu_c2c_case<TypeParam>(1, 32, 32, 605,
                                  test_util::make_c2c_sphere_indices(32, 32, 605, 0.4, true, true),
@@ -665,16 +678,17 @@ TYPED_TEST(GpuTransformTest, R2CSpheresSymmetryAndPointers) {
                                  true);  // all odd
   verify_gpu_r2c_case<TypeParam>(2, 45, 36, 48, 0.4, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 64, 64, 64, 0.5, true, true, false, true, false, true, true);
-  // x axes too long for shared memory: VkFFT computes an even one as a C2C FFT of half the length
-  // unless told otherwise, which gave NaN.
+  // Axes too long for shared memory: the multi-block passes, direct (32768) and Bluestein
+  // (32769, 16381).
   verify_gpu_r2c_case<TypeParam>(1, 32768, 2, 3, 0.6, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 32769, 2, 3, 0.6, true, true, false, true, false, true, true);
+  verify_gpu_r2c_case<TypeParam>(1, 4, 16381, 3, 2.0, true, true, false, false, false, true, true);
+  verify_gpu_r2c_case<TypeParam>(1, 5, 3, 32768, 2.0, true, true, true, true, false, true, true);
 }
 
 // R2C device buffers offset by one real element: the real space-domain pointer is aligned only to
-// sizeof(T), and the complex sparse pointers are misaligned for complex vector loads. Odd and even
-// dim_x, also too long for shared memory (where VkFFT by default computes an even x axis as a C2C
-// FFT of half the length, reading pairs of reals as one complex value: a misaligned access).
+// sizeof(T), and the complex sparse pointers are misaligned for complex vector loads (the kernels
+// read pairs of reals as one complex value). Odd and even dim_x, also too long for shared memory.
 template <typename T>
 void verify_gpu_r2c_misaligned(int dim_x, int dim_y, int dim_z) {
   using C = std::complex<T>;
@@ -693,7 +707,6 @@ void verify_gpu_r2c_misaligned(int dim_x, int dim_y, int dim_z) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(opts);
   spfft::PlanR2C<T> plan(kBatch, dim_x, dim_y, dim_z, idx, opts);
   const std::size_t dense = plan.dense_buffer_size();
   const std::size_t sparse = plan.sparse_buffer_size();
@@ -773,7 +786,6 @@ TYPED_TEST(GpuTransformTest, RandomSparsePatterns) {
   constexpr std::array<double, 4> kDensities = {0.05, 0.3, 0.7, 1.0};
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(opts);
 
   for (int c = 0; c < 8; ++c) {
     const int dx = dim(rng), dy = dim(rng), dz = dim(rng), b = batch(rng);
@@ -864,7 +876,6 @@ TYPED_TEST(GpuTransformTest, RandomSparsePatterns) {
 TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(opts);
 
   // Empty R2C on device
   {
@@ -982,7 +993,6 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   EXPECT_FALSE(spfft::gpu::gpu_direct(opts).has_value());
 
   // Plan with Auto resolves to GPU, explicit stream 0
-  test_util::set_test_fft_backend(opts);
   std::vector<spfft::IntType> idx = {0, 0, 0, 1, 2, 3};
   spfft::PlanC2C<double> plan_default_stream(1, 8, 8, 8, idx, opts);
   EXPECT_EQ(plan_default_stream.processing_unit(), spfft::ProcessingUnit::GPU);
@@ -1015,17 +1025,18 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   // Invalid device ID throws GPUError
   spfft::Options bad_dev_opts;
   bad_dev_opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(bad_dev_opts);
   spfft::gpu::set_device_id(bad_dev_opts, 9999);
   EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, idx, bad_dev_opts)), spfft::GPUError);
 
-  // Failing GPU allocator throws MemoryAllocError without leaking
+  // Failing GPU allocator throws MemoryAllocError without leaking. A value on the Nyquist plane
+  // x = 4: the backward transform then needs a work buffer for the half spectrum, which is wider
+  // than the real output (without it, it runs in place on the output).
   auto fail_alloc = std::make_shared<TrackingGpuAllocator>();
   spfft::Options fail_opts;
   fail_opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(fail_alloc);
-  test_util::set_test_fft_backend(fail_opts);
   {
-    spfft::PlanR2C<double> fail_plan(1, 8, 8, 8, idx, fail_opts);
+    const std::vector<spfft::IntType> nyquist_idx = {0, 0, 0, 4, 2, 3};
+    spfft::PlanR2C<double> fail_plan(1, 8, 8, 8, nyquist_idx, fail_opts);
     TestDeviceBuffer<std::complex<double>> sp(fail_plan.sparse_buffer_size());
     TestDeviceBuffer<double> gr(fail_plan.dense_buffer_size());
     fail_alloc->set_fail(true);
@@ -1037,20 +1048,10 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   EXPECT_TRUE(fail_alloc->ok_no_leaks());
 }
 
-// The FFT backends of this build.
-std::vector<spfft::gpu::FftBackend> available_fft_backends() {
-  std::vector<spfft::gpu::FftBackend> backends = {spfft::gpu::FftBackend::VkFFT};
-#ifdef SPFFT_CUDA
-  backends.push_back(spfft::gpu::FftBackend::cuFFT);
-#endif
-  return backends;
-}
-
 // Input and output buffers that overlap partially (not only equal pointers) are rejected.
 TEST(GpuEdgeAndOptions, OverlappingBuffersRejected) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(opts);
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
   spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, opts);
   const std::size_t n = plan.sparse_buffer_size() + plan.dense_buffer_size();
@@ -1077,7 +1078,6 @@ TEST(GpuEdgeAndOptions, ForeignDeviceMemoryRejected) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  test_util::set_test_fft_backend(opts);
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
   spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, opts);
 
@@ -1107,51 +1107,8 @@ TEST(GpuEdgeAndOptions, ForeignDeviceMemoryRejected) {
   EXPECT_EQ(TEST_GPU_PREFIX(Free)(foreign), TEST_GPU_PREFIX(Success));
 }
 
-TEST(GpuFftBackend, SelectionAndQueries) {
-  using spfft::gpu::FftBackend;
-  spfft::Options opts;
-  EXPECT_EQ(spfft::gpu::fft_backend(opts), FftBackend::Auto);
-  EXPECT_THROW(spfft::gpu::set_fft_backend(opts, static_cast<FftBackend>(7)), spfft::InputError);
-  EXPECT_EQ(spfft::gpu::fft_backend(opts), FftBackend::Auto);
-  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-
-  const std::vector<spfft::IntType> idx = {0, 0, 0, 1, 2, 3};
-  auto check = [&](FftBackend requested, FftBackend expected) {
-    spfft::gpu::set_fft_backend(opts, requested);
-    EXPECT_EQ(spfft::gpu::fft_backend(opts), requested);
-    spfft::PlanC2C<float> c2c_f(1, 8, 8, 8, idx, opts);
-    spfft::PlanC2C<double> c2c_d(1, 8, 8, 8, idx, opts);
-    spfft::PlanR2C<float> r2c_f(1, 8, 8, 8, idx, opts);
-    spfft::PlanR2C<double> r2c_d(1, 8, 8, 8, idx, opts);
-    // Plans without sticks report the backend too.
-    spfft::PlanC2C<double> empty(1, 8, 8, 8, {}, opts);
-    EXPECT_EQ(spfft::gpu::fft_backend(c2c_f), expected);
-    EXPECT_EQ(spfft::gpu::fft_backend(c2c_d), expected);
-    EXPECT_EQ(spfft::gpu::fft_backend(r2c_f), expected);
-    EXPECT_EQ(spfft::gpu::fft_backend(r2c_d), expected);
-    EXPECT_EQ(spfft::gpu::fft_backend(empty), expected);
-  };
-  // Auto is VkFFT in every build.
-  check(FftBackend::Auto, FftBackend::VkFFT);
-#ifndef SPFFT_CUDA
-  spfft::gpu::set_fft_backend(opts, FftBackend::cuFFT);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 8, 8, 8, idx, opts)), spfft::NotImplementedError);
-  EXPECT_THROW((spfft::PlanR2C<float>(1, 8, 8, 8, idx, opts)), spfft::NotImplementedError);
-#endif
-  for (FftBackend backend : available_fft_backends()) {
-    check(backend, backend);
-  }
-
-  // Host plans have no FFT backend.
-  opts.set_processing_unit(spfft::ProcessingUnit::Host);
-  spfft::PlanC2C<double> host_c2c(1, 4, 4, 4, idx, opts);
-  spfft::PlanR2C<float> host_r2c(1, 4, 4, 4, idx, opts);
-  EXPECT_FALSE(spfft::gpu::fft_backend(host_c2c).has_value());
-  EXPECT_FALSE(spfft::gpu::fft_backend(host_r2c).has_value());
-}
-
-// All backends compute the same transforms, also for plans of the same problem used side by side.
-TYPED_TEST(GpuTransformTest, BackendsAgree) {
+// Plans of the same problem used side by side compute the same transforms.
+TYPED_TEST(GpuTransformTest, PlansSideBySideAgree) {
   using T = TypeParam;
   constexpr int dx = 18, dy = 15, dz = 12;
   const auto c2c_idx = test_util::make_c2c_sphere_indices(dx, dy, dz, 0.6, true, true);
@@ -1173,10 +1130,9 @@ TYPED_TEST(GpuTransformTest, BackendsAgree) {
     std::vector<T> r2c_dense;
   };
   std::vector<Results> results;
-  for (spfft::gpu::FftBackend backend : available_fft_backends()) {
+  for (int i = 0; i < 2; ++i) {
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-    spfft::gpu::set_fft_backend(opts, backend);
     spfft::PlanC2C<T> c2c(1, dx, dy, dz, c2c_idx, opts);
     spfft::PlanR2C<T> r2c(1, dx, dy, dz, r2c_idx, opts);
     Results& res = results.emplace_back();
@@ -1189,7 +1145,7 @@ TYPED_TEST(GpuTransformTest, BackendsAgree) {
     r2c.backward(r2c_vals.data(), res.r2c_dense.data());
     r2c.forward(real_in.data(), res.r2c_sparse.data());
   }
-  // Compare each backend with the first one.
+  // Compare the second plans with the first ones.
   auto to_double = [](const auto& v) {
     using V = typename std::decay_t<decltype(v)>::value_type;
     if constexpr (std::is_same_v<V, T>) {
@@ -1219,81 +1175,10 @@ TYPED_TEST(GpuTransformTest, BackendsAgree) {
   }
 }
 
-TEST(GpuCApi, FftBackend) {
-  SpfftOptions opts = nullptr;
-  ASSERT_EQ(spfft_options_create(&opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_GPU), SPFFT_SUCCESS);
-
-  SpfftGpuFftBackend backend = SPFFT_GPU_FFT_CUFFT;
-  EXPECT_EQ(spfft_gpu_options_fft_backend(opts, &backend), SPFFT_SUCCESS);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_AUTO);
-  EXPECT_EQ(spfft_gpu_options_fft_backend(opts, nullptr), SPFFT_INPUT_ERROR);
-  EXPECT_EQ(spfft_gpu_options_set_fft_backend(opts, static_cast<SpfftGpuFftBackend>(7)),
-            SPFFT_INPUT_ERROR);
-  EXPECT_EQ(spfft_gpu_options_set_fft_backend(opts, SPFFT_GPU_FFT_VKFFT), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_gpu_options_fft_backend(opts, &backend), SPFFT_SUCCESS);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_VKFFT);
-
-  const int32_t indices[6] = {0, 0, 0, 1, 2, 1};
-  SpfftPlanC2CDouble c2c_d = nullptr;
-  SpfftPlanC2CFloat c2c_f = nullptr;
-  SpfftPlanR2CDouble r2c_d = nullptr;
-  SpfftPlanR2CFloat r2c_f = nullptr;
-  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_r2c_double_create(&r2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_r2c_float_create(&r2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-
-  int has_val = -1;
-  backend = SPFFT_GPU_FFT_AUTO;
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_fft_backend(c2c_d, &backend, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(has_val, 1);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_VKFFT);
-  backend = SPFFT_GPU_FFT_AUTO;
-  EXPECT_EQ(spfft_gpu_plan_c2c_float_fft_backend(c2c_f, &backend, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_VKFFT);
-  backend = SPFFT_GPU_FFT_AUTO;
-  EXPECT_EQ(spfft_gpu_plan_r2c_double_fft_backend(r2c_d, &backend, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_VKFFT);
-  backend = SPFFT_GPU_FFT_AUTO;
-  EXPECT_EQ(spfft_gpu_plan_r2c_float_fft_backend(r2c_f, &backend, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_VKFFT);
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_fft_backend(c2c_d, nullptr, &has_val), SPFFT_INPUT_ERROR);
-  EXPECT_EQ(spfft_plan_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_c2c_float_destroy(c2c_f), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_double_destroy(r2c_d), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_float_destroy(r2c_f), SPFFT_SUCCESS);
-
-  // cuFFT: available only in CUDA builds.
-  EXPECT_EQ(spfft_gpu_options_set_fft_backend(opts, SPFFT_GPU_FFT_CUFFT), SPFFT_SUCCESS);
-#ifdef SPFFT_CUDA
-  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_fft_backend(c2c_d, &backend, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_CUFFT);
-  EXPECT_EQ(spfft_plan_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
-#else
-  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts),
-            SPFFT_NOT_IMPLEMENTED_ERROR);
-#endif
-
-  // Host plans have no FFT backend.
-  ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 4, 4, 4, 2, indices, opts), SPFFT_SUCCESS);
-  backend = SPFFT_GPU_FFT_CUFFT;
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_fft_backend(c2c_d, &backend, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(has_val, 0);
-  EXPECT_EQ(backend, SPFFT_GPU_FFT_CUFFT);
-  EXPECT_EQ(spfft_plan_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_options_destroy(opts), SPFFT_SUCCESS);
-}
-
 TEST(GpuCApi, OptionsAndPlanQueries) {
   SpfftOptions opts = nullptr;
   ASSERT_EQ(spfft_options_create(&opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_GPU), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_gpu_options_set_fft_backend(
-                opts, static_cast<SpfftGpuFftBackend>(test_util::test_fft_backend())),
-            SPFFT_SUCCESS);
 
   int32_t dev = 99;
   int has_val = -1;
@@ -1407,14 +1292,13 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   EXPECT_EQ(spfft_options_destroy(opts), SPFFT_SUCCESS);
 }
 
-// A plan used and destroyed on fresh threads, which have no current CUDA context yet: VkFFT
-// launches and unloads its kernels with the CUDA driver API.
+// A plan used and destroyed on fresh threads, which have no current CUDA context yet: the
+// runtime-compiled kernels are loaded with the CUDA driver API.
 TEST(GpuThreadSafety, PlanUsedOnFreshThreads) {
   for (auto pu_dense : {false, true}) {
     auto idx = test_util::make_c2c_sphere_indices(16, 16, 16, 2.0, true, true);
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-    test_util::set_test_fft_backend(opts);
     auto plan = std::make_unique<spfft::PlanC2C<double>>(1, 16, 16, 16, idx, opts);
     std::vector<std::complex<double>> sparse(plan->sparse_buffer_size(), {1.0, -0.5});
     TestDeviceBuffer<std::complex<double>> d_sparse(plan->sparse_buffer_size());
@@ -1460,7 +1344,6 @@ TEST(GpuThreadSafety, ConcurrentDistinctPlans) {
         auto idx = test_util::make_c2c_sphere_indices(n, n + 1, n + 2, 0.5, true, true, 10 + w);
         spfft::Options opts;
         opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-        test_util::set_test_fft_backend(opts);
         spfft::PlanC2C<double> plan(2, n, n + 1, n + 2, idx, opts);
         std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(), {1.0, -0.5});
         std::vector<std::complex<double>> space(plan.dense_buffer_size());

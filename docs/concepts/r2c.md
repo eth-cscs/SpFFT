@@ -31,7 +31,7 @@ On these planes SpFFT reconstructs omitted conjugates from Hermitian symmetry, b
   the whole z-column at $-k_y$ when the column at $+k_y$ is given, or vice versa. If you give both
   columns, nothing is reconstructed in them, so they must hold the same pairs: each value
   $(k_x, k_y, k_z)$ in one needs its partner $(k_x, -k_y, -k_z)$ in the other. Other inputs are not
-  supported, and their results depend on the FFT backend.
+  supported, and their results depend on the processing unit.
 - **The self-conjugate columns** at $k_y = 0$ and (for even $N_y$) $k_y = N_y / 2$: you may leave
   out the value at $-k_z$ when $+k_z$ is given, or vice versa, value by value.
 

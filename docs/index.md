@@ -7,7 +7,8 @@ electronic-structure codes.
 
 - Complex-to-complex (`PlanC2C`) and real-to-complex (`PlanR2C`) transforms in single and double
   precision, with optional batching.
-- Runs on CPUs (FFTW, OpenMP) and GPUs (CUDA and ROCm, through VkFFT, or cuFFT on CUDA).
+- Runs on CPUs (FFTW, OpenMP) and GPUs (CUDA and ROCm, with FFT kernels that work on the sparse
+  data directly).
 - Distributed over MPI: the frequencies are split into z-columns and the space grid into z-slabs.
 - C++20 API and a C API, with the same features.
 

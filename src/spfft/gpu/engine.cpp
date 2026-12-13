@@ -58,11 +58,6 @@ void* GpuEngine<T, R2C>::stream() const noexcept {
   return plan_->stream();
 }
 
-template <SupportedFloat T, bool R2C>
-gpu::FftBackend GpuEngine<T, R2C>::fft_backend() const noexcept {
-  return plan_->fft_backend();
-}
-
 template class GpuEngine<float, false>;
 template class GpuEngine<double, false>;
 template class GpuEngine<float, true>;

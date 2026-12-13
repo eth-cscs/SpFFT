@@ -26,35 +26,6 @@
 
 namespace test_util {
 
-#ifdef SPFFT_GPU
-// GPU FFT backend of the GPU tests: SPFFT_TEST_GPU_FFT_BACKEND ("vkfft" or "cufft"), which CTest
-// sets to run the GPU tests with each backend of the build, or Auto if unset.
-inline spfft::gpu::FftBackend test_fft_backend() {
-  const char* env = std::getenv("SPFFT_TEST_GPU_FFT_BACKEND");
-  if (env == nullptr || *env == '\0') {
-    return spfft::gpu::FftBackend::Auto;
-  }
-  const std::string name(env);
-  if (name == "vkfft") {
-    return spfft::gpu::FftBackend::VkFFT;
-  }
-  if (name == "cufft") {
-    return spfft::gpu::FftBackend::cuFFT;
-  }
-  throw std::runtime_error("SPFFT_TEST_GPU_FFT_BACKEND: unknown backend " + name);
-}
-
-// The backend GPU plans of the tests use: test_fft_backend() with Auto resolved.
-inline spfft::gpu::FftBackend expected_fft_backend() {
-  const spfft::gpu::FftBackend backend = test_fft_backend();
-  return backend == spfft::gpu::FftBackend::Auto ? spfft::gpu::FftBackend::VkFFT : backend;
-}
-
-inline spfft::Options& set_test_fft_backend(spfft::Options& opts) {
-  return spfft::gpu::set_fft_backend(opts, test_fft_backend());
-}
-#endif
-
 inline spfft::IntType to_storage(spfft::IntType dim, spfft::IntType idx) noexcept {
   return idx < 0 ? (dim + idx) : idx;
 }

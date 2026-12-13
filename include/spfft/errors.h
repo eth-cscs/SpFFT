@@ -39,7 +39,7 @@ enum SpfftError {
    */
   SPFFT_GPU_ERROR = 6,
   /**
-   * GPU FFT library error (cuFFT or VkFFT).
+   * GPU FFT error: the runtime compilation of the FFT kernels failed.
    */
   SPFFT_GPU_FFT_ERROR = 7,
   /**

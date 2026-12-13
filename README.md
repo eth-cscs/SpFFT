@@ -20,9 +20,9 @@ FFT grid, and a sparse transform skips the work on the columns that are all zero
   conjugate values on the self-conjugate planes.
 - **Batches**: one plan executes several transforms sharing a grid and index set in one call.
 - **CPU and GPU execution** through one interface. The host backend uses FFTW and OpenMP; the GPU
-  backend uses [VkFFT](https://github.com/DTolm/VkFFT) on CUDA or ROCm, and cuFFT on CUDA,
-  selected per plan at runtime. Input and output may be in host or device memory, and work
-  can be submitted asynchronously to a user stream.
+  backend (CUDA or ROCm) uses its own FFT kernels, which read and write the sparse data directly
+  and transform the grid in place. Input and output may be in host or device memory, and work can
+  be submitted asynchronously to a user stream.
 - **MPI distribution**: the space grid is split into z-slabs and the frequencies into z-columns.
   Optional GPU-aware MPI. An error on one rank is reported on all ranks, so no rank is left
   waiting in a collective call.
@@ -126,9 +126,8 @@ collective. All SpFFT objects holding a communicator must be destroyed before `M
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
-  - CUDA 12.6 or newer, or ROCm with HIP and hipRTC, for GPU execution. VkFFT (header-only) is
-    downloaded automatically if it is not found. CUDA builds need the shared cuFFT, nvJitLink and
-    NVRTC libraries at runtime.
+  - CUDA 12.0 or newer, or ROCm with HIP and hipRTC, for GPU execution. GPU builds need the
+    NVRTC (or hipRTC) library at runtime.
 
 ## Building and installing
 
@@ -154,10 +153,9 @@ ctest --preset default
 | `SPFFT_GPU_BACKEND` | `OFF` | GPU backend: `OFF`, `CUDA` or `ROCM`. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
-| `SPFFT_GPU_DIRECT` | `OFF` | Use GPU-aware MPI by default for distributed GPU plans. |
+| `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |
-| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`VkFFT`, `GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
-| `SPFFT_FETCH_VKFFT` | `ON` | Download VkFFT v1.3.4 if not found via `find_package(VkFFT)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
+| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
 | `SPFFT_FETCH_GOOGLETEST` | `ON` | Download GoogleTest v1.15.2 if not found via `find_package(GTest)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
 | `SPFFT_BUILD_TESTS` | `OFF` | Build the tests. |
 | `SPFFT_BUILD_EXAMPLES` | `OFF` | Build the examples; they run as tests if `SPFFT_BUILD_TESTS` is `ON`. |
@@ -167,20 +165,17 @@ ctest --preset default
 | `SPFFT_WARNINGS` | `ON` (top level) | Enable compiler warnings. |
 
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
-at installed packages via `CMAKE_PREFIX_PATH`, `VkFFT_ROOT`, or `GTest_ROOT`.
+at installed packages via `CMAKE_PREFIX_PATH` or `GTest_ROOT`.
 
-For CUDA, `CMAKE_CUDA_ARCHITECTURES` defaults to `all-major`. Only a small part of the library is
-compiled ahead of time (VkFFT compiles its kernels at runtime with NVRTC, cuFFT links its
-callbacks at plan creation), so this adds little build time.
+For CUDA, `CMAKE_CUDA_ARCHITECTURES` defaults to `all-major`. The GPU FFT kernels of common
+lengths are compiled ahead of time for each listed architecture (the others at plan creation with
+NVRTC), so each architecture adds build time and library size. Use `native` (as the `cuda`
+preset does) for local builds.
 
-GPU builds include the VkFFT backend, which is the default, CUDA builds also a cuFFT backend;
-`spfft::gpu::set_fft_backend()` selects the backend of a plan at runtime. The cuFFT backend uses
-LTO callbacks, which are compiled to LTO-IR for `CMAKE_CUDA_ARCHITECTURES` and linked by cuFFT
-at plan creation:
-- A transform runs as a z FFT over the frequency sticks and an xy FFT over the planes (forward:
-  an x FFT and a y FFT over the x columns that hold sticks only, when few of them do).
-- The callbacks read and write the sparse values, the sticks and, for distributed plans, the MPI
-  exchange buffers directly, so no other kernels run.
+The GPU backend computes a transform in three passes of 1D FFTs along z, y and x, each fused with
+the scatter or gather of its pass: the z pass reads the sparse values and writes each stick into
+its column of the dense grid (or, for distributed plans, the MPI exchange buffer), and the y and x
+passes transform the grid in place. See [GPU execution](docs/concepts/gpu.md).
 
 ### Using SpFFT in a CMake project
 

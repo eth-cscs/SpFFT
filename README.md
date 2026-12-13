@@ -111,6 +111,26 @@ The three buffers must be disjoint. Scaling applies to the forward result only.
 The CPU backend processes one plane per worker. The GPU backend multiplies each sample
 as the forward X transform loads it.
 
+### Benchmarking the combined call
+
+Configure with `-DSPFFT_BUILD_BENCHMARKS=ON` and build the `bench_spfft_v2` target.
+For example, compare the two call patterns on the SIRIUS Si512 wave-function grid
+using eight CPU threads with pooled scratch memory or a GPU with device buffers.
+
+```sh
+bench=build/benchmark/bench_spfft_v2
+"$bench" --compare-product --case Si512-wf -t c2c -T 8 --pool -w 10 -n 100
+"$bench" --compare-product --case Si512-wf -t c2c --gpu -w 10 -n 100
+```
+
+Use `-t r2c` for real transforms, `-P float` for single precision and `--json` for
+machine-readable results. Each pair times the combined call and a separate backward
+transform, in-place multiplication and scaled forward transform. Both paths share a plan,
+input coefficients and a deterministic real field. The benchmark checks the sparse outputs
+before timing and alternates the execution order. GPU runs use stream 0 and wait once per
+complete operation. Setup and input uploads are excluded. MPI runs use the slowest rank
+for each sample. Speedup is the separate median divided by the combined median.
+
 ## Distributed transforms
 
 A distributed plan takes a communicator and the local part of both domains:

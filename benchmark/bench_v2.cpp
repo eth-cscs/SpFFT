@@ -8,9 +8,12 @@
 #endif
 #ifdef SPFFT_BENCH_GPU
 #include <spfft/gpu.hpp>
+#include "multiply.hpp"
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdlib>
@@ -103,6 +106,10 @@ public:
 
   void forward(const Space* in, Complex* out) { plan_.forward(in, out, spfft::ScalingType::Full); }
 
+  void combined(const Complex* in, const T* field, Complex* out) {
+    plan_.backward_multiply_forward(in, field, out, spfft::ScalingType::Full);
+  }
+
 private:
   static PlanT create_plan(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg) {
     spfft::Options opts;
@@ -110,6 +117,8 @@ private:
 #ifdef SPFFT_BENCH_GPU
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
       spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
+      // Order both transforms and the separate multiply on stream 0, with one final wait.
+      if (cfg.compare_product) spfft::gpu::set_stream(opts, nullptr);
 #else
       throw std::runtime_error("GPU benchmark requires GPU build");
 #endif
@@ -143,10 +152,118 @@ private:
 };
 
 template <typename T, bool R2C>
+spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
+                                         const spfft_bench::Problem& p,
+                                         const std::string& lib_name) {
+  using namespace spfft_bench;
+  using Clock = std::chrono::steady_clock;
+  using Complex = std::complex<T>;
+  using Space = typename V2PlanRunner<T, R2C>::Space;
+  V2PlanRunner<T, R2C> plan(p, cfg);
+  auto res = make_result(cfg, p, lib_name);
+  const auto n = static_cast<std::size_t>(p.num_values());
+  const auto plane = static_cast<std::size_t>(p.dim_x) * p.dim_y;
+  const auto points = plane * p.num_local_xy_planes;
+  AlignedBuffer<Complex> input(n), output(n), reference(n);
+  AlignedBuffer<T> field(points);
+  AlignedBuffer<Space> grid(cfg.use_gpu ? 0 : points);
+  for (std::size_t i = 0; i < n; ++i) input[i] = static_cast<Complex>(p.values[i]);
+  for (std::size_t i = 0; i < points; ++i)
+    field[i] = static_cast<T>(det_unit_val(plane * p.xy_plane_offset + i));
+
+  auto* in = input.data();
+  auto* out = output.data();
+  auto* factors = field.data();
+  auto* space = grid.data();
+#ifdef SPFFT_BENCH_GPU
+  BenchDeviceBuffer<Complex> d_input(cfg.use_gpu ? n : 0), d_output(cfg.use_gpu ? n : 0);
+  BenchDeviceBuffer<T> d_field(cfg.use_gpu ? points : 0);
+  BenchDeviceBuffer<Space> d_grid(cfg.use_gpu ? points : 0);
+  if (cfg.use_gpu) {
+    d_input.upload(in);
+    d_field.upload(factors);
+    in = d_input.data();
+    out = d_output.data();
+    factors = d_field.data();
+    space = d_grid.data();
+  }
+#endif
+  auto run = [&](bool combined) {
+    if (combined) {
+      plan.combined(in, factors, out);
+    } else {
+      plan.backward(in, space);
+#ifdef SPFFT_BENCH_GPU
+      if (cfg.use_gpu) {
+        multiply_gpu(space, factors, points, R2C);
+      } else
+#endif
+      {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(cfg.num_threads) if (cfg.num_threads > 1)
+#endif
+        for (std::size_t i = 0; i < points; ++i) space[i] *= factors[i];
+      }
+      plan.forward(space, out);
+    }
+#ifdef SPFFT_BENCH_GPU
+    if (cfg.use_gpu) {
+      const auto status = SPFFT_BENCH_GPU_PREFIX(StreamSynchronize)(nullptr);
+      if (status != SPFFT_BENCH_GPU_PREFIX(Success)) {
+        throw std::runtime_error(SPFFT_BENCH_GPU_PREFIX(GetErrorString)(status));
+      }
+    }
+#endif
+  };
+
+  // Check the complete sparse result outside the timed region.
+  run(false);
+#ifdef SPFFT_BENCH_GPU
+  if (cfg.use_gpu) d_output.download(output.data());
+#endif
+  std::copy_n(output.data(), n, reference.data());
+  run(true);
+#ifdef SPFFT_BENCH_GPU
+  if (cfg.use_gpu) d_output.download(output.data());
+#endif
+  res.product_error = roundtrip_rel_l2(output.data(), reference.data(), p);
+  if (!(res.product_error <= (std::is_same_v<T, float> ? 1e-5 : 1e-12))) {
+    throw std::runtime_error("Combined product disagrees with separate transforms");
+  }
+
+  CacheFlusher flusher(cfg.flush_cache);
+  std::vector<double> separate, combined;
+  separate.reserve(cfg.iters);
+  combined.reserve(cfg.iters);
+  for (int i = 0; i < cfg.warmup; ++i) {
+    run(false);
+    run(true);
+  }
+  auto measure = [&](bool fused) {
+    flusher.flush();
+    mpi_barrier_if_needed(p.num_ranks);
+    const auto start = Clock::now();
+    run(fused);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    (fused ? combined : separate).push_back(mpi_max_double(ms, p.num_ranks));
+  };
+  // Alternate which implementation goes first to balance cache and clock effects.
+  for (int i = 0; i < cfg.iters; ++i) {
+    measure(i % 2 == 0);
+    measure(i % 2 != 0);
+  }
+  res.product_iters = cfg.iters;
+  res.separate_ms = median_ms(std::move(separate));
+  res.combined_ms = median_ms(std::move(combined));
+  return res;
+}
+
+template <typename T, bool R2C>
 spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
                                    const spfft_bench::Problem& p) {
   const std::string lib_name =
       cfg.use_gpu ? "spfft_v2_gpu" : (cfg.use_pool ? "spfft_v2_pool" : "spfft_v2");
+  if (cfg.compare_product) return compare_product<T, R2C>(cfg, p, lib_name);
   return spfft_bench::execute_benchmark<T, R2C>(
       cfg, p, lib_name,
       [&](const spfft_bench::Problem& prob) { return V2PlanRunner<T, R2C>(prob, cfg); });
@@ -157,7 +274,7 @@ spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
 int main(int argc, char** argv) {
   try {
     spfft_bench::MpiGuard mpi(argc, argv);
-    const auto cfg = spfft_bench::parse_args(argc, argv);
+    const auto cfg = spfft_bench::parse_args(argc, argv, /*allow_product=*/true);
     if (cfg.help) {
       return 0;
     }

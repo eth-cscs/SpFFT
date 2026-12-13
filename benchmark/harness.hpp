@@ -182,6 +182,7 @@ struct BenchConfig {
   int num_threads = 1;
   int warmup = 2;
   int iters = 10;
+  bool compare_product = false;
   bool flush_cache = false;
   bool use_pool = false;
   bool help = false;  // --help: usage printed, nothing to run
@@ -227,6 +228,8 @@ inline void print_usage(const char* prog) {
       << "  -w <warmup>          Warmup iterations (default: 2)\n"
       << "  -n <iters>           Timed iterations (default: 10)\n"
       << "  --flush              Flush L3 cache before every timed iteration\n"
+      << "  --compare-product   (v2 only) Compare backward/multiply/forward with the combined "
+         "call\n"
       << "  --pool               (v2 only) Use pooling spfft::Allocator\n"
       << "  --gpu                (GPU builds) Execute on GPU with device buffers\n"
       << "  --no-gpu-direct      (GPU+MPI builds) Stage MPI exchanges through host memory\n"
@@ -234,7 +237,7 @@ inline void print_usage(const char* prog) {
       << "  --json               Emit compact JSON output line\n";
 }
 
-inline BenchConfig parse_args(int argc, char** argv) {
+inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false) {
   BenchConfig cfg;
   auto need_val = [&](int& i, std::string_view opt) -> std::string_view {
     if (i + 1 >= argc) {
@@ -350,6 +353,8 @@ inline BenchConfig parse_args(int argc, char** argv) {
       cfg.iters = std::stoi(std::string(need_val(i, arg)));
     } else if (arg == "--flush") {
       cfg.flush_cache = true;
+    } else if (arg == "--compare-product" && allow_product) {
+      cfg.compare_product = true;
     } else if (arg == "--pool") {
       cfg.use_pool = true;
     } else if (arg == "--gpu") {
@@ -363,6 +368,9 @@ inline BenchConfig parse_args(int argc, char** argv) {
     } else {
       throw std::runtime_error("Unknown option: " + std::string(arg));
     }
+  }
+  if (cfg.compare_product && cfg.direction != Direction::Both) {
+    throw std::runtime_error("--compare-product requires both transform directions");
   }
   if (cfg.iters < 1) {
     throw std::runtime_error("-n must be at least 1");
@@ -558,6 +566,10 @@ struct BenchResult {
   bool use_pool = false;
   bool flush_cache = false;
 
+  int product_iters = 0;
+  double separate_ms = 0.0;
+  double combined_ms = 0.0;
+  double product_error = 0.0;
   double setup_ms = 0.0;
   double bwd_median_ms = 0.0;
   double bwd_min_ms = 0.0;
@@ -620,13 +632,8 @@ private:
 };
 #endif
 
-template <typename T, bool R2C, typename PlanFactory>
-BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::string_view lib_name,
-                              PlanFactory&& make_plan) {
-  using Clock = std::chrono::steady_clock;
-  using Complex = std::complex<T>;
-  using Space = std::conditional_t<R2C, T, Complex>;
-
+inline BenchResult make_result(const BenchConfig& cfg, const Problem& p,
+                               std::string_view lib_name) {
   BenchResult res;
   res.library = std::string(lib_name);
   res.case_name =
@@ -638,13 +645,24 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
   const double domain_size = static_cast<double>(p.dim_x_freq) * static_cast<double>(p.dim_y) *
                              static_cast<double>(p.dim_z);
   res.fill_pct = 100.0 * static_cast<double>(p.num_global_values) / domain_size;
-  res.r2c = R2C;
+  res.r2c = cfg.problem.r2c;
   res.precision = cfg.precision;
   res.num_ranks = p.num_ranks;
   res.num_threads = cfg.use_gpu ? 1 : cfg.num_threads;
   res.use_pool = cfg.use_pool;
   res.flush_cache = cfg.flush_cache;
 
+  return res;
+}
+
+template <typename T, bool R2C, typename PlanFactory>
+BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::string_view lib_name,
+                              PlanFactory&& make_plan) {
+  using Clock = std::chrono::steady_clock;
+  using Complex = std::complex<T>;
+  using Space = std::conditional_t<R2C, T, Complex>;
+
+  auto res = make_result(cfg, p, lib_name);
   const std::size_t num_freq = static_cast<std::size_t>(p.num_values());
   const std::size_t num_space = static_cast<std::size_t>(p.num_local_xy_planes) *
                                 static_cast<std::size_t>(p.dim_y) *
@@ -824,8 +842,16 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
               << "\"ranks\":" << r.num_ranks << ","
               << "\"threads\":" << r.num_threads << ","
               << "\"pool\":" << (r.use_pool ? "true" : "false") << ","
-              << "\"flush\":" << (r.flush_cache ? "true" : "false") << "," << std::setprecision(6)
-              << "\"setup_ms\":" << r.setup_ms << ","
+              << "\"flush\":" << (r.flush_cache ? "true" : "false") << "," << std::setprecision(6);
+    if (r.product_iters) {
+      std::cout << "\"iterations\":" << r.product_iters
+                << ",\"separate_median_ms\":" << r.separate_ms
+                << ",\"combined_median_ms\":" << r.combined_ms
+                << ",\"speedup\":" << r.separate_ms / r.combined_ms
+                << ",\"product_rel_l2\":" << r.product_error << "}\n";
+      return;
+    }
+    std::cout << "\"setup_ms\":" << r.setup_ms << ","
               << "\"bwd_median_ms\":" << r.bwd_median_ms << ","
               << "\"bwd_min_ms\":" << r.bwd_min_ms << ","
               << "\"fwd_median_ms\":" << r.fwd_median_ms << ","
@@ -846,6 +872,13 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
             << (r.r2c ? "R2C" : "C2C") << ", "
             << (r.precision == Precision::Double ? "double" : "float") << ", ranks=" << r.num_ranks
             << ", threads=" << r.num_threads << (r.use_pool ? ", pool" : "") << ")\n";
+  if (r.product_iters) {
+    std::cout << std::setprecision(5) << "  median over " << r.product_iters
+              << " pairs | separate: " << r.separate_ms << " ms | combined: " << r.combined_ms
+              << " ms | speedup: " << std::setprecision(3) << r.separate_ms / r.combined_ms
+              << "x | relative L2: " << std::scientific << r.product_error << "\n";
+    return;
+  }
   std::cout << std::setprecision(3) << "  setup: " << r.setup_ms
             << " ms | bwd median: " << r.bwd_median_ms << " ms (min " << r.bwd_min_ms
             << " ms) | fwd median: " << r.fwd_median_ms << " ms (min " << r.fwd_min_ms << " ms)\n";

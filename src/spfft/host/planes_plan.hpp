@@ -70,22 +70,21 @@ public:
 
   // Local (non-MPI) constructor.
   PlanesPlan(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-             std::span<const IntType> indices, ExponentSign sign, const Options& opts)
-      : PlanesPlan(PlanSetup::make_local(R2C, sign, batch_size, dim_x, dim_y, dim_z, indices),
-                   opts) {}
+             std::span<const IntType> indices, const Options& opts)
+      : PlanesPlan(PlanSetup::make_local(R2C, batch_size, dim_x, dim_y, dim_z, indices), opts) {}
 
   // Distributed (MPI) constructor.
   PlanesPlan(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
              IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
-             ExponentSign sign, const Options& opts)
-      : PlanesPlan(PlanSetup::make_distributed(R2C, sign, comm, batch_size, dim_x, dim_y, dim_z,
+             const Options& opts)
+      : PlanesPlan(PlanSetup::make_distributed(R2C, comm, batch_size, dim_x, dim_y, dim_z,
                                                dim_z_local, indices),
                    opts) {}
 
-  void dense_to_sparse(const Space* input, Complex* output, ScalingType scaling) {
+  void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
     // agree on its outcome there.
-    RankAgreement agreement = transform_agreement("Distributed dense_to_sparse");
+    RankAgreement agreement = transform_agreement("Distributed forward");
     agreement.expect_equal(static_cast<int>(scaling),
                            "SpFFT: ScalingType differs between MPI ranks");
     Workspace ws;
@@ -115,18 +114,18 @@ public:
 
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      dense_to_sparse_local(input, output, apply_scaling, ws.sticks_t.data(), ws.blocks.data(),
-                            ws.works.data());
+      forward_local(input, output, apply_scaling, ws.sticks_t.data(), ws.blocks.data(),
+                    ws.works.data());
     } else {
-      dense_to_sparse_mpi(input, output, apply_scaling, ws.sticks_t.data(), ws.space_buf.data(),
-                          ws.blocks.data(), ws.works.data());
+      forward_mpi(input, output, apply_scaling, ws.sticks_t.data(), ws.space_buf.data(),
+                  ws.blocks.data(), ws.works.data());
     }
   }
 
-  void sparse_to_dense(const Complex* input, Space* output, ScalingType scaling) {
+  void backward(const Complex* input, Space* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
     // agree on its outcome there.
-    RankAgreement agreement = transform_agreement("Distributed sparse_to_dense");
+    RankAgreement agreement = transform_agreement("Distributed backward");
     agreement.expect_equal(static_cast<int>(scaling),
                            "SpFFT: ScalingType differs between MPI ranks");
     Workspace ws;
@@ -159,11 +158,11 @@ public:
 
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      sparse_to_dense_local(input, output, apply_scaling, ws.sticks_t.data(), ws.blocks.data(),
-                            ws.works.data());
+      backward_local(input, output, apply_scaling, ws.sticks_t.data(), ws.blocks.data(),
+                     ws.works.data());
     } else {
-      sparse_to_dense_mpi(input, output, apply_scaling, ws.sticks_t.data(), ws.space_buf.data(),
-                          ws.blocks.data(), ws.works.data());
+      backward_mpi(input, output, apply_scaling, ws.sticks_t.data(), ws.space_buf.data(),
+                   ws.blocks.data(), ws.works.data());
     }
   }
 
@@ -719,8 +718,8 @@ private:
     }
   }
 
-  void sparse_to_dense_local(const Complex* input, Space* output, bool apply_scaling,
-                             Complex* sticks_t, Complex* blocks, Complex* works) const noexcept {
+  void backward_local(const Complex* input, Space* output, bool apply_scaling, Complex* sticks_t,
+                      Complex* blocks, Complex* works) const noexcept {
     const IntType n_blocks = num_blocks();
     const std::size_t work_plane_elems =
         static_cast<std::size_t>(dim_y_) * static_cast<std::size_t>(ld_work_);
@@ -780,8 +779,8 @@ private:
     }
   }
 
-  void dense_to_sparse_local(const Space* input, Complex* output, bool apply_scaling,
-                             Complex* sticks_t, Complex* blocks, Complex* works) const noexcept {
+  void forward_local(const Space* input, Complex* output, bool apply_scaling, Complex* sticks_t,
+                     Complex* blocks, Complex* works) const noexcept {
     const IntType n_blocks = num_blocks();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
@@ -829,9 +828,8 @@ private:
     }
   }
 
-  void sparse_to_dense_mpi(const Complex* input, Space* output, bool apply_scaling,
-                           Complex* sticks_t, Complex* space_buf, Complex* blocks,
-                           Complex* works) const {
+  void backward_mpi(const Complex* input, Space* output, bool apply_scaling, Complex* sticks_t,
+                    Complex* space_buf, Complex* blocks, Complex* works) const {
 #ifdef SPFFT_MPI
     const IntType n_blocks = num_blocks();
     const IntType comm_size = comm_->size();
@@ -937,9 +935,8 @@ private:
 #endif
   }
 
-  void dense_to_sparse_mpi(const Space* input, Complex* output, bool apply_scaling,
-                           Complex* sticks_t, Complex* space_buf, Complex* blocks,
-                           Complex* works) const {
+  void forward_mpi(const Space* input, Complex* output, bool apply_scaling, Complex* sticks_t,
+                   Complex* space_buf, Complex* blocks, Complex* works) const {
 #ifdef SPFFT_MPI
     const IntType n_blocks = num_blocks();
     const IntType comm_size = comm_->size();

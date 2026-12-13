@@ -65,11 +65,11 @@ public:
   // ----------------------------------------------------------------------------------------------
 
   // Work: the sticks, and with R2C the nominal input planes of the C2R xy FFT.
-  [[nodiscard]] std::size_t sparse_to_dense_work_size() const noexcept override {
+  [[nodiscard]] std::size_t backward_work_size() const noexcept override {
     return work_size<Complex>(zxy_.backward_z_size(), R2C ? local_freq_grid_size_ : 0);
   }
 
-  void sparse_to_dense(const Complex* input, Space* output, Complex* work, bool scaled) override {
+  void backward(const Complex* input, Space* output, Complex* work, bool scaled) override {
     WorkParts<Complex> parts(work);
     Complex* sticks = parts.take(zxy_.backward_z_size());
     Complex* planes = parts.take(R2C ? local_freq_grid_size_ : 0);
@@ -79,12 +79,12 @@ public:
 
   // Work: the planes (the xy FFT output, then the scratch buffer of the z FFT), the sticks and the
   // columns.
-  [[nodiscard]] std::size_t dense_to_sparse_work_size() const noexcept override {
+  [[nodiscard]] std::size_t forward_work_size() const noexcept override {
     return work_size<Complex>(forward_planes_size(), zxy_.forward_z_size(),
                               zxy_.forward_columns_size());
   }
 
-  void dense_to_sparse(const Space* input, Complex* output, Complex* work, bool scaled) override {
+  void forward(const Space* input, Complex* output, Complex* work, bool scaled) override {
     WorkParts<Complex> parts(work);
     Complex* planes = parts.take(forward_planes_size());
     Complex* sticks = parts.take(zxy_.forward_z_size());

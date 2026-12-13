@@ -222,11 +222,9 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
  * (dim_z_local == 0 or num_local_elements == 0) are valid; `indices` may be NULL when
  * num_local_elements == 0, and `input`/`output` may be NULL when their buffer size is 0.
  *
- * `sparse_to_dense_sign` is the sign of the exponent of the sparse-to-dense transform; the
- * dense-to-sparse transform uses the opposite sign. SPFFT_EXPONENT_POSITIVE gives the
- * conventional backward (sparse frequency -> dense space) and forward (dense space -> sparse
- * frequency) transforms. Both transforms optionally scale their output by
- * 1 / (dim_x * dim_y * dim_z).
+ * The backward transform (sparse frequency -> dense space) uses the exponent sign +1 and the
+ * forward transform (dense space -> sparse frequency) the exponent sign -1. Both transforms
+ * optionally scale their output by 1 / (dim_x * dim_y * dim_z).
  *
  * Transforms are out-of-place: `input` and `output` must not alias or overlap.
  * `opts` may be NULL to use default options.
@@ -234,19 +232,18 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
  * On GPU, input/output pointers may reside in host or device memory (automatically detected).
  * Device memory must be memory of the plan's device or managed memory; device memory of another
  * GPU returns SPFFT_INPUT_ERROR.
- * If no stream is configured in `opts`, sparse_to_dense/dense_to_sparse synchronize before
+ * If no stream is configured in `opts`, backward/forward synchronize before
  * returning. If a stream is explicitly configured (including NULL for default stream 0), execution
  * on device pointers is enqueued asynchronously on that stream, with host synchronization for host
  * I/O pointers and around MPI collectives.
  *
- * Concurrent sparse_to_dense/dense_to_sparse calls on the same plan are not thread-safe. Distinct
+ * Concurrent backward/forward calls on the same plan are not thread-safe. Distinct
  * plans may execute concurrently (distributed plans require separate SpfftComm handles).
  * ============================================================ */
 
 SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int32_t batch_size,
                                                     int32_t dim_x, int32_t dim_y, int32_t dim_z,
                                                     int32_t num_elements, const int32_t* indices,
-                                                    SpfftExponentSign sparse_to_dense_sign,
                                                     SpfftConstOptions opts);
 
 /**
@@ -260,30 +257,24 @@ SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int
 SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create_distributed(
     SpfftPlanC2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
     int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftExponentSign sparse_to_dense_sign, SpfftConstOptions opts);
+    SpfftConstOptions opts);
 
 /** @brief Destroy a plan handle (may be NULL). */
 SPFFT_EXPORT SpfftError spfft_plan_c2c_float_destroy(SpfftPlanC2CFloat plan);
 
 /**
- * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_sparse_to_dense(SpfftPlanC2CFloat plan,
-                                                             const float* input, float* output,
-                                                             SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_backward(SpfftPlanC2CFloat plan, const float* input,
+                                                      float* output, SpfftScalingType scaling);
 
 /**
- * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dense_to_sparse(SpfftPlanC2CFloat plan,
-                                                             const float* input, float* output,
-                                                             SpfftScalingType scaling);
-
-/** @brief Sign of the exponent of the sparse-to-dense transform, as given at plan creation. */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_sparse_to_dense_sign(SpfftConstPlanC2CFloat plan,
-                                                                  SpfftExponentSign* sign);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_float_forward(SpfftPlanC2CFloat plan, const float* input,
+                                                     float* output, SpfftScalingType scaling);
 
 SPFFT_EXPORT SpfftError spfft_plan_c2c_float_batch_size(SpfftConstPlanC2CFloat plan,
                                                         int32_t* batch_size);
@@ -326,7 +317,6 @@ SPFFT_EXPORT SpfftError spfft_plan_c2c_float_communicator(SpfftConstPlanC2CFloat
 SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create(SpfftPlanC2CDouble* plan, int32_t batch_size,
                                                      int32_t dim_x, int32_t dim_y, int32_t dim_z,
                                                      int32_t num_elements, const int32_t* indices,
-                                                     SpfftExponentSign sparse_to_dense_sign,
                                                      SpfftConstOptions opts);
 
 /**
@@ -336,30 +326,24 @@ SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create(SpfftPlanC2CDouble* plan, i
 SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create_distributed(
     SpfftPlanC2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
     int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftExponentSign sparse_to_dense_sign, SpfftConstOptions opts);
+    SpfftConstOptions opts);
 
 /** @brief Destroy a plan handle (may be NULL). */
 SPFFT_EXPORT SpfftError spfft_plan_c2c_double_destroy(SpfftPlanC2CDouble plan);
 
 /**
- * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_sparse_to_dense(SpfftPlanC2CDouble plan,
-                                                              const double* input, double* output,
-                                                              SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_backward(SpfftPlanC2CDouble plan, const double* input,
+                                                       double* output, SpfftScalingType scaling);
 
 /**
- * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dense_to_sparse(SpfftPlanC2CDouble plan,
-                                                              const double* input, double* output,
-                                                              SpfftScalingType scaling);
-
-/** @brief Sign of the exponent of the sparse-to-dense transform, as given at plan creation. */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_sparse_to_dense_sign(SpfftConstPlanC2CDouble plan,
-                                                                   SpfftExponentSign* sign);
+SPFFT_EXPORT SpfftError spfft_plan_c2c_double_forward(SpfftPlanC2CDouble plan, const double* input,
+                                                      double* output, SpfftScalingType scaling);
 
 SPFFT_EXPORT SpfftError spfft_plan_c2c_double_batch_size(SpfftConstPlanC2CDouble plan,
                                                          int32_t* batch_size);
@@ -417,10 +401,10 @@ SPFFT_EXPORT SpfftError spfft_plan_c2c_double_communicator(SpfftConstPlanC2CDoub
  * conjugate pairs is also allowed. Exact duplicate triplets or (x, y) z-columns split across MPI
  * ranks return SPFFT_INPUT_ERROR.
  *
- * The exponent signs are fixed: +1 for sparse-to-dense (complex -> real) and -1 for
- * dense-to-sparse (real -> complex). Empty local inputs, out-of-place requirement, NULL `opts`,
- * scaling, GPU stream/sync semantics, thread safety and failures of distributed plans follow the
- * same rules as PlanC2C (see above).
+ * The backward transform (complex -> real) uses the exponent sign +1 and the forward transform
+ * (real -> complex) the exponent sign -1. Empty local inputs, out-of-place requirement, NULL
+ * `opts`, scaling, GPU stream/sync semantics, thread safety and failures of distributed plans
+ * follow the same rules as PlanC2C (see above).
  * ============================================================ */
 
 SPFFT_EXPORT SpfftError spfft_plan_r2c_float_create(SpfftPlanR2CFloat* plan, int32_t batch_size,
@@ -441,20 +425,18 @@ SPFFT_EXPORT SpfftError spfft_plan_r2c_float_create_distributed(
 SPFFT_EXPORT SpfftError spfft_plan_r2c_float_destroy(SpfftPlanR2CFloat plan);
 
 /**
- * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_sparse_to_dense(SpfftPlanR2CFloat plan,
-                                                             const float* input, float* output,
-                                                             SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_backward(SpfftPlanR2CFloat plan, const float* input,
+                                                      float* output, SpfftScalingType scaling);
 
 /**
- * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dense_to_sparse(SpfftPlanR2CFloat plan,
-                                                             const float* input, float* output,
-                                                             SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_float_forward(SpfftPlanR2CFloat plan, const float* input,
+                                                     float* output, SpfftScalingType scaling);
 
 SPFFT_EXPORT SpfftError spfft_plan_r2c_float_batch_size(SpfftConstPlanR2CFloat plan,
                                                         int32_t* batch_size);
@@ -512,20 +494,18 @@ SPFFT_EXPORT SpfftError spfft_plan_r2c_double_create_distributed(
 SPFFT_EXPORT SpfftError spfft_plan_r2c_double_destroy(SpfftPlanR2CDouble plan);
 
 /**
- * @brief Execute the sparse-to-dense transform. @p input is the sparse buffer, @p output the
+ * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_sparse_to_dense(SpfftPlanR2CDouble plan,
-                                                              const double* input, double* output,
-                                                              SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_backward(SpfftPlanR2CDouble plan, const double* input,
+                                                       double* output, SpfftScalingType scaling);
 
 /**
- * @brief Execute the dense-to-sparse transform. @p input is the dense buffer, @p output the
+ * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dense_to_sparse(SpfftPlanR2CDouble plan,
-                                                              const double* input, double* output,
-                                                              SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_r2c_double_forward(SpfftPlanR2CDouble plan, const double* input,
+                                                      double* output, SpfftScalingType scaling);
 
 SPFFT_EXPORT SpfftError spfft_plan_r2c_double_batch_size(SpfftConstPlanR2CDouble plan,
                                                          int32_t* batch_size);

@@ -62,11 +62,11 @@ public:
   // Local plans
   // ----------------------------------------------------------------------------------------------
 
-  [[nodiscard]] std::size_t sparse_to_dense_work_size() const noexcept override {
+  [[nodiscard]] std::size_t backward_work_size() const noexcept override {
     return R2C ? local_freq_grid_size_ : 0;
   }
 
-  void sparse_to_dense(const Complex* input, Space* output, Complex* work, bool scaled) override {
+  void backward(const Complex* input, Space* output, Complex* work, bool scaled) override {
     if constexpr (!R2C) {
       // Fill and FFT in place on the output.
       gpu_kernels::launch_fill_box<T>(ax_bwd_, ay_bwd_, az_bwd_, box_map_.data(), input, output,
@@ -88,11 +88,11 @@ public:
     }
   }
 
-  [[nodiscard]] std::size_t dense_to_sparse_work_size() const noexcept override {
+  [[nodiscard]] std::size_t forward_work_size() const noexcept override {
     return (R2C || app_fwd_) ? local_freq_grid_size_ : 0;
   }
 
-  void dense_to_sparse(const Space* input, Complex* output, Complex* work, bool scaled) override {
+  void forward(const Space* input, Complex* output, Complex* work, bool scaled) override {
     // VkFFT reads but does not write the input buffer of out-of-place transforms.
     const Complex* freq = work;
     if constexpr (R2C) {

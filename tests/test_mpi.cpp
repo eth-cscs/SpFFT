@@ -104,9 +104,9 @@ int compute_dim_z_local(int dim_z, int rank, int num_ranks, int z_mode) {
 }
 
 template <spfft::SupportedFloat T>
-void verify_mpi_c2c_with_sign(const spfft::Communicator& comm, int batch_size, int dim_x, int dim_y,
-                              int dim_z, double radius, int stick_mode, int z_mode, int num_threads,
-                              spfft::ExponentSign sign) {
+void verify_mpi_c2c_with_scaling(const spfft::Communicator& comm, int batch_size, int dim_x,
+                                 int dim_y, int dim_z, double radius, int stick_mode, int z_mode,
+                                 int num_threads, spfft::ScalingType backward_scaling) {
   const int rank = comm.rank();
   const int size = comm.size();
   const int dim_z_local = compute_dim_z_local(dim_z, rank, size, z_mode);
@@ -122,11 +122,7 @@ void verify_mpi_c2c_with_sign(const spfft::Communicator& comm, int batch_size, i
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(num_threads);
-  spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, sign, opts);
-  EXPECT_EQ(plan.sparse_to_dense_sign(), sign);
-  // Cover scaled sparse-to-dense with the negative sign.
-  const auto s2d_scaling =
-      sign == spfft::ExponentSign::Negative ? spfft::ScalingType::Full : spfft::ScalingType::None;
+  spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
 
   EXPECT_EQ(plan.batch_size(), batch_size);
   EXPECT_EQ(plan.dim_x(), dim_x);
@@ -160,13 +156,13 @@ void verify_mpi_c2c_with_sign(const spfft::Communicator& comm, int batch_size, i
   }
 
   std::vector<std::complex<T>> local_space(plan.dense_buffer_size());
-  plan.sparse_to_dense(local_sparse.empty() ? nullptr : local_sparse.data(),
-                       local_space.empty() ? nullptr : local_space.data(), s2d_scaling);
+  plan.backward(local_sparse.empty() ? nullptr : local_sparse.data(),
+                local_space.empty() ? nullptr : local_space.data(), backward_scaling);
 
   for (int b = 0; b < batch_size; ++b) {
-    auto ref = test_util::ref_sparse_to_dense_c2c<T>(
+    auto ref = test_util::ref_backward_c2c<T>(
         dim_x, dim_y, dim_z, global_idx,
-        global_sparse.data() + static_cast<std::size_t>(b) * global_n, s2d_scaling, sign);
+        global_sparse.data() + static_cast<std::size_t>(b) * global_n, backward_scaling);
     if (local_grid > 0) {
       const double err = test_util::rel_l2_error_complex(
           local_space.data() + static_cast<std::size_t>(b) * local_grid,
@@ -189,13 +185,13 @@ void verify_mpi_c2c_with_sign(const spfft::Communicator& comm, int batch_size, i
 
   for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
     std::vector<std::complex<T>> local_out(plan.sparse_buffer_size());
-    plan.dense_to_sparse(local_space.empty() ? nullptr : local_space.data(),
-                         local_out.empty() ? nullptr : local_out.data(), scaling);
+    plan.forward(local_space.empty() ? nullptr : local_space.data(),
+                 local_out.empty() ? nullptr : local_out.data(), scaling);
 
     for (int b = 0; b < batch_size; ++b) {
-      auto ref = test_util::ref_dense_to_sparse_c2c<T>(
+      auto ref = test_util::ref_forward_c2c<T>(
           dim_x, dim_y, dim_z, global_idx,
-          global_space.data() + static_cast<std::size_t>(b) * global_grid, scaling, sign);
+          global_space.data() + static_cast<std::size_t>(b) * global_grid, scaling);
       if (local_n > 0) {
         std::vector<std::complex<double>> local_ref(local_n);
         for (std::size_t i = 0; i < local_n; ++i) {
@@ -212,10 +208,10 @@ void verify_mpi_c2c_with_sign(const spfft::Communicator& comm, int batch_size, i
 template <spfft::SupportedFloat T>
 void verify_mpi_c2c(const spfft::Communicator& comm, int batch_size, int dim_x, int dim_y,
                     int dim_z, double radius, int stick_mode, int z_mode, int num_threads) {
-  for (auto sign : {spfft::ExponentSign::Positive, spfft::ExponentSign::Negative}) {
-    SCOPED_TRACE(sign == spfft::ExponentSign::Positive ? "positive sign" : "negative sign");
-    verify_mpi_c2c_with_sign<T>(comm, batch_size, dim_x, dim_y, dim_z, radius, stick_mode, z_mode,
-                                num_threads, sign);
+  for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
+    SCOPED_TRACE(scaling == spfft::ScalingType::None ? "unscaled backward" : "scaled backward");
+    verify_mpi_c2c_with_scaling<T>(comm, batch_size, dim_x, dim_y, dim_z, radius, stick_mode,
+                                   z_mode, num_threads, scaling);
   }
 }
 
@@ -263,11 +259,11 @@ void verify_mpi_r2c(const spfft::Communicator& comm, int batch_size, int dim_x, 
   }
 
   std::vector<T> local_space(plan.dense_buffer_size());
-  plan.sparse_to_dense(local_sparse.empty() ? nullptr : local_sparse.data(),
-                       local_space.empty() ? nullptr : local_space.data());
+  plan.backward(local_sparse.empty() ? nullptr : local_sparse.data(),
+                local_space.empty() ? nullptr : local_space.data());
 
   for (int b = 0; b < batch_size; ++b) {
-    auto ref = test_util::ref_sparse_to_dense_r2c<T>(
+    auto ref = test_util::ref_backward_r2c<T>(
         dim_x, dim_y, dim_z, global_idx,
         global_sparse.data() + static_cast<std::size_t>(b) * global_n);
     if (local_grid > 0) {
@@ -293,11 +289,11 @@ void verify_mpi_r2c(const spfft::Communicator& comm, int batch_size, int dim_x, 
   }
 
   std::vector<std::complex<T>> local_out(plan.sparse_buffer_size());
-  plan.dense_to_sparse(local_space.empty() ? nullptr : local_space.data(),
-                       local_out.empty() ? nullptr : local_out.data(), spfft::ScalingType::Full);
+  plan.forward(local_space.empty() ? nullptr : local_space.data(),
+               local_out.empty() ? nullptr : local_out.data(), spfft::ScalingType::Full);
 
   for (int b = 0; b < batch_size; ++b) {
-    auto ref = test_util::ref_dense_to_sparse_r2c<T>(
+    auto ref = test_util::ref_forward_r2c<T>(
         dim_x, dim_y, dim_z, global_idx,
         global_space.data() + static_cast<std::size_t>(b) * global_grid, spfft::ScalingType::Full);
     if (local_n > 0) {
@@ -538,11 +534,11 @@ std::vector<bool> gpu_direct_modes() {
 }
 
 template <spfft::SupportedFloat T>
-void verify_mpi_gpu_c2c_with_sign(const spfft::Communicator& comm, int batch_size, int dim_x,
-                                  int dim_y, int dim_z, double radius, int stick_mode, int z_mode,
-                                  bool use_dev_ptrs, bool use_user_stream, spfft::ExponentSign sign,
-                                  bool gpu_direct, std::shared_ptr<spfft::Allocator> allocator,
-                                  double density) {
+void verify_mpi_gpu_c2c_with_scaling(const spfft::Communicator& comm, int batch_size, int dim_x,
+                                     int dim_y, int dim_z, double radius, int stick_mode,
+                                     int z_mode, bool use_dev_ptrs, bool use_user_stream,
+                                     spfft::ScalingType backward_scaling, bool gpu_direct,
+                                     std::shared_ptr<spfft::Allocator> allocator, double density) {
   const int rank = comm.rank();
   const int size = comm.size();
   const int dim_z_local = compute_dim_z_local(dim_z, rank, size, z_mode);
@@ -570,11 +566,7 @@ void verify_mpi_gpu_c2c_with_sign(const spfft::Communicator& comm, int batch_siz
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
   }
-  spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, sign, opts);
-  EXPECT_EQ(plan.sparse_to_dense_sign(), sign);
-  // Cover scaled sparse-to-dense with the negative sign.
-  const auto s2d_scaling =
-      sign == spfft::ExponentSign::Negative ? spfft::ScalingType::Full : spfft::ScalingType::None;
+  spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
   EXPECT_EQ(spfft::gpu::fft_backend(plan), test_util::expected_fft_backend());
   EXPECT_EQ(plan.num_threads(), 1);
@@ -604,21 +596,21 @@ void verify_mpi_gpu_c2c_with_sign(const spfft::Communicator& comm, int batch_siz
     MpiDevBuf<std::complex<T>> d_sparse(plan.sparse_buffer_size());
     MpiDevBuf<std::complex<T>> d_space(plan.dense_buffer_size());
     d_sparse.upload(local_sparse, user_stream.get());
-    plan.sparse_to_dense(d_sparse.data(), d_space.data(), s2d_scaling);
+    plan.backward(d_sparse.data(), d_space.data(), backward_scaling);
     user_stream.sync();
     local_space = d_space.download();
-    EXPECT_EQ(d_sparse.download(), local_sparse) << "sparse_to_dense modified its input";
+    EXPECT_EQ(d_sparse.download(), local_sparse) << "backward modified its input";
   } else {
     const auto input = local_sparse;
-    plan.sparse_to_dense(local_sparse.empty() ? nullptr : local_sparse.data(),
-                         local_space.empty() ? nullptr : local_space.data(), s2d_scaling);
-    EXPECT_EQ(local_sparse, input) << "sparse_to_dense modified its input";
+    plan.backward(local_sparse.empty() ? nullptr : local_sparse.data(),
+                  local_space.empty() ? nullptr : local_space.data(), backward_scaling);
+    EXPECT_EQ(local_sparse, input) << "backward modified its input";
   }
 
   for (int b = 0; b < batch_size; ++b) {
-    auto ref = test_util::ref_sparse_to_dense_c2c<T>(
+    auto ref = test_util::ref_backward_c2c<T>(
         dim_x, dim_y, dim_z, global_idx,
-        global_sparse.data() + static_cast<std::size_t>(b) * global_n, s2d_scaling, sign);
+        global_sparse.data() + static_cast<std::size_t>(b) * global_n, backward_scaling);
     if (local_grid > 0) {
       const double err = test_util::rel_l2_error_complex(
           local_space.data() + static_cast<std::size_t>(b) * local_grid,
@@ -645,21 +637,21 @@ void verify_mpi_gpu_c2c_with_sign(const spfft::Communicator& comm, int batch_siz
       MpiDevBuf<std::complex<T>> d_space(plan.dense_buffer_size());
       MpiDevBuf<std::complex<T>> d_out(plan.sparse_buffer_size());
       d_space.upload(local_space, user_stream.get());
-      plan.dense_to_sparse(d_space.data(), d_out.data(), scaling);
+      plan.forward(d_space.data(), d_out.data(), scaling);
       user_stream.sync();
       local_out = d_out.download();
-      EXPECT_EQ(d_space.download(), local_space) << "dense_to_sparse modified its input";
+      EXPECT_EQ(d_space.download(), local_space) << "forward modified its input";
     } else {
       const auto input = local_space;
-      plan.dense_to_sparse(local_space.empty() ? nullptr : local_space.data(),
-                           local_out.empty() ? nullptr : local_out.data(), scaling);
-      EXPECT_EQ(local_space, input) << "dense_to_sparse modified its input";
+      plan.forward(local_space.empty() ? nullptr : local_space.data(),
+                   local_out.empty() ? nullptr : local_out.data(), scaling);
+      EXPECT_EQ(local_space, input) << "forward modified its input";
     }
 
     for (int b = 0; b < batch_size; ++b) {
-      auto ref = test_util::ref_dense_to_sparse_c2c<T>(
+      auto ref = test_util::ref_forward_c2c<T>(
           dim_x, dim_y, dim_z, global_idx,
-          global_space.data() + static_cast<std::size_t>(b) * global_grid, scaling, sign);
+          global_space.data() + static_cast<std::size_t>(b) * global_grid, scaling);
       if (local_n > 0) {
         std::vector<std::complex<double>> local_ref(local_n);
         for (std::size_t i = 0; i < local_n; ++i) {
@@ -680,11 +672,11 @@ void verify_mpi_gpu_c2c(const spfft::Communicator& comm, int batch_size, int dim
                         double density = 0) {
   for (const bool gpu_direct : gpu_direct_modes()) {
     SCOPED_TRACE(gpu_direct ? "GPU-direct" : "host-staged");
-    for (auto sign : {spfft::ExponentSign::Positive, spfft::ExponentSign::Negative}) {
-      SCOPED_TRACE(sign == spfft::ExponentSign::Positive ? "positive sign" : "negative sign");
-      verify_mpi_gpu_c2c_with_sign<T>(comm, batch_size, dim_x, dim_y, dim_z, radius, stick_mode,
-                                      z_mode, use_dev_ptrs, use_user_stream, sign, gpu_direct,
-                                      allocator, density);
+    for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
+      SCOPED_TRACE(scaling == spfft::ScalingType::None ? "unscaled backward" : "scaled backward");
+      verify_mpi_gpu_c2c_with_scaling<T>(comm, batch_size, dim_x, dim_y, dim_z, radius, stick_mode,
+                                         z_mode, use_dev_ptrs, use_user_stream, scaling, gpu_direct,
+                                         allocator, density);
     }
   }
 }
@@ -756,19 +748,19 @@ void verify_mpi_gpu_r2c_mode(const spfft::Communicator& comm, int batch_size, in
     MpiDevBuf<std::complex<T>> d_sparse(plan.sparse_buffer_size());
     MpiDevBuf<T> d_space(plan.dense_buffer_size());
     d_sparse.upload(local_sparse, user_stream.get());
-    plan.sparse_to_dense(d_sparse.data(), d_space.data(), scaling);
+    plan.backward(d_sparse.data(), d_space.data(), scaling);
     user_stream.sync();
     local_space = d_space.download();
-    EXPECT_EQ(d_sparse.download(), local_sparse) << "sparse_to_dense modified its input";
+    EXPECT_EQ(d_sparse.download(), local_sparse) << "backward modified its input";
   } else {
     const auto input = local_sparse;
-    plan.sparse_to_dense(local_sparse.empty() ? nullptr : local_sparse.data(),
-                         local_space.empty() ? nullptr : local_space.data(), scaling);
-    EXPECT_EQ(local_sparse, input) << "sparse_to_dense modified its input";
+    plan.backward(local_sparse.empty() ? nullptr : local_sparse.data(),
+                  local_space.empty() ? nullptr : local_space.data(), scaling);
+    EXPECT_EQ(local_sparse, input) << "backward modified its input";
   }
 
   for (int b = 0; b < batch_size; ++b) {
-    auto ref = test_util::ref_sparse_to_dense_r2c<T>(
+    auto ref = test_util::ref_backward_r2c<T>(
         dim_x, dim_y, dim_z, global_idx,
         global_sparse.data() + static_cast<std::size_t>(b) * global_n, scaling);
     if (local_grid > 0) {
@@ -798,19 +790,19 @@ void verify_mpi_gpu_r2c_mode(const spfft::Communicator& comm, int batch_size, in
     MpiDevBuf<T> d_space(plan.dense_buffer_size());
     MpiDevBuf<std::complex<T>> d_out(plan.sparse_buffer_size());
     d_space.upload(local_space, user_stream.get());
-    plan.dense_to_sparse(d_space.data(), d_out.data(), scaling);
+    plan.forward(d_space.data(), d_out.data(), scaling);
     user_stream.sync();
     local_out = d_out.download();
-    EXPECT_EQ(d_space.download(), local_space) << "dense_to_sparse modified its input";
+    EXPECT_EQ(d_space.download(), local_space) << "forward modified its input";
   } else {
     const auto input = local_space;
-    plan.dense_to_sparse(local_space.empty() ? nullptr : local_space.data(),
-                         local_out.empty() ? nullptr : local_out.data(), scaling);
-    EXPECT_EQ(local_space, input) << "dense_to_sparse modified its input";
+    plan.forward(local_space.empty() ? nullptr : local_space.data(),
+                 local_out.empty() ? nullptr : local_out.data(), scaling);
+    EXPECT_EQ(local_space, input) << "forward modified its input";
   }
 
   for (int b = 0; b < batch_size; ++b) {
-    auto ref = test_util::ref_dense_to_sparse_r2c<T>(
+    auto ref = test_util::ref_forward_r2c<T>(
         dim_x, dim_y, dim_z, global_idx,
         global_space.data() + static_cast<std::size_t>(b) * global_grid, scaling);
     if (local_n > 0) {
@@ -918,42 +910,35 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
   const int rank = comm.rank();
   const int size = comm.size();
   const int dz_local = compute_dim_z_local(8, rank, size, 0);
-  constexpr auto kPos = spfft::ExponentSign::Positive;
 
   EXPECT_THROW(static_cast<void>(spfft::mpi::make_communicator(MPI_COMM_NULL)), spfft::InputError);
 
   // Global empty distributed plan
   {
-    spfft::PlanC2C<double> empty_plan(comm, 2, 6, 6, 8, dz_local, {}, kPos);
+    spfft::PlanC2C<double> empty_plan(comm, 2, 6, 6, 8, dz_local, {});
     std::vector<std::complex<double>> space(empty_plan.dense_buffer_size(), {5.0, 5.0});
-    empty_plan.sparse_to_dense(nullptr, space.empty() ? nullptr : space.data());
+    empty_plan.backward(nullptr, space.empty() ? nullptr : space.data());
     for (const auto& v : space) {
       EXPECT_EQ(v, (std::complex<double>{0.0, 0.0}));
     }
-    empty_plan.dense_to_sparse(space.empty() ? nullptr : space.data(), nullptr);
+    empty_plan.forward(space.empty() ? nullptr : space.data(), nullptr);
   }
 
   // Sum of dim_z_local != dim_z -> InputError on all ranks
-  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local + 1, {}, kPos)),
-               spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local + 1, {})), spfft::InputError);
 
   if (size > 1) {
     // Mismatched dim_x across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, rank == 0 ? 6 : 8, 6, 8, dz_local, {}, kPos)),
-                 spfft::InputError);
-
-    // Mismatched exponent sign across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local, {},
-                                         rank == 0 ? kPos : spfft::ExponentSign::Negative)),
+    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, rank == 0 ? 6 : 8, 6, 8, dz_local, {})),
                  spfft::InputError);
 
     // Split (x, y) stick column across ranks -> InputError on all ranks
     std::vector<spfft::IntType> split_idx = {1, 2, rank % 8};
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local, split_idx, kPos)),
+    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local, split_idx)),
                  spfft::InputError);
 
     // Mismatched batch_size, dim_y or dim_z across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<float>(comm, rank == 0 ? 1 : 2, 6, 6, 8, dz_local, {}, kPos)),
+    EXPECT_THROW((spfft::PlanC2C<float>(comm, rank == 0 ? 1 : 2, 6, 6, 8, dz_local, {})),
                  spfft::InputError);
     EXPECT_THROW((spfft::PlanR2C<double>(comm, 1, 6, rank == size - 1 ? 7 : 6, 8, dz_local, {})),
                  spfft::InputError);
@@ -968,7 +953,7 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
   }
 
   // Invalid local arguments on all ranks -> InputError without a collective call
-  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, -1, {}, kPos)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, -1, {})), spfft::InputError);
   EXPECT_THROW((spfft::PlanR2C<double>(comm, 0, 6, 6, 8, dz_local, {})), spfft::InputError);
 
   // Invalid input on a single rank -> the same error type on all ranks, instead of the other
@@ -982,13 +967,13 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{6, 0, 0} : std::vector<spfft::IntType>{};
-      spfft::PlanC2C<double> plan(comm, 1, 6, 6, 8, dz_local, idx, kPos);
+      spfft::PlanC2C<double> plan(comm, 1, 6, 6, 8, dz_local, idx);
     });
     // Duplicate index
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{1, 1, 1, 1, 1, 1} : std::vector<spfft::IntType>{};
-      spfft::PlanC2C<float>(comm, 1, 6, 6, 8, dz_local, idx, spfft::ExponentSign::Negative);
+      spfft::PlanC2C<float>(comm, 1, 6, 6, 8, dz_local, idx);
     });
     // Negative R2C x index
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
@@ -1001,13 +986,13 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
       spfft::PlanR2C<float>(comm, fail ? 0 : 1, 6, 6, 8, dz_local, {});
     });
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
-      spfft::PlanC2C<double>(comm, 1, 6, 6, 8, fail ? -1 : dz_local, {}, kPos);
+      spfft::PlanC2C<double>(comm, 1, 6, 6, 8, fail ? -1 : dz_local, {});
     });
     // The dense buffer size overflows only on the rank with the most z-planes; all ranks detect
     // it alike.
     constexpr spfft::IntType kLarge = 1 << 30;  // plane size 2^60, 16 planes overflow 64 bits
     EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, kLarge, kLarge, 16 + size - 1,
-                                         rank == failing_rank ? 16 : 1, {}, kPos)),
+                                         rank == failing_rank ? 16 : 1, {})),
                  spfft::InputError);
   }
 
@@ -1108,13 +1093,7 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
 #ifdef SPFFT_GPU
   test_util::set_test_fft_backend(opts);
 #endif
-  std::unique_ptr<Plan> plan;
-  if constexpr (R2C) {
-    plan = std::make_unique<Plan>(comm, batch, dx, dy, dz, dz_local, local_idx, opts);
-  } else {
-    plan = std::make_unique<Plan>(comm, batch, dx, dy, dz, dz_local, local_idx,
-                                  spfft::ExponentSign::Negative, opts);
-  }
+  auto plan = std::make_unique<Plan>(comm, batch, dx, dy, dz, dz_local, local_idx, opts);
 
   std::vector<C> sparse(plan->sparse_buffer_size());
   for (int b = 0; b < batch; ++b) {
@@ -1129,40 +1108,38 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
   for (int failing_rank : {0, size - 1}) {
     using spfft::InputError;
     expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->sparse_to_dense(fail ? nullptr : sparse.data(), dense.data());
+      plan->backward(fail ? nullptr : sparse.data(), dense.data());
     });
     expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->sparse_to_dense(sparse.data(), fail ? nullptr : dense.data());
+      plan->backward(sparse.data(), fail ? nullptr : dense.data());
     });
     expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->dense_to_sparse(fail ? nullptr : dense.data(), back.data());
+      plan->forward(fail ? nullptr : dense.data(), back.data());
     });
     expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->dense_to_sparse(dense.data(), back.data(),
-                            fail ? invalid_scaling : spfft::ScalingType::Full);
+      plan->forward(dense.data(), back.data(), fail ? invalid_scaling : spfft::ScalingType::Full);
     });
     expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
       // Aliased input and output
-      plan->sparse_to_dense(fail ? reinterpret_cast<const C*>(dense.data()) : sparse.data(),
-                            dense.data());
+      plan->backward(fail ? reinterpret_cast<const C*>(dense.data()) : sparse.data(), dense.data());
     });
     // Valid but differing scaling types: InputError on all ranks.
     if (size > 1) {
       const auto scaling =
           rank == failing_rank ? spfft::ScalingType::None : spfft::ScalingType::Full;
-      EXPECT_THROW(plan->sparse_to_dense(sparse.data(), dense.data(), scaling), InputError);
-      EXPECT_THROW(plan->dense_to_sparse(dense.data(), back.data(), scaling), InputError);
+      EXPECT_THROW(plan->backward(sparse.data(), dense.data(), scaling), InputError);
+      EXPECT_THROW(plan->forward(dense.data(), back.data(), scaling), InputError);
     }
     expect_error_on_all_ranks_impl<spfft::MemoryAllocError>(rank, failing_rank, [&](bool fail) {
       alloc->fail = fail;
-      plan->dense_to_sparse(dense.data(), back.data());
+      plan->forward(dense.data(), back.data());
     });
     alloc->fail = false;
 
     // The ranks are still in step: a round trip on the same plan is exact.
     std::fill(back.begin(), back.end(), C{});
-    plan->sparse_to_dense(sparse.data(), dense.data());
-    plan->dense_to_sparse(dense.data(), back.data(), spfft::ScalingType::Full);
+    plan->backward(sparse.data(), dense.data());
+    plan->forward(dense.data(), back.data(), spfft::ScalingType::Full);
     EXPECT_LT(
         test_util::rel_l2_error_complex(
             back.data(), std::vector<std::complex<double>>(sparse.begin(), sparse.end()).data(),
@@ -1203,8 +1180,7 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   ASSERT_EQ(spfft_mpi_comm_create(&c_comm, MPI_COMM_WORLD), SPFFT_SUCCESS);
   SpfftPlanC2CDouble plan = nullptr;
   const SpfftError err = spfft_plan_c2c_double_create_distributed(
-      rank == size - 1 ? nullptr : &plan, c_comm, 1, dx, dy, dz, dz_local, num_local, idx,
-      SPFFT_EXPONENT_POSITIVE, nullptr);
+      rank == size - 1 ? nullptr : &plan, c_comm, 1, dx, dy, dz, dz_local, num_local, idx, nullptr);
   EXPECT_EQ(err, SPFFT_INPUT_ERROR);
   EXPECT_EQ(plan, nullptr);
   EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
@@ -1214,8 +1190,7 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
     spfft::Options opts;
     opts.set_processing_unit(rank == 0 ? spfft::ProcessingUnit::Host : spfft::ProcessingUnit::GPU);
     test_util::set_test_fft_backend(opts);
-    EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, local_idx,
-                                        spfft::ExponentSign::Positive, opts),
+    EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, local_idx, opts),
                  spfft::InputError);
   }
 #endif
@@ -1269,12 +1244,11 @@ TEST(MpiEdgeAndErrors, CApiDistributedR2CFloat) {
   const std::size_t plane = static_cast<std::size_t>(dx) * dy;
   std::vector<float> dense(static_cast<std::size_t>(dz_local) * plane);
   EXPECT_EQ(
-      spfft_plan_r2c_float_sparse_to_dense(
+      spfft_plan_r2c_float_backward(
           plan, local_vals.empty() ? nullptr : reinterpret_cast<const float*>(local_vals.data()),
           dense.empty() ? nullptr : dense.data(), SPFFT_NO_SCALING),
       SPFFT_SUCCESS);
-  const auto ref =
-      test_util::ref_sparse_to_dense_r2c<float>(dx, dy, dz, global_idx, global_vals.data());
+  const auto ref = test_util::ref_backward_r2c<float>(dx, dy, dz, global_idx, global_vals.data());
   if (!dense.empty()) {
     EXPECT_LT(
         test_util::rel_l2_error_real(
@@ -1283,7 +1257,7 @@ TEST(MpiEdgeAndErrors, CApiDistributedR2CFloat) {
   }
 
   std::vector<std::complex<float>> back(local_vals.size());
-  EXPECT_EQ(spfft_plan_r2c_float_dense_to_sparse(
+  EXPECT_EQ(spfft_plan_r2c_float_forward(
                 plan, dense.empty() ? nullptr : dense.data(),
                 back.empty() ? nullptr : reinterpret_cast<float*>(back.data()), SPFFT_FULL_SCALING),
             SPFFT_SUCCESS);
@@ -1309,13 +1283,12 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
       auto temp_comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
       std::vector<spfft::IntType> idx =
           (rank == 0) ? std::vector<spfft::IntType>{0, 0, 0} : std::vector<spfft::IntType>{};
-      plan = std::make_unique<spfft::PlanC2C<double>>(temp_comm, 1, 4, 4, 8, dz_local, idx,
-                                                      spfft::ExponentSign::Positive);
+      plan = std::make_unique<spfft::PlanC2C<double>>(temp_comm, 1, 4, 4, 8, dz_local, idx);
     }
     std::vector<std::complex<double>> sparse(plan->sparse_buffer_size(), {2.0, 0.0});
     std::vector<std::complex<double>> space(plan->dense_buffer_size());
-    plan->sparse_to_dense(sparse.empty() ? nullptr : sparse.data(),
-                          space.empty() ? nullptr : space.data());
+    plan->backward(sparse.empty() ? nullptr : sparse.data(),
+                   space.empty() ? nullptr : space.data());
     for (const auto& v : space) {
       EXPECT_LT(std::abs(v - std::complex<double>{2.0, 0.0}), 1e-12);
     }
@@ -1343,15 +1316,11 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
 
     std::vector<int32_t> idx = (rank == 0) ? std::vector<int32_t>{0, 0, 0} : std::vector<int32_t>{};
     SpfftPlanC2CDouble c_plan = nullptr;
-    ASSERT_EQ(spfft_plan_c2c_double_create_distributed(
-                  &c_plan, c_comm, 1, 4, 4, 8, dz_local, static_cast<int32_t>(idx.size() / 3),
-                  idx.empty() ? nullptr : idx.data(), SPFFT_EXPONENT_NEGATIVE, nullptr),
+    ASSERT_EQ(spfft_plan_c2c_double_create_distributed(&c_plan, c_comm, 1, 4, 4, 8, dz_local,
+                                                       static_cast<int32_t>(idx.size() / 3),
+                                                       idx.empty() ? nullptr : idx.data(), nullptr),
               SPFFT_SUCCESS);
     EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
-
-    SpfftExponentSign c_sign = SPFFT_EXPONENT_POSITIVE;
-    EXPECT_EQ(spfft_plan_c2c_double_sparse_to_dense_sign(c_plan, &c_sign), SPFFT_SUCCESS);
-    EXPECT_EQ(c_sign, SPFFT_EXPONENT_NEGATIVE);
 
     SpfftComm queried_comm = nullptr;
     int has_val = 0;

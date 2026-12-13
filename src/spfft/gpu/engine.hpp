@@ -34,10 +34,10 @@ public:
   using Space = std::conditional_t<R2C, T, Complex>;
 
   GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-            std::span<const IntType> indices, ExponentSign sign, const Options& opts);
+            std::span<const IntType> indices, const Options& opts);
 
   GpuEngine(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
-            IntType dim_z, IntType dim_z_local, std::span<const IntType> indices, ExponentSign sign,
+            IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
             const Options& opts);
 
   ~GpuEngine();
@@ -47,8 +47,8 @@ public:
   GpuEngine(GpuEngine&&) noexcept;
   GpuEngine& operator=(GpuEngine&&) noexcept;
 
-  void sparse_to_dense(const Complex* input, Space* output, ScalingType scaling);
-  void dense_to_sparse(const Space* input, Complex* output, ScalingType scaling);
+  void backward(const Complex* input, Space* output, ScalingType scaling);
+  void forward(const Space* input, Complex* output, ScalingType scaling);
 
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept { return ProcessingUnit::GPU; }
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }

@@ -14,7 +14,7 @@ The C API has the same features as the C++ API.
 - **Errors.** Every function returns a `SpfftError`. See [Errors](../concepts/errors.md).
 - **Naming.** Plan functions are named `spfft_plan_<type>_<precision>_<operation>`, with
   `<type>` one of `c2c` and `r2c` and `<precision>` one of `float` and `double`, e.g.
-  `spfft_plan_r2c_double_sparse_to_dense()`. The four variants have the same functions.
+  `spfft_plan_r2c_double_backward()`. The four variants have the same functions.
 - **Complex values** are interleaved `(real, imag)` pairs; see [Data layout](../concepts/layout.md#c-api).
 - **Options** may be `NULL` at plan creation to use the defaults. Getters of optional settings
   have a `has_value` output, set to 1 if the setting is configured and 0 otherwise.

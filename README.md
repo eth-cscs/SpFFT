@@ -57,15 +57,14 @@ int main() {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::Auto);
 
-  spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices,
-                              spfft::ExponentSign::Positive, opts);
+  spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
 
   std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
   std::vector<std::complex<double>> space(plan.dense_buffer_size());
 
   // Frequency -> space (unscaled), and back with 1 / (dim_x * dim_y * dim_z) scaling.
-  plan.sparse_to_dense(freq.data(), space.data());
-  plan.dense_to_sparse(space.data(), freq.data(), spfft::ScalingType::Full);
+  plan.backward(freq.data(), space.data());
+  plan.forward(space.data(), freq.data(), spfft::ScalingType::Full);
 }
 ```
 
@@ -82,12 +81,12 @@ SpfftPlanC2CDouble plan = NULL;
 const int32_t indices[] = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
 spfft_options_create(&opts);
-spfft_plan_c2c_double_create(&plan, 1, 16, 16, 16, 3, indices, SPFFT_EXPONENT_POSITIVE, opts);
+spfft_plan_c2c_double_create(&plan, 1, 16, 16, 16, 3, indices, opts);
 
 /* freq and space: double arrays of 2 * spfft_plan_c2c_double_{sparse,dense}_buffer_size()
    elements. Complex values are interleaved (real, imag) pairs. */
-spfft_plan_c2c_double_sparse_to_dense(plan, freq, space, SPFFT_NO_SCALING);
-spfft_plan_c2c_double_dense_to_sparse(plan, space, freq, SPFFT_FULL_SCALING);
+spfft_plan_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING);
+spfft_plan_c2c_double_forward(plan, space, freq, SPFFT_FULL_SCALING);
 
 spfft_plan_c2c_double_destroy(plan);
 spfft_options_destroy(opts);
@@ -112,9 +111,8 @@ A distributed plan takes a communicator and the local part of both domains:
 #include <spfft/spfft.hpp>
 
 auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);  // duplicates the communicator
-spfft::PlanC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_indices,
-                            spfft::ExponentSign::Positive);
-plan.sparse_to_dense(freq.data(), slab.data());  // collective
+spfft::PlanC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_indices);
+plan.backward(freq.data(), slab.data());  // collective
 ```
 
 SpFFT does not redistribute data: you choose both splits. Plan creation and transforms are
@@ -224,10 +222,10 @@ full C++ and C API reference. See [`docs/README.md`](docs/README.md) to build it
 
 ## Migrating from SpFFT 1.x
 
-SpFFT 2 is a new API. A 1.x `Transform` becomes a `PlanC2C` or `PlanR2C`, `backward()` and
-`forward()` become `sparse_to_dense()` and `dense_to_sparse()`, and settings such as the
-processing unit and thread count move to `spfft::Options`. The transforms themselves are the
-same. See the [migration guide](docs/migration-v1.md).
+SpFFT 2 is a new API. A 1.x `Transform` becomes a `PlanC2C` or `PlanR2C` (`backward()` and
+`forward()` keep their names), and settings such as the processing unit and thread count move to
+`spfft::Options`. The transforms themselves are the same. See the
+[migration guide](docs/migration-v1.md).
 
 ## License
 

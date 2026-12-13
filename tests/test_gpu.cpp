@@ -243,11 +243,9 @@ private:
 };
 
 template <spfft::SupportedFloat T>
-void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim_z,
-                                   const std::vector<spfft::IntType>& indices, bool use_user_stream,
-                                   bool input_on_device, bool output_on_device,
-                                   spfft::ExponentSign sign) {
-  SCOPED_TRACE(sign == spfft::ExponentSign::Positive ? "positive sign" : "negative sign");
+void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
+                         const std::vector<spfft::IntType>& indices, bool use_user_stream,
+                         bool input_on_device, bool output_on_device) {
   auto alloc = std::make_shared<TrackingGpuAllocator>();
   TestStreamGuard user_stream;
 
@@ -261,8 +259,7 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
   const TestGpuStream exec_stream = use_user_stream ? user_stream.get() : nullptr;
 
   {
-    spfft::PlanC2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, sign, opts);
-    EXPECT_EQ(plan.sparse_to_dense_sign(), sign);
+    spfft::PlanC2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
 
     const std::size_t num_elems = indices.size() / 3;
     const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
@@ -283,7 +280,7 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
     std::mt19937 rng(static_cast<unsigned>(dim_x * 131 + dim_y * 17 + dim_z + batch_size));
     std::uniform_real_distribution<double> dist(-1.0, 1.0);
 
-    // Sparse to dense (None and Full scaling)
+    // Backward (None and Full scaling)
     std::vector<std::complex<T>> h_sparse_in(plan.sparse_buffer_size());
     for (auto& v : h_sparse_in) {
       v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
@@ -294,17 +291,17 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
     if (input_on_device) d_sparse_in.upload(h_sparse_in, exec_stream);
     const auto h_sparse_in_copy = h_sparse_in;
 
-    const std::complex<T>* s2d_in =
+    const std::complex<T>* bwd_in =
         plan.sparse_buffer_size() == 0
             ? nullptr
             : (input_on_device ? d_sparse_in.data() : h_sparse_in.data());
-    std::complex<T>* s2d_out = output_on_device ? d_space_out.data() : h_space_out.data();
+    std::complex<T>* bwd_out = output_on_device ? d_space_out.data() : h_space_out.data();
 
     for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
       std::fill(h_space_out.begin(), h_space_out.end(), std::complex<T>{T{99}, T{-99}});
       if (output_on_device) d_space_out.fill_byte(0x7F);
 
-      plan.sparse_to_dense(s2d_in, s2d_out, scaling);
+      plan.backward(bwd_in, bwd_out, scaling);
       if (use_user_stream && output_on_device) {
         user_stream.sync();
       }
@@ -314,12 +311,12 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
         h_space_out = d_space_out.download();
       }
       for (int b = 0; b < batch_size; ++b) {
-        auto ref = test_util::ref_sparse_to_dense_c2c<T>(
+        auto ref = test_util::ref_backward_c2c<T>(
             dim_x, dim_y, dim_z, indices,
             plan.sparse_buffer_size() > 0
                 ? (h_sparse_in.data() + static_cast<std::size_t>(b) * num_elems)
                 : nullptr,
-            scaling, sign);
+            scaling);
         const double err = test_util::rel_l2_error_complex(
             h_space_out.data() + static_cast<std::size_t>(b) * grid_size, ref.data(), grid_size);
         EXPECT_LT(err, test_util::default_tol<T>());
@@ -329,12 +326,12 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
       user_stream.sync();
     }
     if (input_on_device) {
-      EXPECT_EQ(d_sparse_in.download(), h_sparse_in) << "sparse_to_dense modified its input";
+      EXPECT_EQ(d_sparse_in.download(), h_sparse_in) << "backward modified its input";
     } else {
-      EXPECT_EQ(h_sparse_in, h_sparse_in_copy) << "sparse_to_dense modified its input";
+      EXPECT_EQ(h_sparse_in, h_sparse_in_copy) << "backward modified its input";
     }
 
-    // Dense to sparse (None and Full scaling)
+    // Forward (None and Full scaling)
     std::vector<std::complex<T>> h_space_in(plan.dense_buffer_size());
     for (auto& v : h_space_in) {
       v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
@@ -350,13 +347,13 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
       std::fill(h_sparse_out.begin(), h_sparse_out.end(), std::complex<T>{T{-77}, T{77}});
       if (output_on_device) d_sparse_out.fill_byte(0x33);
 
-      const std::complex<T>* d2s_in = input_on_device ? d_space_in.data() : h_space_in.data();
-      std::complex<T>* d2s_out =
+      const std::complex<T>* fwd_in = input_on_device ? d_space_in.data() : h_space_in.data();
+      std::complex<T>* fwd_out =
           plan.sparse_buffer_size() == 0
               ? nullptr
               : (output_on_device ? d_sparse_out.data() : h_sparse_out.data());
 
-      plan.dense_to_sparse(d2s_in, d2s_out, scaling);
+      plan.forward(fwd_in, fwd_out, scaling);
       if (use_user_stream && output_on_device) {
         user_stream.sync();
       }
@@ -366,9 +363,9 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
         h_sparse_out = d_sparse_out.download();
       }
       for (int b = 0; b < batch_size; ++b) {
-        auto ref = test_util::ref_dense_to_sparse_c2c<T>(
+        auto ref = test_util::ref_forward_c2c<T>(
             dim_x, dim_y, dim_z, indices,
-            h_space_in.data() + static_cast<std::size_t>(b) * grid_size, scaling, sign);
+            h_space_in.data() + static_cast<std::size_t>(b) * grid_size, scaling);
         if (num_elems > 0) {
           const double err = test_util::rel_l2_error_complex(
               h_sparse_out.data() + static_cast<std::size_t>(b) * num_elems, ref.data(), num_elems);
@@ -380,23 +377,13 @@ void verify_gpu_c2c_case_with_sign(int batch_size, int dim_x, int dim_y, int dim
       user_stream.sync();
     }
     if (input_on_device) {
-      EXPECT_EQ(d_space_in.download(), h_space_in) << "dense_to_sparse modified its input";
+      EXPECT_EQ(d_space_in.download(), h_space_in) << "forward modified its input";
     } else {
-      EXPECT_EQ(h_space_in, h_space_in_copy) << "dense_to_sparse modified its input";
+      EXPECT_EQ(h_space_in, h_space_in_copy) << "forward modified its input";
     }
   }
 
   EXPECT_TRUE(alloc->ok_no_leaks());
-}
-
-template <spfft::SupportedFloat T>
-void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
-                         const std::vector<spfft::IntType>& indices, bool use_user_stream,
-                         bool input_on_device, bool output_on_device) {
-  for (auto sign : {spfft::ExponentSign::Positive, spfft::ExponentSign::Negative}) {
-    verify_gpu_c2c_case_with_sign<T>(batch_size, dim_x, dim_y, dim_z, indices, use_user_stream,
-                                     input_on_device, output_on_device, sign);
-  }
 }
 
 template <spfft::SupportedFloat T>
@@ -436,24 +423,24 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
     const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
     const std::size_t persistent_allocs = alloc->live_count();
 
-    // Sparse to dense (None and Full scaling)
+    // Backward (None and Full scaling)
     std::vector<T> h_space_out(plan.dense_buffer_size());
     TestDeviceBuffer<std::complex<T>> d_sparse_in(input_on_device ? plan.sparse_buffer_size() : 0);
     TestDeviceBuffer<T> d_space_out(output_on_device ? plan.dense_buffer_size() : 0);
     if (input_on_device) d_sparse_in.upload(h_sparse_in, exec_stream);
     const auto h_sparse_in_copy = h_sparse_in;
 
-    const std::complex<T>* s2d_in =
+    const std::complex<T>* bwd_in =
         plan.sparse_buffer_size() == 0
             ? nullptr
             : (input_on_device ? d_sparse_in.data() : h_sparse_in.data());
-    T* s2d_out = output_on_device ? d_space_out.data() : h_space_out.data();
+    T* bwd_out = output_on_device ? d_space_out.data() : h_space_out.data();
 
     for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
       std::fill(h_space_out.begin(), h_space_out.end(), T{42});
       if (output_on_device) d_space_out.fill_byte(0x7F);
 
-      plan.sparse_to_dense(s2d_in, s2d_out, scaling);
+      plan.backward(bwd_in, bwd_out, scaling);
       if (use_user_stream && output_on_device) {
         user_stream.sync();
       }
@@ -463,7 +450,7 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
         h_space_out = d_space_out.download();
       }
       for (int b = 0; b < batch_size; ++b) {
-        auto ref = test_util::ref_sparse_to_dense_r2c<T>(
+        auto ref = test_util::ref_backward_r2c<T>(
             dim_x, dim_y, dim_z, indices,
             plan.sparse_buffer_size() > 0
                 ? (h_sparse_in.data() + static_cast<std::size_t>(b) * num_elems)
@@ -478,12 +465,12 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
       user_stream.sync();
     }
     if (input_on_device) {
-      EXPECT_EQ(d_sparse_in.download(), h_sparse_in) << "sparse_to_dense modified its input";
+      EXPECT_EQ(d_sparse_in.download(), h_sparse_in) << "backward modified its input";
     } else {
-      EXPECT_EQ(h_sparse_in, h_sparse_in_copy) << "sparse_to_dense modified its input";
+      EXPECT_EQ(h_sparse_in, h_sparse_in_copy) << "backward modified its input";
     }
 
-    // Dense to sparse (None and Full scaling)
+    // Forward (None and Full scaling)
     std::mt19937 rng(static_cast<unsigned>(dim_x * 73 + dim_y * 29 + dim_z));
     std::uniform_real_distribution<double> dist(-1.0, 1.0);
     std::vector<T> h_space_in(plan.dense_buffer_size());
@@ -499,13 +486,13 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
 
     for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
       if (output_on_device) d_sparse_out.fill_byte(0x33);
-      const T* d2s_in = input_on_device ? d_space_in.data() : h_space_in.data();
-      std::complex<T>* d2s_out =
+      const T* fwd_in = input_on_device ? d_space_in.data() : h_space_in.data();
+      std::complex<T>* fwd_out =
           plan.sparse_buffer_size() == 0
               ? nullptr
               : (output_on_device ? d_sparse_out.data() : h_sparse_out.data());
 
-      plan.dense_to_sparse(d2s_in, d2s_out, scaling);
+      plan.forward(fwd_in, fwd_out, scaling);
       if (use_user_stream && output_on_device) {
         user_stream.sync();
       }
@@ -515,7 +502,7 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
         h_sparse_out = d_sparse_out.download();
       }
       for (int b = 0; b < batch_size; ++b) {
-        auto ref = test_util::ref_dense_to_sparse_r2c<T>(
+        auto ref = test_util::ref_forward_r2c<T>(
             dim_x, dim_y, dim_z, indices,
             h_space_in.data() + static_cast<std::size_t>(b) * grid_size, scaling);
         if (num_elems > 0) {
@@ -529,9 +516,9 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
       user_stream.sync();
     }
     if (input_on_device) {
-      EXPECT_EQ(d_space_in.download(), h_space_in) << "dense_to_sparse modified its input";
+      EXPECT_EQ(d_space_in.download(), h_space_in) << "forward modified its input";
     } else {
-      EXPECT_EQ(h_space_in, h_space_in_copy) << "dense_to_sparse modified its input";
+      EXPECT_EQ(h_space_in, h_space_in_copy) << "forward modified its input";
     }
   }
 
@@ -584,7 +571,7 @@ TYPED_TEST(GpuTransformTest, C2CMisalignedDevicePointers) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   test_util::set_test_fft_backend(opts);
-  spfft::PlanC2C<T> plan(kBatch, kDimX, kDimY, kDimZ, idx, spfft::ExponentSign::Positive, opts);
+  spfft::PlanC2C<T> plan(kBatch, kDimX, kDimY, kDimZ, idx, opts);
   const std::size_t dense = plan.dense_buffer_size();
   const std::size_t sparse = plan.sparse_buffer_size();
 
@@ -605,8 +592,8 @@ TYPED_TEST(GpuTransformTest, C2CMisalignedDevicePointers) {
                                      TEST_GPU_PREFIX(MemcpyHostToDevice)),
              "Memcpy H2D");
 
-  plan.sparse_to_dense(in_ptr, space_ptr);
-  plan.dense_to_sparse(space_ptr, out_ptr, spfft::ScalingType::Full);
+  plan.backward(in_ptr, space_ptr);
+  plan.forward(space_ptr, out_ptr, spfft::ScalingType::Full);
   gpu_assert(TEST_GPU_PREFIX(DeviceSynchronize)(), "DeviceSynchronize");
 
   std::vector<C> space(dense);
@@ -620,8 +607,7 @@ TYPED_TEST(GpuTransformTest, C2CMisalignedDevicePointers) {
 
   const std::size_t grid = dense / kBatch;
   for (int b = 0; b < kBatch; ++b) {
-    const auto ref =
-        test_util::ref_sparse_to_dense_c2c<T>(kDimX, kDimY, kDimZ, idx, in.data() + b * n);
+    const auto ref = test_util::ref_backward_c2c<T>(kDimX, kDimY, kDimZ, idx, in.data() + b * n);
     EXPECT_LT(test_util::rel_l2_error_complex(space.data() + b * grid, ref.data(), grid),
               test_util::default_tol<T>());
   }
@@ -724,8 +710,8 @@ void verify_gpu_r2c_misaligned(int dim_x, int dim_y, int dim_z) {
                                      TEST_GPU_PREFIX(MemcpyHostToDevice)),
              "Memcpy H2D");
 
-  plan.sparse_to_dense(in_ptr, space_ptr);
-  plan.dense_to_sparse(space_ptr, out_ptr, spfft::ScalingType::Full);
+  plan.backward(in_ptr, space_ptr);
+  plan.forward(space_ptr, out_ptr, spfft::ScalingType::Full);
   gpu_assert(TEST_GPU_PREFIX(DeviceSynchronize)(), "DeviceSynchronize");
 
   std::vector<T> space(dense);
@@ -739,8 +725,7 @@ void verify_gpu_r2c_misaligned(int dim_x, int dim_y, int dim_z) {
 
   const std::size_t grid = dense / kBatch;
   for (int b = 0; b < kBatch; ++b) {
-    const auto ref =
-        test_util::ref_sparse_to_dense_r2c<T>(dim_x, dim_y, dim_z, idx, in.data() + b * n);
+    const auto ref = test_util::ref_backward_r2c<T>(dim_x, dim_y, dim_z, idx, in.data() + b * n);
     EXPECT_LT(test_util::rel_l2_error_real(space.data() + b * grid, ref.data(), grid),
               test_util::default_tol<T>());
   }
@@ -799,37 +784,36 @@ TYPED_TEST(GpuTransformTest, RandomSparsePatterns) {
 
     // C2C
     {
-      const auto sign = coin(rng) ? spfft::ExponentSign::Positive : spfft::ExponentSign::Negative;
       const auto idx = test_util::make_random_c2c_indices(
           dx, dy, dz, density, {coin(rng), coin(rng), coin(rng)}, static_cast<unsigned>(rng()));
       const std::size_t n = idx.size() / 3;
       SCOPED_TRACE(::testing::Message() << "C2C case " << c << ": dims " << dx << "x" << dy << "x"
                                         << dz << ", batch " << b << ", " << n << " elements, "
                                         << (on_device ? "device" : "host") << " pointers");
-      spfft::PlanC2C<T> plan(b, dx, dy, dz, idx, sign, opts);
+      spfft::PlanC2C<T> plan(b, dx, dy, dz, idx, opts);
 
       std::vector<C> sparse(plan.sparse_buffer_size());
       for (auto& v : sparse) v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
-      const auto dense_out = run_gpu_transform<C, C>(
-          on_device, sparse, plan.dense_buffer_size(),
-          [&](const C* in, C* out) { plan.sparse_to_dense(in, out, scaling); });
+      const auto dense_out =
+          run_gpu_transform<C, C>(on_device, sparse, plan.dense_buffer_size(),
+                                  [&](const C* in, C* out) { plan.backward(in, out, scaling); });
 
       std::vector<C> dense(plan.dense_buffer_size());
       for (auto& v : dense) v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
-      const auto sparse_out = run_gpu_transform<C, C>(
-          on_device, dense, plan.sparse_buffer_size(),
-          [&](const C* in, C* out) { plan.dense_to_sparse(in, out, scaling); });
+      const auto sparse_out =
+          run_gpu_transform<C, C>(on_device, dense, plan.sparse_buffer_size(),
+                                  [&](const C* in, C* out) { plan.forward(in, out, scaling); });
 
       for (int bi = 0; bi < b; ++bi) {
         const auto bs = static_cast<std::size_t>(bi);
-        const auto ref_dense = test_util::ref_sparse_to_dense_c2c<T>(
-            dx, dy, dz, idx, n > 0 ? sparse.data() + bs * n : nullptr, scaling, sign);
+        const auto ref_dense = test_util::ref_backward_c2c<T>(
+            dx, dy, dz, idx, n > 0 ? sparse.data() + bs * n : nullptr, scaling);
         EXPECT_LT(
             test_util::rel_l2_error_complex(dense_out.data() + bs * grid, ref_dense.data(), grid),
             test_util::default_tol<T>());
         if (n > 0) {
-          const auto ref_sparse = test_util::ref_dense_to_sparse_c2c<T>(
-              dx, dy, dz, idx, dense.data() + bs * grid, scaling, sign);
+          const auto ref_sparse =
+              test_util::ref_forward_c2c<T>(dx, dy, dz, idx, dense.data() + bs * grid, scaling);
           EXPECT_LT(
               test_util::rel_l2_error_complex(sparse_out.data() + bs * n, ref_sparse.data(), n),
               test_util::default_tol<T>());
@@ -848,26 +832,26 @@ TYPED_TEST(GpuTransformTest, RandomSparsePatterns) {
                                         << (on_device ? "device" : "host") << " pointers");
       spfft::PlanR2C<T> plan(b, dx, dy, dz, idx, opts);
 
-      const auto dense_out = run_gpu_transform<C, T>(
-          on_device, problem.values, plan.dense_buffer_size(),
-          [&](const C* in, T* out) { plan.sparse_to_dense(in, out, scaling); });
+      const auto dense_out =
+          run_gpu_transform<C, T>(on_device, problem.values, plan.dense_buffer_size(),
+                                  [&](const C* in, T* out) { plan.backward(in, out, scaling); });
 
       std::vector<T> dense(plan.dense_buffer_size());
       for (auto& v : dense) v = static_cast<T>(dist(rng));
-      const auto sparse_out = run_gpu_transform<T, C>(
-          on_device, dense, plan.sparse_buffer_size(),
-          [&](const T* in, C* out) { plan.dense_to_sparse(in, out, scaling); });
+      const auto sparse_out =
+          run_gpu_transform<T, C>(on_device, dense, plan.sparse_buffer_size(),
+                                  [&](const T* in, C* out) { plan.forward(in, out, scaling); });
 
       for (int bi = 0; bi < b; ++bi) {
         const auto bs = static_cast<std::size_t>(bi);
-        const auto ref_dense = test_util::ref_sparse_to_dense_r2c<T>(
+        const auto ref_dense = test_util::ref_backward_r2c<T>(
             dx, dy, dz, idx, n > 0 ? problem.values.data() + bs * n : nullptr, scaling);
         EXPECT_LT(
             test_util::rel_l2_error_real(dense_out.data() + bs * grid, ref_dense.data(), grid),
             test_util::default_tol<T>());
         if (n > 0) {
-          const auto ref_sparse = test_util::ref_dense_to_sparse_r2c<T>(
-              dx, dy, dz, idx, dense.data() + bs * grid, scaling);
+          const auto ref_sparse =
+              test_util::ref_forward_r2c<T>(dx, dy, dz, idx, dense.data() + bs * grid, scaling);
           EXPECT_LT(
               test_util::rel_l2_error_complex(sparse_out.data() + bs * n, ref_sparse.data(), n),
               test_util::default_tol<T>());
@@ -887,12 +871,12 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
     spfft::PlanR2C<double> empty_r2c(2, 8, 8, 8, {}, opts);
     TestDeviceBuffer<double> d_out(empty_r2c.dense_buffer_size());
     d_out.fill_byte(0x55);
-    empty_r2c.sparse_to_dense(nullptr, d_out.data());
+    empty_r2c.backward(nullptr, d_out.data());
     auto h_out = d_out.download();
     for (double v : h_out) {
       EXPECT_EQ(v, 0.0);
     }
-    empty_r2c.dense_to_sparse(d_out.data(), nullptr, spfft::ScalingType::Full);
+    empty_r2c.forward(d_out.data(), nullptr, spfft::ScalingType::Full);
   }
 
   // No x = 0 sticks at all
@@ -901,8 +885,8 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
     std::vector<std::complex<double>> in = {{1.0, 0.5}, {-0.3, 0.7}, {0.2, -0.4}};
     spfft::PlanR2C<double> plan(1, 8, 8, 8, no_x0, opts);
     std::vector<double> space(plan.dense_buffer_size());
-    plan.sparse_to_dense(in.data(), space.data());
-    auto ref = test_util::ref_sparse_to_dense_r2c<double>(8, 8, 8, no_x0, in.data());
+    plan.backward(in.data(), space.data());
+    auto ref = test_util::ref_backward_r2c<double>(8, 8, 8, no_x0, in.data());
     EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
   }
 
@@ -912,8 +896,8 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
     std::vector<std::complex<double>> in = {{2.5, 0.0}, {0.4, -0.9}, {-0.2, 0.3}};
     spfft::PlanR2C<double> plan(1, 7, 8, 9, only_00, opts);
     std::vector<double> space(plan.dense_buffer_size());
-    plan.sparse_to_dense(in.data(), space.data());
-    auto ref = test_util::ref_sparse_to_dense_r2c<double>(7, 8, 9, only_00, in.data());
+    plan.backward(in.data(), space.data());
+    auto ref = test_util::ref_backward_r2c<double>(7, 8, 9, only_00, in.data());
     EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
   }
 
@@ -923,8 +907,8 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
     std::vector<std::complex<double>> in = {{0.5, 0.2}, {-0.4, 0.6}, {0.7, -0.1}};
     spfft::PlanR2C<double> plan(1, 6, 8, 8, x0_no_00, opts);
     std::vector<double> space(plan.dense_buffer_size());
-    plan.sparse_to_dense(in.data(), space.data());
-    auto ref = test_util::ref_sparse_to_dense_r2c<double>(6, 8, 8, x0_no_00, in.data());
+    plan.backward(in.data(), space.data());
+    auto ref = test_util::ref_backward_r2c<double>(6, 8, 8, x0_no_00, in.data());
     EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
   }
 
@@ -937,18 +921,18 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
         {0.5, 0.2}, {-0.4, 0.6}, {0.7, -0.1}, {0.3, 0.35}, {0.6, 0.0}};
     spfft::PlanR2C<double> plan(1, 6, 8, 8, sc, opts);
     std::vector<double> space(plan.dense_buffer_size());
-    plan.sparse_to_dense(in.data(), space.data());
-    auto ref = test_util::ref_sparse_to_dense_r2c<double>(6, 8, 8, sc, in.data());
+    plan.backward(in.data(), space.data());
+    auto ref = test_util::ref_backward_r2c<double>(6, 8, 8, sc, in.data());
     EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
     std::vector<std::complex<double>> back(plan.sparse_buffer_size());
-    plan.dense_to_sparse(space.data(), back.data(), spfft::ScalingType::Full);
+    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
     EXPECT_LT(test_util::rel_l2_error_complex(back.data(), in.data(), in.size()), 1e-12);
   }
 
   // Pointer rebinding test: execute same plan on decoy device buffers, then real device buffers.
   {
     auto idx = test_util::make_c2c_sphere_indices(16, 16, 16, 0.5, true, true);
-    spfft::PlanC2C<double> plan(1, 16, 16, 16, idx, spfft::ExponentSign::Positive, opts);
+    spfft::PlanC2C<double> plan(1, 16, 16, 16, idx, opts);
 
     std::vector<std::complex<double>> h_a(plan.sparse_buffer_size(), {1.0, -0.25});
     std::vector<std::complex<double>> h_b(plan.sparse_buffer_size(), {-2.0, 0.75});
@@ -961,10 +945,10 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
     d_in_a.upload(h_a);
     d_in_b.upload(h_b);
 
-    plan.sparse_to_dense(d_in_a.data(), d_out_a.data());
-    plan.sparse_to_dense(d_in_b.data(), d_out_b.data());
-    plan.dense_to_sparse(d_out_a.data(), d_back_a.data(), spfft::ScalingType::Full);
-    plan.dense_to_sparse(d_out_b.data(), d_back_b.data(), spfft::ScalingType::Full);
+    plan.backward(d_in_a.data(), d_out_a.data());
+    plan.backward(d_in_b.data(), d_out_b.data());
+    plan.forward(d_out_a.data(), d_back_a.data(), spfft::ScalingType::Full);
+    plan.forward(d_out_b.data(), d_back_b.data(), spfft::ScalingType::Full);
 
     auto back_a = d_back_a.download();
     auto back_b = d_back_b.download();
@@ -1000,7 +984,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   // Plan with Auto resolves to GPU, explicit stream 0
   test_util::set_test_fft_backend(opts);
   std::vector<spfft::IntType> idx = {0, 0, 0, 1, 2, 3};
-  spfft::PlanC2C<double> plan_default_stream(1, 8, 8, 8, idx, spfft::ExponentSign::Positive, opts);
+  spfft::PlanC2C<double> plan_default_stream(1, 8, 8, 8, idx, opts);
   EXPECT_EQ(plan_default_stream.processing_unit(), spfft::ProcessingUnit::GPU);
   ASSERT_TRUE(spfft::gpu::device_id(plan_default_stream).has_value());
   EXPECT_EQ(*spfft::gpu::device_id(plan_default_stream), 0);
@@ -1012,8 +996,8 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   TestDeviceBuffer<std::complex<double>> d_back(2);
   std::vector<std::complex<double>> h_in = {{1.5, -0.5}, {-0.25, 2.0}};
   d_in.upload(h_in);
-  plan_default_stream.sparse_to_dense(d_in.data(), d_out.data());
-  plan_default_stream.dense_to_sparse(d_out.data(), d_back.data(), spfft::ScalingType::Full);
+  plan_default_stream.backward(d_in.data(), d_out.data());
+  plan_default_stream.forward(d_out.data(), d_back.data(), spfft::ScalingType::Full);
   gpu_assert(TEST_GPU_PREFIX(StreamSynchronize)(nullptr), "StreamSync(0)");
   auto h_back = d_back.download();
   EXPECT_LT(test_util::rel_l2_error_complex(h_back.data(), h_in.data(), h_in.size()), 1e-12);
@@ -1021,7 +1005,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   // Host plan returns nullopt for GPU queries
   spfft::Options host_opts;
   host_opts.set_processing_unit(spfft::ProcessingUnit::Host);
-  spfft::PlanC2C<float> host_c2c(1, 4, 4, 4, idx, spfft::ExponentSign::Positive, host_opts);
+  spfft::PlanC2C<float> host_c2c(1, 4, 4, 4, idx, host_opts);
   spfft::PlanR2C<double> host_r2c(1, 4, 4, 4, idx, host_opts);
   EXPECT_FALSE(spfft::gpu::device_id(host_c2c).has_value());
   EXPECT_FALSE(spfft::gpu::stream(host_c2c).has_value());
@@ -1033,9 +1017,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   bad_dev_opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   test_util::set_test_fft_backend(bad_dev_opts);
   spfft::gpu::set_device_id(bad_dev_opts, 9999);
-  EXPECT_THROW(
-      (spfft::PlanC2C<double>(1, 4, 4, 4, idx, spfft::ExponentSign::Positive, bad_dev_opts)),
-      spfft::GPUError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, idx, bad_dev_opts)), spfft::GPUError);
 
   // Failing GPU allocator throws MemoryAllocError without leaking
   auto fail_alloc = std::make_shared<TrackingGpuAllocator>();
@@ -1047,8 +1029,8 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
     TestDeviceBuffer<std::complex<double>> sp(fail_plan.sparse_buffer_size());
     TestDeviceBuffer<double> gr(fail_plan.dense_buffer_size());
     fail_alloc->set_fail(true);
-    EXPECT_THROW(fail_plan.sparse_to_dense(sp.data(), gr.data()), spfft::MemoryAllocError);
-    EXPECT_THROW(fail_plan.dense_to_sparse(gr.data(), sp.data()), spfft::MemoryAllocError);
+    EXPECT_THROW(fail_plan.backward(sp.data(), gr.data()), spfft::MemoryAllocError);
+    EXPECT_THROW(fail_plan.forward(gr.data(), sp.data()), spfft::MemoryAllocError);
     EXPECT_TRUE(fail_alloc->ok_invariants());
     fail_alloc->set_fail(false);
   }
@@ -1070,18 +1052,16 @@ TEST(GpuEdgeAndOptions, OverlappingBuffersRejected) {
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   test_util::set_test_fft_backend(opts);
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
-  spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, spfft::ExponentSign::Positive, opts);
+  spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, opts);
   const std::size_t n = plan.sparse_buffer_size() + plan.dense_buffer_size();
 
   std::vector<std::complex<double>> h(n);
-  EXPECT_THROW(plan.sparse_to_dense(h.data(), h.data() + 1), spfft::InputError);
-  EXPECT_THROW(plan.dense_to_sparse(h.data() + 1, h.data(), spfft::ScalingType::None),
-               spfft::InputError);
+  EXPECT_THROW(plan.backward(h.data(), h.data() + 1), spfft::InputError);
+  EXPECT_THROW(plan.forward(h.data() + 1, h.data(), spfft::ScalingType::None), spfft::InputError);
   TestDeviceBuffer<std::complex<double>> d(n);
-  EXPECT_THROW(plan.sparse_to_dense(d.data() + plan.dense_buffer_size() - 1, d.data()),
-               spfft::InputError);
+  EXPECT_THROW(plan.backward(d.data() + plan.dense_buffer_size() - 1, d.data()), spfft::InputError);
   // Adjacent buffers are fine.
-  EXPECT_NO_THROW(plan.sparse_to_dense(d.data(), d.data() + plan.sparse_buffer_size()));
+  EXPECT_NO_THROW(plan.backward(d.data(), d.data() + plan.sparse_buffer_size()));
 }
 
 // Device memory of another GPU than the plan's is rejected, managed memory accepted.
@@ -1099,7 +1079,7 @@ TEST(GpuEdgeAndOptions, ForeignDeviceMemoryRejected) {
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   test_util::set_test_fft_backend(opts);
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
-  spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, spfft::ExponentSign::Positive, opts);
+  spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, opts);
 
   const std::size_t bytes = plan.dense_buffer_size() * sizeof(std::complex<double>);
   void* foreign = nullptr;
@@ -1114,13 +1094,13 @@ TEST(GpuEdgeAndOptions, ForeignDeviceMemoryRejected) {
   d_sparse.upload(h_sparse);
   auto* foreign_space = static_cast<std::complex<double>*>(foreign);
   auto* managed_space = static_cast<std::complex<double>*>(managed);
-  EXPECT_THROW(plan.sparse_to_dense(d_sparse.data(), foreign_space), spfft::InputError);
-  EXPECT_THROW(plan.sparse_to_dense(h_sparse.data(), foreign_space), spfft::InputError);
-  EXPECT_THROW(plan.dense_to_sparse(foreign_space, d_sparse.data(), spfft::ScalingType::None),
+  EXPECT_THROW(plan.backward(d_sparse.data(), foreign_space), spfft::InputError);
+  EXPECT_THROW(plan.backward(h_sparse.data(), foreign_space), spfft::InputError);
+  EXPECT_THROW(plan.forward(foreign_space, d_sparse.data(), spfft::ScalingType::None),
                spfft::InputError);
-  EXPECT_NO_THROW(plan.sparse_to_dense(d_sparse.data(), managed_space));
+  EXPECT_NO_THROW(plan.backward(d_sparse.data(), managed_space));
   ASSERT_EQ(TEST_GPU_PREFIX(DeviceSynchronize)(), TEST_GPU_PREFIX(Success));
-  auto ref = test_util::ref_sparse_to_dense_c2c<double>(8, 8, 8, idx, h_sparse.data());
+  auto ref = test_util::ref_backward_c2c<double>(8, 8, 8, idx, h_sparse.data());
   EXPECT_LT(test_util::rel_l2_error_complex(managed_space, ref.data(), ref.size()), 1e-12);
 
   EXPECT_EQ(TEST_GPU_PREFIX(Free)(managed), TEST_GPU_PREFIX(Success));
@@ -1139,12 +1119,12 @@ TEST(GpuFftBackend, SelectionAndQueries) {
   auto check = [&](FftBackend requested, FftBackend expected) {
     spfft::gpu::set_fft_backend(opts, requested);
     EXPECT_EQ(spfft::gpu::fft_backend(opts), requested);
-    spfft::PlanC2C<float> c2c_f(1, 8, 8, 8, idx, spfft::ExponentSign::Positive, opts);
-    spfft::PlanC2C<double> c2c_d(1, 8, 8, 8, idx, spfft::ExponentSign::Negative, opts);
+    spfft::PlanC2C<float> c2c_f(1, 8, 8, 8, idx, opts);
+    spfft::PlanC2C<double> c2c_d(1, 8, 8, 8, idx, opts);
     spfft::PlanR2C<float> r2c_f(1, 8, 8, 8, idx, opts);
     spfft::PlanR2C<double> r2c_d(1, 8, 8, 8, idx, opts);
     // Plans without sticks report the backend too.
-    spfft::PlanC2C<double> empty(1, 8, 8, 8, {}, spfft::ExponentSign::Positive, opts);
+    spfft::PlanC2C<double> empty(1, 8, 8, 8, {}, opts);
     EXPECT_EQ(spfft::gpu::fft_backend(c2c_f), expected);
     EXPECT_EQ(spfft::gpu::fft_backend(c2c_d), expected);
     EXPECT_EQ(spfft::gpu::fft_backend(r2c_f), expected);
@@ -1155,8 +1135,7 @@ TEST(GpuFftBackend, SelectionAndQueries) {
   check(FftBackend::Auto, FftBackend::VkFFT);
 #ifndef SPFFT_CUDA
   spfft::gpu::set_fft_backend(opts, FftBackend::cuFFT);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 8, 8, 8, idx, spfft::ExponentSign::Positive, opts)),
-               spfft::NotImplementedError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 8, 8, 8, idx, opts)), spfft::NotImplementedError);
   EXPECT_THROW((spfft::PlanR2C<float>(1, 8, 8, 8, idx, opts)), spfft::NotImplementedError);
 #endif
   for (FftBackend backend : available_fft_backends()) {
@@ -1165,7 +1144,7 @@ TEST(GpuFftBackend, SelectionAndQueries) {
 
   // Host plans have no FFT backend.
   opts.set_processing_unit(spfft::ProcessingUnit::Host);
-  spfft::PlanC2C<double> host_c2c(1, 4, 4, 4, idx, spfft::ExponentSign::Positive, opts);
+  spfft::PlanC2C<double> host_c2c(1, 4, 4, 4, idx, opts);
   spfft::PlanR2C<float> host_r2c(1, 4, 4, 4, idx, opts);
   EXPECT_FALSE(spfft::gpu::fft_backend(host_c2c).has_value());
   EXPECT_FALSE(spfft::gpu::fft_backend(host_r2c).has_value());
@@ -1198,17 +1177,17 @@ TYPED_TEST(GpuTransformTest, BackendsAgree) {
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::GPU);
     spfft::gpu::set_fft_backend(opts, backend);
-    spfft::PlanC2C<T> c2c(1, dx, dy, dz, c2c_idx, spfft::ExponentSign::Positive, opts);
+    spfft::PlanC2C<T> c2c(1, dx, dy, dz, c2c_idx, opts);
     spfft::PlanR2C<T> r2c(1, dx, dy, dz, r2c_idx, opts);
     Results& res = results.emplace_back();
     res.c2c_dense.resize(c2c.dense_buffer_size());
     res.c2c_sparse.resize(c2c.sparse_buffer_size());
     res.r2c_dense.resize(r2c.dense_buffer_size());
     res.r2c_sparse.resize(r2c.sparse_buffer_size());
-    c2c.sparse_to_dense(c2c_vals.data(), res.c2c_dense.data());
-    c2c.dense_to_sparse(res.c2c_dense.data(), res.c2c_sparse.data(), spfft::ScalingType::Full);
-    r2c.sparse_to_dense(r2c_vals.data(), res.r2c_dense.data());
-    r2c.dense_to_sparse(real_in.data(), res.r2c_sparse.data());
+    c2c.backward(c2c_vals.data(), res.c2c_dense.data());
+    c2c.forward(res.c2c_dense.data(), res.c2c_sparse.data(), spfft::ScalingType::Full);
+    r2c.backward(r2c_vals.data(), res.r2c_dense.data());
+    r2c.forward(real_in.data(), res.r2c_sparse.data());
   }
   // Compare each backend with the first one.
   auto to_double = [](const auto& v) {
@@ -1260,12 +1239,8 @@ TEST(GpuCApi, FftBackend) {
   SpfftPlanC2CFloat c2c_f = nullptr;
   SpfftPlanR2CDouble r2c_d = nullptr;
   SpfftPlanR2CFloat r2c_f = nullptr;
-  ASSERT_EQ(
-      spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, SPFFT_EXPONENT_POSITIVE, opts),
-      SPFFT_SUCCESS);
-  ASSERT_EQ(
-      spfft_plan_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, SPFFT_EXPONENT_POSITIVE, opts),
-      SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_plan_r2c_double_create(&r2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_plan_r2c_float_create(&r2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
 
@@ -1292,23 +1267,18 @@ TEST(GpuCApi, FftBackend) {
   // cuFFT: available only in CUDA builds.
   EXPECT_EQ(spfft_gpu_options_set_fft_backend(opts, SPFFT_GPU_FFT_CUFFT), SPFFT_SUCCESS);
 #ifdef SPFFT_CUDA
-  ASSERT_EQ(
-      spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, SPFFT_EXPONENT_POSITIVE, opts),
-      SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_gpu_plan_c2c_double_fft_backend(c2c_d, &backend, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(backend, SPFFT_GPU_FFT_CUFFT);
   EXPECT_EQ(spfft_plan_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
 #else
-  EXPECT_EQ(
-      spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, SPFFT_EXPONENT_POSITIVE, opts),
-      SPFFT_NOT_IMPLEMENTED_ERROR);
+  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts),
+            SPFFT_NOT_IMPLEMENTED_ERROR);
 #endif
 
   // Host plans have no FFT backend.
   ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST), SPFFT_SUCCESS);
-  ASSERT_EQ(
-      spfft_plan_c2c_double_create(&c2c_d, 1, 4, 4, 4, 2, indices, SPFFT_EXPONENT_POSITIVE, opts),
-      SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 4, 4, 4, 2, indices, opts), SPFFT_SUCCESS);
   backend = SPFFT_GPU_FFT_CUFFT;
   EXPECT_EQ(spfft_gpu_plan_c2c_double_fft_backend(c2c_d, &backend, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 0);
@@ -1366,12 +1336,8 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   SpfftPlanR2CDouble r2c_d = nullptr;
   SpfftPlanR2CFloat r2c_f = nullptr;
 
-  ASSERT_EQ(
-      spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, SPFFT_EXPONENT_POSITIVE, opts),
-      SPFFT_SUCCESS);
-  ASSERT_EQ(
-      spfft_plan_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, SPFFT_EXPONENT_NEGATIVE, opts),
-      SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_plan_r2c_double_create(&r2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_plan_r2c_float_create(&r2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
 
@@ -1404,12 +1370,12 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   std::vector<double> h_in = {2.0, -1.0, 0.5, 0.25};
   // On the plan's stream: it is non-blocking, so it would not wait for the legacy default stream.
   d_sparse_in.upload(h_in, user_stream.get());
-  ASSERT_EQ(spfft_plan_c2c_double_sparse_to_dense(c2c_d, d_sparse_in.data(), d_space.data(),
-                                                  SPFFT_NO_SCALING),
-            SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_c2c_double_dense_to_sparse(c2c_d, d_space.data(), d_sparse_out.data(),
-                                                  SPFFT_FULL_SCALING),
-            SPFFT_SUCCESS);
+  ASSERT_EQ(
+      spfft_plan_c2c_double_backward(c2c_d, d_sparse_in.data(), d_space.data(), SPFFT_NO_SCALING),
+      SPFFT_SUCCESS);
+  ASSERT_EQ(
+      spfft_plan_c2c_double_forward(c2c_d, d_space.data(), d_sparse_out.data(), SPFFT_FULL_SCALING),
+      SPFFT_SUCCESS);
   user_stream.sync();
   auto h_out = d_sparse_out.download();
   for (std::size_t i = 0; i < h_in.size(); ++i) {
@@ -1432,9 +1398,7 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   // Host plan via C API returns has_value == 0
   ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST), SPFFT_SUCCESS);
   SpfftPlanC2CDouble host_plan = nullptr;
-  ASSERT_EQ(spfft_plan_c2c_double_create(&host_plan, 1, 4, 4, 4, 2, indices,
-                                         SPFFT_EXPONENT_POSITIVE, opts),
-            SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_double_create(&host_plan, 1, 4, 4, 4, 2, indices, opts), SPFFT_SUCCESS);
   dev = 77;
   EXPECT_EQ(spfft_gpu_plan_c2c_double_device_id(host_plan, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 0);
@@ -1451,23 +1415,22 @@ TEST(GpuThreadSafety, PlanUsedOnFreshThreads) {
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::GPU);
     test_util::set_test_fft_backend(opts);
-    auto plan = std::make_unique<spfft::PlanC2C<double>>(1, 16, 16, 16, idx,
-                                                         spfft::ExponentSign::Positive, opts);
+    auto plan = std::make_unique<spfft::PlanC2C<double>>(1, 16, 16, 16, idx, opts);
     std::vector<std::complex<double>> sparse(plan->sparse_buffer_size(), {1.0, -0.5});
     TestDeviceBuffer<std::complex<double>> d_sparse(plan->sparse_buffer_size());
     TestDeviceBuffer<std::complex<double>> d_space(plan->dense_buffer_size());
     d_sparse.upload(sparse);
     // Warm up the plan's scratch on this thread.
-    plan->sparse_to_dense(d_sparse.data(), d_space.data());
+    plan->backward(d_sparse.data(), d_space.data());
     ASSERT_EQ(TEST_GPU_PREFIX(DeviceSynchronize)(), TEST_GPU_PREFIX(Success));
 
     std::string error;
     std::thread([&] {
       try {
         if (pu_dense) {
-          plan->dense_to_sparse(d_space.data(), d_sparse.data(), spfft::ScalingType::Full);
+          plan->forward(d_space.data(), d_sparse.data(), spfft::ScalingType::Full);
         } else {
-          plan->sparse_to_dense(d_sparse.data(), d_space.data());
+          plan->backward(d_sparse.data(), d_space.data());
         }
         if (TEST_GPU_PREFIX(DeviceSynchronize)() != TEST_GPU_PREFIX(Success)) {
           error = "synchronize failed";
@@ -1498,12 +1461,12 @@ TEST(GpuThreadSafety, ConcurrentDistinctPlans) {
         spfft::Options opts;
         opts.set_processing_unit(spfft::ProcessingUnit::GPU);
         test_util::set_test_fft_backend(opts);
-        spfft::PlanC2C<double> plan(2, n, n + 1, n + 2, idx, spfft::ExponentSign::Positive, opts);
+        spfft::PlanC2C<double> plan(2, n, n + 1, n + 2, idx, opts);
         std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(), {1.0, -0.5});
         std::vector<std::complex<double>> space(plan.dense_buffer_size());
-        plan.sparse_to_dense(sparse.data(), space.data());
+        plan.backward(sparse.data(), space.data());
         std::vector<std::complex<double>> out(plan.sparse_buffer_size());
-        plan.dense_to_sparse(space.data(), out.data(), spfft::ScalingType::Full);
+        plan.forward(space.data(), out.data(), spfft::ScalingType::Full);
         const double err =
             test_util::rel_l2_error_complex(out.data(), sparse.data(), sparse.size());
         if (err >= 1e-11) {

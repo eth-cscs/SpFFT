@@ -39,13 +39,13 @@ template <SupportedFloat T>
 PlanR2C<T>& PlanR2C<T>::operator=(PlanR2C&&) noexcept = default;
 
 template <SupportedFloat T>
-void PlanR2C<T>::sparse_to_dense(const std::complex<T>* input, T* output, ScalingType scaling) {
-  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(sparse_to_dense(input, output, scaling)); });
+void PlanR2C<T>::backward(const std::complex<T>* input, T* output, ScalingType scaling) {
+  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(backward(input, output, scaling)); });
 }
 
 template <SupportedFloat T>
-void PlanR2C<T>::dense_to_sparse(const T* input, std::complex<T>* output, ScalingType scaling) {
-  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(dense_to_sparse(input, output, scaling)); });
+void PlanR2C<T>::forward(const T* input, std::complex<T>* output, ScalingType scaling) {
+  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(forward(input, output, scaling)); });
 }
 
 template <SupportedFloat T>

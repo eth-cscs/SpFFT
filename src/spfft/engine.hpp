@@ -82,8 +82,7 @@ template <SupportedFloat T, bool R2C, typename... Args>
 }
 
 // Construct the engine selected by opts.processing_unit(). args are the plan constructor
-// arguments without the trailing Options, followed by the exponent sign of the sparse-to-dense
-// transform.
+// arguments without the trailing Options.
 template <SupportedFloat T, bool R2C, typename... Args>
 [[nodiscard]] Engine<T, R2C> make_engine(const Options& opts, Args&&... args) {
   const bool gpu = select_gpu(opts);
@@ -121,13 +120,11 @@ struct PlanC2C<T>::Impl {
   detail::Engine<T, false> engine;
 };
 
-// R2C plans have a fixed exponent sign of +1 from sparse to dense.
 template <SupportedFloat T>
 struct PlanR2C<T>::Impl {
   template <typename... Args>
   explicit Impl(const Options& opts, Args&&... args)
-      : engine(detail::make_engine<T, true>(opts, std::forward<Args>(args)...,
-                                            ExponentSign::Positive)) {}
+      : engine(detail::make_engine<T, true>(opts, std::forward<Args>(args)...)) {}
 
   detail::Engine<T, true> engine;
 };

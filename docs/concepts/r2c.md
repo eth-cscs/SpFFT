@@ -12,8 +12,8 @@ $k_x \ge 0$:
 - `x` must be in $[0,\ \lfloor N_x / 2 \rfloor]$. Negative `x` throw `spfft::InputError`.
 - `y` and `z` may use standard or centered indexing (see [Frequency indices](indexing.md)).
 - The dense buffer holds `dim_x` real values per row, without padding.
-- The exponent signs are fixed: $+1$ for `sparse_to_dense()` (complex → real) and $-1$ for
-  `dense_to_sparse()` (real → complex).
+- As for `PlanC2C`, the exponent signs are fixed: $+1$ for `backward()` (complex → real) and
+  $-1$ for `forward()` (real → complex).
 
 ## Self-conjugate planes
 

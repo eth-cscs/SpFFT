@@ -99,11 +99,9 @@ public:
 
   // The harness (shared with the v1 benchmark) calls frequency -> space "backward" and
   // space -> frequency "forward".
-  void backward(const Complex* in, Space* out) { plan_.sparse_to_dense(in, out); }
+  void backward(const Complex* in, Space* out) { plan_.backward(in, out); }
 
-  void forward(const Space* in, Complex* out) {
-    plan_.dense_to_sparse(in, out, spfft::ScalingType::Full);
-  }
+  void forward(const Space* in, Complex* out) { plan_.forward(in, out, spfft::ScalingType::Full); }
 
 private:
   static PlanT create_plan(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg) {
@@ -132,8 +130,7 @@ private:
       if constexpr (R2C) {
         return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
       } else {
-        return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices,
-                     spfft::ExponentSign::Positive, opts);
+        return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
       }
 #else
       throw std::runtime_error("Distributed benchmark requires MPI build");
@@ -142,7 +139,7 @@ private:
     if constexpr (R2C) {
       return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, opts);
     } else {
-      return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, spfft::ExponentSign::Positive, opts);
+      return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, opts);
     }
   }
 

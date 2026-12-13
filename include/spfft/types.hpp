@@ -28,17 +28,6 @@ enum class ScalingType {
   Full = SPFFT_FULL_SCALING /**< Scale output by 1 / (dim_x * dim_y * dim_z). */
 };
 
-/**
- * @brief Sign of the exponent in the sparse-to-dense transform of a PlanC2C.
- *
- * The dense-to-sparse transform uses the opposite sign. With @c Positive, sparse-to-dense is the
- * conventional backward (frequency -> space) transform and dense-to-sparse the forward transform.
- */
-enum class ExponentSign {
-  Negative = SPFFT_EXPONENT_NEGATIVE, /**< @f$ e^{-2\pi i \ldots} @f$ */
-  Positive = SPFFT_EXPONENT_POSITIVE  /**< @f$ e^{+2\pi i \ldots} @f$ */
-};
-
 /** @brief Semantic version of the SpFFT library. */
 struct Version {
   IntType major;

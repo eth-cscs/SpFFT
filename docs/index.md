@@ -17,15 +17,14 @@ electronic-structure codes.
 // Sparse frequencies as (x, y, z) triplets.
 std::vector<spfft::IntType> indices = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
-spfft::PlanC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices,
-                            spfft::ExponentSign::Positive);
+spfft::PlanC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices);
 
 std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
 std::vector<std::complex<double>> space(plan.dense_buffer_size());
 
 // Frequency -> space, and back with 1 / (16 * 16 * 16) scaling.
-plan.sparse_to_dense(freq.data(), space.data());
-plan.dense_to_sparse(space.data(), freq.data(), spfft::ScalingType::Full);
+plan.backward(freq.data(), space.data());
+plan.forward(space.data(), freq.data(), spfft::ScalingType::Full);
 ```
 
 Start with [Installation](installation.md), then read [Transforms](concepts/transforms.md) and

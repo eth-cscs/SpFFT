@@ -39,8 +39,7 @@ int main() {
     opts.set_processing_unit(spfft::ProcessingUnit::Host);
 
     const spfft::IntType batch_size = 1;
-    spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices,
-                                spfft::ExponentSign::Positive, opts);
+    spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
     // [create-plan]
 
     // [execute]
@@ -51,12 +50,12 @@ int main() {
     }
 
     // Frequency -> space (backward): unscaled.
-    plan.sparse_to_dense(freq.data(), space.data());
+    plan.backward(freq.data(), space.data());
 
     // Space -> frequency (forward): scaled by 1 / (dim_x * dim_y * dim_z), which makes the round
     // trip the identity.
     std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size());
-    plan.dense_to_sparse(space.data(), freq_back.data(), spfft::ScalingType::Full);
+    plan.forward(space.data(), freq_back.data(), spfft::ScalingType::Full);
     // [execute]
 
     double max_error = 0.0;

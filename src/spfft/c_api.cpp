@@ -366,53 +366,41 @@ SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAllocator* alloc
 
 SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int32_t batch_size, int32_t dim_x,
                                        int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                       const int32_t* indices,
-                                       SpfftExponentSign sparse_to_dense_sign,
-                                       SpfftConstOptions opts) {
+                                       const int32_t* indices, SpfftConstOptions opts) {
   return create_local_plan_impl<SpfftPlanC2CFloat_s, spfft::PlanC2C<float>>(
-      plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts,
-      static_cast<spfft::ExponentSign>(sparse_to_dense_sign));
+      plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts);
 }
 
-SpfftError spfft_plan_c2c_float_create_distributed(
-    SpfftPlanC2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
-    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftExponentSign sparse_to_dense_sign, SpfftConstOptions opts) {
+SpfftError spfft_plan_c2c_float_create_distributed(SpfftPlanC2CFloat* plan, SpfftConstComm comm,
+                                                   int32_t batch_size, int32_t dim_x, int32_t dim_y,
+                                                   int32_t dim_z, int32_t dim_z_local,
+                                                   int32_t num_local_elements,
+                                                   const int32_t* indices, SpfftConstOptions opts) {
   return create_distributed_plan_impl<SpfftPlanC2CFloat_s, spfft::PlanC2C<float>>(
-      plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts,
-      static_cast<spfft::ExponentSign>(sparse_to_dense_sign));
+      plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts);
 }
 
 SpfftError spfft_plan_c2c_float_destroy(SpfftPlanC2CFloat plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_c2c_float_sparse_to_dense(SpfftPlanC2CFloat plan, const float* input,
-                                                float* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_c2c_float_backward(SpfftPlanC2CFloat plan, const float* input, float* output,
+                                         SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.sparse_to_dense(reinterpret_cast<const std::complex<float>*>(input),
-                               reinterpret_cast<std::complex<float>*>(output),
-                               static_cast<spfft::ScalingType>(scaling));
+    plan->plan.backward(reinterpret_cast<const std::complex<float>*>(input),
+                        reinterpret_cast<std::complex<float>*>(output),
+                        static_cast<spfft::ScalingType>(scaling));
   });
 }
 
-SpfftError spfft_plan_c2c_float_dense_to_sparse(SpfftPlanC2CFloat plan, const float* input,
-                                                float* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_c2c_float_forward(SpfftPlanC2CFloat plan, const float* input, float* output,
+                                        SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.dense_to_sparse(reinterpret_cast<const std::complex<float>*>(input),
-                               reinterpret_cast<std::complex<float>*>(output),
-                               static_cast<spfft::ScalingType>(scaling));
-  });
-}
-
-SpfftError spfft_plan_c2c_float_sparse_to_dense_sign(SpfftConstPlanC2CFloat plan,
-                                                     SpfftExponentSign* sign) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(sign, "sign");
-    *sign = static_cast<SpfftExponentSign>(plan->plan.sparse_to_dense_sign());
+    plan->plan.forward(reinterpret_cast<const std::complex<float>*>(input),
+                       reinterpret_cast<std::complex<float>*>(output),
+                       static_cast<spfft::ScalingType>(scaling));
   });
 }
 
@@ -529,53 +517,42 @@ SpfftError spfft_plan_c2c_float_communicator(SpfftConstPlanC2CFloat plan, SpfftC
 
 SpfftError spfft_plan_c2c_double_create(SpfftPlanC2CDouble* plan, int32_t batch_size, int32_t dim_x,
                                         int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                        const int32_t* indices,
-                                        SpfftExponentSign sparse_to_dense_sign,
-                                        SpfftConstOptions opts) {
+                                        const int32_t* indices, SpfftConstOptions opts) {
   return create_local_plan_impl<SpfftPlanC2CDouble_s, spfft::PlanC2C<double>>(
-      plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts,
-      static_cast<spfft::ExponentSign>(sparse_to_dense_sign));
+      plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts);
 }
 
-SpfftError spfft_plan_c2c_double_create_distributed(
-    SpfftPlanC2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
-    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftExponentSign sparse_to_dense_sign, SpfftConstOptions opts) {
+SpfftError spfft_plan_c2c_double_create_distributed(SpfftPlanC2CDouble* plan, SpfftConstComm comm,
+                                                    int32_t batch_size, int32_t dim_x,
+                                                    int32_t dim_y, int32_t dim_z,
+                                                    int32_t dim_z_local, int32_t num_local_elements,
+                                                    const int32_t* indices,
+                                                    SpfftConstOptions opts) {
   return create_distributed_plan_impl<SpfftPlanC2CDouble_s, spfft::PlanC2C<double>>(
-      plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts,
-      static_cast<spfft::ExponentSign>(sparse_to_dense_sign));
+      plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts);
 }
 
 SpfftError spfft_plan_c2c_double_destroy(SpfftPlanC2CDouble plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_c2c_double_sparse_to_dense(SpfftPlanC2CDouble plan, const double* input,
-                                                 double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_c2c_double_backward(SpfftPlanC2CDouble plan, const double* input,
+                                          double* output, SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.sparse_to_dense(reinterpret_cast<const std::complex<double>*>(input),
-                               reinterpret_cast<std::complex<double>*>(output),
-                               static_cast<spfft::ScalingType>(scaling));
+    plan->plan.backward(reinterpret_cast<const std::complex<double>*>(input),
+                        reinterpret_cast<std::complex<double>*>(output),
+                        static_cast<spfft::ScalingType>(scaling));
   });
 }
 
-SpfftError spfft_plan_c2c_double_dense_to_sparse(SpfftPlanC2CDouble plan, const double* input,
-                                                 double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_c2c_double_forward(SpfftPlanC2CDouble plan, const double* input,
+                                         double* output, SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.dense_to_sparse(reinterpret_cast<const std::complex<double>*>(input),
-                               reinterpret_cast<std::complex<double>*>(output),
-                               static_cast<spfft::ScalingType>(scaling));
-  });
-}
-
-SpfftError spfft_plan_c2c_double_sparse_to_dense_sign(SpfftConstPlanC2CDouble plan,
-                                                      SpfftExponentSign* sign) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(sign, "sign");
-    *sign = static_cast<SpfftExponentSign>(plan->plan.sparse_to_dense_sign());
+    plan->plan.forward(reinterpret_cast<const std::complex<double>*>(input),
+                       reinterpret_cast<std::complex<double>*>(output),
+                       static_cast<spfft::ScalingType>(scaling));
   });
 }
 
@@ -710,21 +687,21 @@ SpfftError spfft_plan_r2c_float_destroy(SpfftPlanR2CFloat plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_r2c_float_sparse_to_dense(SpfftPlanR2CFloat plan, const float* input,
-                                                float* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_r2c_float_backward(SpfftPlanR2CFloat plan, const float* input, float* output,
+                                         SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.sparse_to_dense(reinterpret_cast<const std::complex<float>*>(input), output,
-                               static_cast<spfft::ScalingType>(scaling));
+    plan->plan.backward(reinterpret_cast<const std::complex<float>*>(input), output,
+                        static_cast<spfft::ScalingType>(scaling));
   });
 }
 
-SpfftError spfft_plan_r2c_float_dense_to_sparse(SpfftPlanR2CFloat plan, const float* input,
-                                                float* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_r2c_float_forward(SpfftPlanR2CFloat plan, const float* input, float* output,
+                                        SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.dense_to_sparse(input, reinterpret_cast<std::complex<float>*>(output),
-                               static_cast<spfft::ScalingType>(scaling));
+    plan->plan.forward(input, reinterpret_cast<std::complex<float>*>(output),
+                       static_cast<spfft::ScalingType>(scaling));
   });
 }
 
@@ -860,21 +837,21 @@ SpfftError spfft_plan_r2c_double_destroy(SpfftPlanR2CDouble plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_r2c_double_sparse_to_dense(SpfftPlanR2CDouble plan, const double* input,
-                                                 double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_r2c_double_backward(SpfftPlanR2CDouble plan, const double* input,
+                                          double* output, SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.sparse_to_dense(reinterpret_cast<const std::complex<double>*>(input), output,
-                               static_cast<spfft::ScalingType>(scaling));
+    plan->plan.backward(reinterpret_cast<const std::complex<double>*>(input), output,
+                        static_cast<spfft::ScalingType>(scaling));
   });
 }
 
-SpfftError spfft_plan_r2c_double_dense_to_sparse(SpfftPlanR2CDouble plan, const double* input,
-                                                 double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_r2c_double_forward(SpfftPlanR2CDouble plan, const double* input,
+                                         double* output, SpfftScalingType scaling) {
   return run_c_api([&] {
     require_non_null(plan, "plan");
-    plan->plan.dense_to_sparse(input, reinterpret_cast<std::complex<double>*>(output),
-                               static_cast<spfft::ScalingType>(scaling));
+    plan->plan.forward(input, reinterpret_cast<std::complex<double>*>(output),
+                       static_cast<spfft::ScalingType>(scaling));
   });
 }
 

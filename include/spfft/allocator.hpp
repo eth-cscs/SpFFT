@@ -19,7 +19,7 @@ enum class MemoryType {
 /**
  * @brief Abstract memory allocator interface for SpFFT scratch and buffer allocations.
  *
- * Plans request workspace memory transiently during @c sparse_to_dense() / @c dense_to_sparse()
+ * Plans request workspace memory transiently during @c backward() / @c forward()
  * execution through the configured Allocator, and may also allocate persistent internal buffers
  * at plan creation (freed on plan destruction). Supplying a pool-backed or stream-ordered
  * allocator (e.g., Umpire, RMM, or @c cudaMallocAsync / @c hipMallocAsync) allows multiple plans

@@ -20,10 +20,10 @@ namespace spfft {
  * @brief Sparse real-to-complex 3D FFT plan exploiting Hermitian symmetry.
  *
  * Computes the unnormalized 3D real-to-complex / complex-to-real Discrete Fourier Transform:
- * - **Sparse to dense** (`sparse_to_dense()`, complex frequency -> real space):
+ * - **Backward** (`backward()`, complex frequency -> real space):
  *   @f$ f(x, y, z) = \sum_{k_x, k_y, k_z} \hat{f}(k_x, k_y, k_z)\, e^{+2\pi i (k_x x / N_x + k_y y
  * / N_y + k_z z / N_z)} @f$.
- * - **Dense to sparse** (`dense_to_sparse()`, real space -> complex frequency):
+ * - **Forward** (`forward()`, real space -> complex frequency):
  *   @f$ \hat{f}(k_x, k_y, k_z) = \sum_{x, y, z} f(x, y, z)\, e^{-2\pi i (k_x x / N_x + k_y y / N_y
  * + k_z z / N_z)} @f$.
  *
@@ -46,7 +46,7 @@ namespace spfft {
  *
  * ## Memory layout
  *
- * **Dense real space-domain buffers** (input of dense-to-sparse, output of sparse-to-dense) are
+ * **Dense real space-domain buffers** (input of forward, output of backward) are
  * stored tightly packed in row-major order with dimensions `[batch][z][y][x]`, where `x` is the
  * fastest-varying (contiguous) dimension and `batch` is the slowest:
  *
@@ -59,7 +59,7 @@ namespace spfft {
  *
  * For non-MPI plans, `dim_z_local == dim_z`.
  *
- * **Sparse complex frequency-domain buffers** (output of dense-to-sparse, input of sparse-to-dense)
+ * **Sparse complex frequency-domain buffers** (output of forward, input of backward)
  * are flat arrays laid out as `[batch][element]`:
  *
  * @code
@@ -87,12 +87,12 @@ namespace spfft {
  *
  * ## GPU execution
  *
- * When executing on GPU, `input` and `output` pointers passed to `sparse_to_dense()` /
- * `dense_to_sparse()` may reside in either host or device memory (automatically detected by the
+ * When executing on GPU, `input` and `output` pointers passed to `backward()` /
+ * `forward()` may reside in either host or device memory (automatically detected by the
  * library). Device memory must be memory of the plan's device or managed memory; device memory of
  * another GPU throws @c InputError.
  * - If no stream is configured in `Options`, the library manages its own stream and
- * `sparse_to_dense()` / `dense_to_sparse()` synchronize before returning.
+ * `backward()` / `forward()` synchronize before returning.
  * - If a stream is explicitly configured (including `nullptr` for the default stream 0), execution
  *   on device pointers is enqueued asynchronously on that stream, with host synchronization for
  *   host I/O pointers and around MPI collectives. Any user-provided stream must remain valid for
@@ -105,7 +105,7 @@ namespace spfft {
  *
  * ## Thread safety & ownership
  *
- * Concurrent `sparse_to_dense()` / `dense_to_sparse()` calls on the same plan instance are not
+ * Concurrent `backward()` / `forward()` calls on the same plan instance are not
  * thread-safe. Distinct plans may be constructed and executed concurrently (for distributed plans,
  * create separate @c Communicator instances; any shared @c Allocator must be thread-safe).
  *
@@ -187,7 +187,7 @@ public:
   PlanR2C& operator=(const PlanR2C&) = delete;
 
   /**
-   * @brief Execute the sparse-to-dense (complex frequency -> real space) transform.
+   * @brief Execute the backward (complex frequency -> real space) transform.
    *
    * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
    * @c nullptr if its corresponding buffer size is 0.
@@ -204,11 +204,10 @@ public:
    * @throws GPUError         If a GPU runtime error occurs.
    * @throws GPUFFTError      If GPU FFT execution fails.
    */
-  void sparse_to_dense(const std::complex<T>* input, T* output,
-                       ScalingType scaling = ScalingType::None);
+  void backward(const std::complex<T>* input, T* output, ScalingType scaling = ScalingType::None);
 
   /**
-   * @brief Execute the dense-to-sparse (real space -> complex frequency) transform.
+   * @brief Execute the forward (real space -> complex frequency) transform.
    *
    * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
    * @c nullptr if its corresponding buffer size is 0.
@@ -225,8 +224,7 @@ public:
    * @throws GPUError         If a GPU runtime error occurs.
    * @throws GPUFFTError      If GPU FFT execution fails.
    */
-  void dense_to_sparse(const T* input, std::complex<T>* output,
-                       ScalingType scaling = ScalingType::None);
+  void forward(const T* input, std::complex<T>* output, ScalingType scaling = ScalingType::None);
 
   /** @brief Number of transforms executed in each batch. */
   [[nodiscard]] IntType batch_size() const noexcept;

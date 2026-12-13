@@ -85,10 +85,10 @@
 <rect x="228" y="72" width="18" height="18" rx="3" fill="none" stroke="#d0d7de"/>
 <text x="149.0" y="290" text-anchor="middle" fill="#1f2328">x →</text>
 <text x="36" y="169.0" text-anchor="middle" fill="#1f2328" transform="rotate(-90 36 169.0)">y →</text>
-<text x="373.0" y="139.0" text-anchor="middle" fill="#1f2328">sparse_to_dense()</text>
+<text x="373.0" y="139.0" text-anchor="middle" fill="#1f2328">backward()</text>
 <line x1="288" y1="155.0" x2="458" y2="155.0" stroke="#1f2328" stroke-width="1.5" marker-end="url(#arrow)"/>
 <line x1="458" y1="183.0" x2="288" y2="183.0" stroke="#1f2328" stroke-width="1.5" marker-end="url(#arrow)"/>
-<text x="373.0" y="209.0" text-anchor="middle" fill="#1f2328">dense_to_sparse()</text>
+<text x="373.0" y="209.0" text-anchor="middle" fill="#1f2328">forward()</text>
 <text x="373.0" y="231.0" text-anchor="middle" fill="#59636e">MPI exchange inside</text>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2328"/></marker></defs>
 <text x="593.0" y="36" text-anchor="middle" font-weight="600" fill="#1f2328">Space domain: z-slabs</text>

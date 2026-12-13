@@ -20,25 +20,23 @@ namespace spfft {
  * @brief Sparse complex-to-complex 3D FFT plan.
  *
  * Computes the unnormalized 3D Discrete Fourier Transform between a sparse set of frequency
- * elements @f$ \hat{f} @f$ and a dense grid @f$ f @f$, with the exponent sign
- * @f$ \sigma = \pm 1 @f$ selected at plan creation by @c ExponentSign:
- * - **Sparse to dense** (`sparse_to_dense()`):
- *   @f$ f(x, y, z) = \sum_{k_x, k_y, k_z} \hat{f}(k_x, k_y, k_z)\, e^{\sigma 2\pi i (k_x x / N_x
+ * elements @f$ \hat{f} @f$ and a dense grid @f$ f @f$:
+ * - **Backward** (`backward()`, frequency -> space):
+ *   @f$ f(x, y, z) = \sum_{k_x, k_y, k_z} \hat{f}(k_x, k_y, k_z)\, e^{+2\pi i (k_x x / N_x
  * + k_y y / N_y + k_z z / N_z)} @f$.
- * - **Dense to sparse** (`dense_to_sparse()`):
- *   @f$ \hat{f}(k_x, k_y, k_z) = \sum_{x, y, z} f(x, y, z)\, e^{-\sigma 2\pi i (k_x x / N_x + k_y
+ * - **Forward** (`forward()`, space -> frequency):
+ *   @f$ \hat{f}(k_x, k_y, k_z) = \sum_{x, y, z} f(x, y, z)\, e^{-2\pi i (k_x x / N_x + k_y
  * y / N_y + k_z z / N_z)} @f$.
  *
  * Either transform is optionally scaled by @f$ 1 / (N_x N_y N_z) @f$ when @c ScalingType::Full
- * is requested. With @c ExponentSign::Positive, sparse-to-dense is the conventional backward
- * (frequency -> space) transform and dense-to-sparse the forward transform.
+ * is requested.
  *
  * Only the sparse elements specified by @p indices are read/written;
  * all omitted frequencies are implicitly zero.
  *
  * ## Memory layout
  *
- * **Dense buffers** (input of dense-to-sparse, output of sparse-to-dense) are stored in
+ * **Dense buffers** (input of forward, output of backward) are stored in
  * row-major order with dimensions `[batch][z][y][x]`, where `x` is the fastest-varying
  * (contiguous) dimension and `batch` is the slowest:
  *
@@ -51,7 +49,7 @@ namespace spfft {
  *
  * For non-MPI plans, `dim_z_local == dim_z`.
  *
- * **Sparse buffers** (output of dense-to-sparse, input of sparse-to-dense) are flat
+ * **Sparse buffers** (output of forward, input of backward) are flat
  * arrays laid out as `[batch][element]`:
  *
  * @code
@@ -79,12 +77,12 @@ namespace spfft {
  *
  * ## GPU execution
  *
- * When executing on GPU, `input` and `output` pointers passed to `sparse_to_dense()` /
- * `dense_to_sparse()` may reside in either host or device memory (automatically detected by the
+ * When executing on GPU, `input` and `output` pointers passed to `backward()` /
+ * `forward()` may reside in either host or device memory (automatically detected by the
  * library). Device memory must be memory of the plan's device or managed memory; device memory of
  * another GPU throws @c InputError.
  * - If no stream is configured in `Options`, the library manages its own stream and
- * `sparse_to_dense()` / `dense_to_sparse()` synchronize before returning.
+ * `backward()` / `forward()` synchronize before returning.
  * - If a stream is explicitly configured (including `nullptr` for the default stream 0), execution
  *   on device pointers is enqueued asynchronously on that stream, with host synchronization for
  *   host I/O pointers and around MPI collectives. Any user-provided stream must remain valid for
@@ -97,7 +95,7 @@ namespace spfft {
  *
  * ## Thread safety & ownership
  *
- * Concurrent `sparse_to_dense()` / `dense_to_sparse()` calls on the same plan instance are not
+ * Concurrent `backward()` / `forward()` calls on the same plan instance are not
  * thread-safe. Distinct plans may be constructed and executed concurrently (for distributed plans,
  * create separate @c Communicator instances; any shared @c Allocator must be thread-safe).
  *
@@ -119,13 +117,10 @@ public:
    * @param dim_z      Full grid size along z (must be >= 1).
    * @param indices    Sparse frequency indices as contiguous `(x, y, z)` triplets (may be
    *                   empty). The number of elements is `indices.size() / 3`.
-   * @param sparse_to_dense_sign Sign of the exponent in `sparse_to_dense()`; `dense_to_sparse()`
-   *                   uses the opposite sign.
    * @param opts       Execution options.
    * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
-   *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, if
-   *                             duplicate triplets are provided, or if @p sparse_to_dense_sign is
-   *                             invalid.
+   *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, or
+   *                             if duplicate triplets are provided.
    * @throws NotImplementedError If `ProcessingUnit::GPU` is requested on a build without GPU
    *                             support.
    * @throws MemoryAllocError    If internal buffer allocation fails.
@@ -133,8 +128,7 @@ public:
    * @throws GPUFFTError         If GPU FFT plan creation fails.
    */
   PlanC2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          std::span<const IntType> indices, ExponentSign sparse_to_dense_sign,
-          const Options& opts = Options());
+          std::span<const IntType> indices, const Options& opts = Options());
 
   /**
    * @brief Create a distributed (MPI) complex-to-complex plan.
@@ -158,13 +152,10 @@ public:
    * @param indices     Sparse frequency indices on this rank as contiguous `(x, y, z)`
    *                    triplets (may be empty). The number of local elements is
    *                    `indices.size() / 3`.
-   * @param sparse_to_dense_sign Sign of the exponent in `sparse_to_dense()`; `dense_to_sparse()`
-   *                    uses the opposite sign. Must be equal on all ranks.
    * @param opts        Execution options.
    * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
    *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, if
-   *                             duplicate triplets are provided, if an `(x, y)` column is split
-   *                             across ranks, or if @p sparse_to_dense_sign is invalid or differs
+   *                             duplicate triplets are provided, or if an `(x, y)` column is split
    *                             across ranks.
    * @throws NotImplementedError If `ProcessingUnit::GPU` is requested on a build without GPU
    *                             support, or if the library was built without MPI support.
@@ -174,8 +165,7 @@ public:
    * @throws GPUFFTError         If GPU FFT plan creation fails.
    */
   PlanC2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          IntType dim_z_local, std::span<const IntType> indices, ExponentSign sparse_to_dense_sign,
-          const Options& opts = Options());
+          IntType dim_z_local, std::span<const IntType> indices, const Options& opts = Options());
 
   ~PlanC2C();
 
@@ -186,7 +176,7 @@ public:
   PlanC2C& operator=(const PlanC2C&) = delete;
 
   /**
-   * @brief Execute the sparse-to-dense transform (exponent sign `sparse_to_dense_sign()`).
+   * @brief Execute the backward (frequency -> space) transform with exponent sign +1.
    *
    * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
    * @c nullptr if its corresponding buffer size is 0.
@@ -203,11 +193,11 @@ public:
    * @throws GPUError         If a GPU runtime error occurs.
    * @throws GPUFFTError      If GPU FFT execution fails.
    */
-  void sparse_to_dense(const std::complex<T>* input, std::complex<T>* output,
-                       ScalingType scaling = ScalingType::None);
+  void backward(const std::complex<T>* input, std::complex<T>* output,
+                ScalingType scaling = ScalingType::None);
 
   /**
-   * @brief Execute the dense-to-sparse transform (exponent sign `-sparse_to_dense_sign()`).
+   * @brief Execute the forward (space -> frequency) transform with exponent sign -1.
    *
    * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
    * @c nullptr if its corresponding buffer size is 0.
@@ -224,11 +214,8 @@ public:
    * @throws GPUError         If a GPU runtime error occurs.
    * @throws GPUFFTError      If GPU FFT execution fails.
    */
-  void dense_to_sparse(const std::complex<T>* input, std::complex<T>* output,
-                       ScalingType scaling = ScalingType::None);
-
-  /** @brief Sign of the exponent in `sparse_to_dense()`, as given at plan creation. */
-  [[nodiscard]] ExponentSign sparse_to_dense_sign() const noexcept;
+  void forward(const std::complex<T>* input, std::complex<T>* output,
+               ScalingType scaling = ScalingType::None);
 
   /** @brief Number of transforms executed in each batch. */
   [[nodiscard]] IntType batch_size() const noexcept;

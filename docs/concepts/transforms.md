@@ -18,40 +18,34 @@ There are two plan types, each for `float` and `double`:
 With grid dimensions $N_x, N_y, N_z$, each plan computes two unnormalized discrete Fourier
 transforms:
 
-**Sparse to dense** (`sparse_to_dense()`)
+**Backward** (`backward()`, frequency → space)
 
 $$
 f(x, y, z) = \sum_{(k_x, k_y, k_z)} \hat{f}(k_x, k_y, k_z)\,
-e^{\sigma 2\pi i \left(\frac{k_x x}{N_x} + \frac{k_y y}{N_y} + \frac{k_z z}{N_z}\right)}
+e^{2\pi i \left(\frac{k_x x}{N_x} + \frac{k_y y}{N_y} + \frac{k_z z}{N_z}\right)}
 $$
 
-**Dense to sparse** (`dense_to_sparse()`)
+**Forward** (`forward()`, space → frequency)
 
 $$
 \hat{f}(k_x, k_y, k_z) = \sum_{x, y, z} f(x, y, z)\,
-e^{-\sigma 2\pi i \left(\frac{k_x x}{N_x} + \frac{k_y y}{N_y} + \frac{k_z z}{N_z}\right)}
+e^{-2\pi i \left(\frac{k_x x}{N_x} + \frac{k_y y}{N_y} + \frac{k_z z}{N_z}\right)}
 $$
 
 The sum over $k$ runs over the sparse frequencies of the plan; all other frequencies are zero.
-Dense to sparse computes only the frequencies of the plan.
+The forward transform computes only the frequencies of the plan.
 
 ### Exponent sign
 
-For `PlanC2C`, the sign $\sigma$ is chosen at plan creation with `spfft::ExponentSign`:
-
-| `ExponentSign` | `sparse_to_dense()` | `dense_to_sparse()` |
-| --- | --- | --- |
-| `Positive` | $e^{+2\pi i\ldots}$: the usual backward transform (frequency → space) | $e^{-2\pi i\ldots}$: the usual forward transform (space → frequency) |
-| `Negative` | $e^{-2\pi i\ldots}$ | $e^{+2\pi i\ldots}$ |
-
-`PlanR2C` always uses $\sigma = +1$. For the opposite convention, conjugate the sparse values:
-for real $f$, $\sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k)$.
+The exponent signs are fixed: $+1$ for `backward()` and $-1$ for `forward()`. For the opposite
+convention with `PlanC2C`, conjugate the input and the output of a transform. With `PlanR2C`,
+conjugate the sparse values: for real $f$, $\sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k)$.
 
 ### Scaling
 
 Both transforms take an optional `spfft::ScalingType`. `ScalingType::Full` scales the output by
 $1 / (N_x N_y N_z)$; the default `ScalingType::None` leaves it unscaled. A round trip
-`sparse_to_dense()` followed by `dense_to_sparse(..., ScalingType::Full)` reproduces the input.
+`backward()` followed by `forward(..., ScalingType::Full)` reproduces the input.
 
 ## Batches
 

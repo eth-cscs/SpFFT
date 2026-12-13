@@ -56,11 +56,11 @@ int main() {
     // [use-allocator]
 
     const std::vector<spfft::IntType> indices = {0, 0, 0, 1, 2, 3, -1, -2, -3};
-    spfft::PlanC2C<float> plan(4, 32, 32, 32, indices, spfft::ExponentSign::Positive, opts);
+    spfft::PlanC2C<float> plan(4, 32, 32, 32, indices, opts);
 
     std::vector<std::complex<float>> freq(plan.sparse_buffer_size(), {1.0F, 0.0F});
     std::vector<std::complex<float>> space(plan.dense_buffer_size());
-    plan.sparse_to_dense(freq.data(), space.data());
+    plan.backward(freq.data(), space.data());
 
     std::printf("peak memory allocated through the custom allocator: %zu bytes\n",
                 allocator->peak());

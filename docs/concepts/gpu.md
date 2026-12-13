@@ -39,13 +39,12 @@ opts.set_processing_unit(spfft::ProcessingUnit::GPU);
 spfft::gpu::set_device_id(opts, 0);
 spfft::gpu::set_stream(opts, stream);  // cudaStream_t or hipStream_t
 
-spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices,
-                            spfft::ExponentSign::Positive, opts);
+spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
 ```
 
 **No stream set (default).**
 : The plan uses its own stream, which first waits for work previously submitted to the default
-  stream. `sparse_to_dense()` and `dense_to_sparse()` return only after the transform has
+  stream. `backward()` and `forward()` return only after the transform has
   finished.
 
 **Stream set** (including `nullptr` for the default stream).

@@ -18,18 +18,16 @@ GpuEngine<T, R2C>::GpuEngine(std::unique_ptr<GpuPlan<T, R2C>> plan)
 
 template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>::GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-                             std::span<const IntType> indices, ExponentSign sign,
-                             const Options& opts)
-    : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(batch_size, dim_x, dim_y, dim_z, indices, sign,
-                                                  opts)) {}
+                             std::span<const IntType> indices, const Options& opts)
+    : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(batch_size, dim_x, dim_y, dim_z, indices, opts)) {
+}
 
 template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>::GpuEngine(const Communicator& comm, IntType batch_size, IntType dim_x,
                              IntType dim_y, IntType dim_z, IntType dim_z_local,
-                             std::span<const IntType> indices, ExponentSign sign,
-                             const Options& opts)
+                             std::span<const IntType> indices, const Options& opts)
     : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(comm, batch_size, dim_x, dim_y, dim_z,
-                                                  dim_z_local, indices, sign, opts)) {}
+                                                  dim_z_local, indices, opts)) {}
 
 template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>::~GpuEngine() = default;
@@ -41,13 +39,13 @@ template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>& GpuEngine<T, R2C>::operator=(GpuEngine&&) noexcept = default;
 
 template <SupportedFloat T, bool R2C>
-void GpuEngine<T, R2C>::sparse_to_dense(const Complex* input, Space* output, ScalingType scaling) {
-  plan_->sparse_to_dense(input, output, scaling);
+void GpuEngine<T, R2C>::backward(const Complex* input, Space* output, ScalingType scaling) {
+  plan_->backward(input, output, scaling);
 }
 
 template <SupportedFloat T, bool R2C>
-void GpuEngine<T, R2C>::dense_to_sparse(const Space* input, Complex* output, ScalingType scaling) {
-  plan_->dense_to_sparse(input, output, scaling);
+void GpuEngine<T, R2C>::forward(const Space* input, Complex* output, ScalingType scaling) {
+  plan_->forward(input, output, scaling);
 }
 
 template <SupportedFloat T, bool R2C>

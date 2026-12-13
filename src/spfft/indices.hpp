@@ -6,7 +6,6 @@
 #include <spfft/types.hpp>
 
 #include <algorithm>
-#include <cassert>
 #include <cstdint>
 #include <limits>
 #include <numeric>
@@ -44,18 +43,10 @@ struct LocalStickData {
   return idx < 0 ? (dim + idx) : idx;
 }
 
-// Storage index of the negated frequency -idx, for a storage index idx in [0, dim).
-[[nodiscard]] inline IntType mirrored_storage_index(IntType dim, IntType idx) noexcept {
-  return idx == 0 ? 0 : (dim - idx);
-}
-
-// Parse and validate the sparse indices of this rank. The backends always apply exponent sign
-// +1 from sparse to dense. With mirror set (C2C only), every frequency k is stored at -k instead,
-// which turns the backends' transforms into the ones with the opposite exponent signs.
-[[nodiscard]] inline LocalStickData parse_local_indices(bool r2c, bool mirror, IntType dim_x,
-                                                        IntType dim_y, IntType dim_z,
+// Parse and validate the sparse indices of this rank.
+[[nodiscard]] inline LocalStickData parse_local_indices(bool r2c, IntType dim_x, IntType dim_y,
+                                                        IntType dim_z,
                                                         std::span<const IntType> indices) {
-  assert(!(r2c && mirror));
   if (indices.size() % 3 != 0) {
     throw InputError("SpFFT: indices size must be a multiple of 3");
   }
@@ -107,14 +98,9 @@ struct LocalStickData {
     if (x < min_x || x > max_x || y < min_y || y > max_y || z < min_z || z > max_z) {
       throw InputError("SpFFT: Frequency index out of bounds");
     }
-    IntType sx = to_storage_index(dim_x, x);
-    IntType sy = to_storage_index(dim_y, y);
-    IntType sz = to_storage_index(dim_z, z);
-    if (mirror) {
-      sx = mirrored_storage_index(dim_x, sx);
-      sy = mirrored_storage_index(dim_y, sy);
-      sz = mirrored_storage_index(dim_z, sz);
-    }
+    const IntType sx = to_storage_index(dim_x, x);
+    const IntType sy = to_storage_index(dim_y, y);
+    const IntType sz = to_storage_index(dim_z, z);
     elem_xy[static_cast<std::size_t>(i)] =
         static_cast<std::int64_t>(sy) * static_cast<std::int64_t>(dim_x_freq) + sx;
     elem_z[static_cast<std::size_t>(i)] = sz;

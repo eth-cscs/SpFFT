@@ -25,8 +25,7 @@
  * spfft::gpu::set_fft_backend(opts, spfft::gpu::FftBackend::VkFFT);  // optional
  *
  * std::vector<spfft::IntType> indices = ...;  // (x, y, z) triplets
- * spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices,
- *                             spfft::ExponentSign::Positive, opts);
+ * spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
  * @endcode
  */
 
@@ -110,8 +109,8 @@ SPFFT_EXPORT Options& clear_device_id(Options& opts) noexcept;
  * execution on device pointers is enqueued asynchronously on @p stream, with host synchronization
  * for host I/O pointers and around MPI collectives. Device inputs must then be ready in stream
  * order on @p stream. When unset (default), the library manages its own stream, which waits for
- * work previously enqueued on the default stream, and synchronizes before `sparse_to_dense()` /
- * `dense_to_sparse()` returns.
+ * work previously enqueued on the default stream, and synchronizes before `backward()` /
+ * `forward()` returns.
  *
  * Any non-null stream passed here must remain valid for the lifetime of all plans created with
  * @p opts (and any pending execution on those plans).

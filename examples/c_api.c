@@ -46,8 +46,7 @@ int main(void) {
   CHECK(spfft_options_create(&opts));
   CHECK(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST));
 
-  CHECK(spfft_plan_c2c_double_create(&plan, 1, dim_x, dim_y, dim_z, num_elements, indices,
-                                     SPFFT_EXPONENT_POSITIVE, opts));
+  CHECK(spfft_plan_c2c_double_create(&plan, 1, dim_x, dim_y, dim_z, num_elements, indices, opts));
   /* [create-plan] */
 
   /* [execute] */
@@ -66,8 +65,8 @@ int main(void) {
     freq[i] = (double)(i + 1);
   }
 
-  CHECK(spfft_plan_c2c_double_sparse_to_dense(plan, freq, space, SPFFT_NO_SCALING));
-  CHECK(spfft_plan_c2c_double_dense_to_sparse(plan, space, freq_back, SPFFT_FULL_SCALING));
+  CHECK(spfft_plan_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING));
+  CHECK(spfft_plan_c2c_double_forward(plan, space, freq_back, SPFFT_FULL_SCALING));
   /* [execute] */
 
   for (size_t i = 0; i < 2 * sparse_size; ++i) {

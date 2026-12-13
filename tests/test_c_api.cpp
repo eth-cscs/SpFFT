@@ -75,9 +75,9 @@ TEST(CApi, VersionCapabilitiesAndErrors) {
   EXPECT_EQ(spfft_comm_rank(nullptr, &dummy), SPFFT_INPUT_ERROR);
   EXPECT_EQ(spfft_comm_size(nullptr, &dummy), SPFFT_INPUT_ERROR);
   SpfftPlanC2CDouble dp = reinterpret_cast<SpfftPlanC2CDouble>(0x1);
-  EXPECT_EQ(spfft_plan_c2c_double_create_distributed(&dp, nullptr, 1, 4, 4, 4, 4, 0, nullptr,
-                                                     SPFFT_EXPONENT_POSITIVE, nullptr),
-            SPFFT_INPUT_ERROR);
+  EXPECT_EQ(
+      spfft_plan_c2c_double_create_distributed(&dp, nullptr, 1, 4, 4, 4, 4, 0, nullptr, nullptr),
+      SPFFT_INPUT_ERROR);
   EXPECT_EQ(dp, nullptr);
 }
 
@@ -140,20 +140,11 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
 
   // Failing create must set *plan = NULL
   SpfftPlanC2CDouble plan_c2c = reinterpret_cast<SpfftPlanC2CDouble>(0x1);
-  EXPECT_EQ(spfft_plan_c2c_double_create(&plan_c2c, 0, dx, dy, dz, c2c_n, c2c_idx.data(),
-                                         SPFFT_EXPONENT_POSITIVE, opts),
+  EXPECT_EQ(spfft_plan_c2c_double_create(&plan_c2c, 0, dx, dy, dz, c2c_n, c2c_idx.data(), opts),
             SPFFT_INPUT_ERROR);
   EXPECT_EQ(plan_c2c, nullptr);
 
-  // Invalid exponent sign
-  plan_c2c = reinterpret_cast<SpfftPlanC2CDouble>(0x1);
-  EXPECT_EQ(spfft_plan_c2c_double_create(&plan_c2c, batch, dx, dy, dz, c2c_n, c2c_idx.data(),
-                                         static_cast<SpfftExponentSign>(0), opts),
-            SPFFT_INPUT_ERROR);
-  EXPECT_EQ(plan_c2c, nullptr);
-
-  ASSERT_EQ(spfft_plan_c2c_double_create(&plan_c2c, batch, dx, dy, dz, c2c_n, c2c_idx.data(),
-                                         SPFFT_EXPONENT_POSITIVE, opts),
+  ASSERT_EQ(spfft_plan_c2c_double_create(&plan_c2c, batch, dx, dy, dz, c2c_n, c2c_idx.data(), opts),
             SPFFT_SUCCESS);
   ASSERT_NE(plan_c2c, nullptr);
 
@@ -163,7 +154,6 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
   SpfftProcessingUnit pu = SPFFT_PU_GPU;
   SpfftComm q_comm = reinterpret_cast<SpfftComm>(0x1);
   int has_val = -1;
-  SpfftExponentSign q_sign = SPFFT_EXPONENT_NEGATIVE;
 
   EXPECT_EQ(spfft_plan_c2c_double_batch_size(plan_c2c, &q_batch), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_c2c_double_dim_x(plan_c2c, &q_x), SPFFT_SUCCESS);
@@ -178,8 +168,6 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
   EXPECT_EQ(spfft_plan_c2c_double_processing_unit(plan_c2c, &pu), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_c2c_double_num_threads(plan_c2c, &q_nt), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_c2c_double_communicator(plan_c2c, &q_comm, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_c2c_double_sparse_to_dense_sign(plan_c2c, &q_sign), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_c2c_double_sparse_to_dense_sign(plan_c2c, nullptr), SPFFT_INPUT_ERROR);
 
   EXPECT_EQ(q_batch, batch);
   EXPECT_EQ(q_x, dx);
@@ -195,7 +183,6 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
   EXPECT_GE(q_nt, 1);
   EXPECT_EQ(has_val, 0);
   EXPECT_EQ(q_comm, reinterpret_cast<SpfftComm>(0x1));
-  EXPECT_EQ(q_sign, SPFFT_EXPONENT_POSITIVE);
 
   std::vector<double> c2c_sparse(2 * q_sparse);
   for (size_t i = 0; i < c2c_sparse.size(); ++i) {
@@ -203,11 +190,11 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
   }
   std::vector<double> c2c_space(2 * q_space);
   std::vector<double> c2c_back(2 * q_sparse);
-  EXPECT_EQ(spfft_plan_c2c_double_sparse_to_dense(plan_c2c, c2c_sparse.data(), c2c_space.data(),
-                                                  SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_c2c_double_backward(plan_c2c, c2c_sparse.data(), c2c_space.data(),
+                                           SPFFT_NO_SCALING),
             SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_c2c_double_dense_to_sparse(plan_c2c, c2c_space.data(), c2c_back.data(),
-                                                  SPFFT_FULL_SCALING),
+  EXPECT_EQ(spfft_plan_c2c_double_forward(plan_c2c, c2c_space.data(), c2c_back.data(),
+                                          SPFFT_FULL_SCALING),
             SPFFT_SUCCESS);
   EXPECT_LT(test_util::rel_l2_error_complex(
                 reinterpret_cast<const std::complex<double>*>(c2c_back.data()),
@@ -217,14 +204,10 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
   EXPECT_EQ(alloc_state.allocs, alloc_state.deallocs);
   EXPECT_EQ(spfft_plan_c2c_double_destroy(plan_c2c), SPFFT_SUCCESS);
 
-  // PlanC2C float with NULL opts and negative sparse-to-dense exponent sign
+  // PlanC2C float with NULL opts
   SpfftPlanC2CFloat pf = nullptr;
-  ASSERT_EQ(spfft_plan_c2c_float_create(&pf, 1, dx, dy, dz, c2c_n, c2c_idx.data(),
-                                        SPFFT_EXPONENT_NEGATIVE, nullptr),
+  ASSERT_EQ(spfft_plan_c2c_float_create(&pf, 1, dx, dy, dz, c2c_n, c2c_idx.data(), nullptr),
             SPFFT_SUCCESS);
-  SpfftExponentSign f_sign = SPFFT_EXPONENT_POSITIVE;
-  EXPECT_EQ(spfft_plan_c2c_float_sparse_to_dense_sign(pf, &f_sign), SPFFT_SUCCESS);
-  EXPECT_EQ(f_sign, SPFFT_EXPONENT_NEGATIVE);
   size_t sp_sz = 0, sr_sz = 0;
   EXPECT_EQ(spfft_plan_c2c_float_dense_buffer_size(pf, &sp_sz), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_c2c_float_sparse_buffer_size(pf, &sr_sz), SPFFT_SUCCESS);
@@ -232,15 +215,15 @@ TEST(CApi, PlanC2CDoubleAndFloat) {
   for (size_t i = 0; i < s_in.size(); ++i) {
     s_in[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.25f;
   }
-  EXPECT_EQ(spfft_plan_c2c_float_sparse_to_dense(pf, s_in.data(), g_out.data(), SPFFT_FULL_SCALING),
+  EXPECT_EQ(spfft_plan_c2c_float_backward(pf, s_in.data(), g_out.data(), SPFFT_FULL_SCALING),
             SPFFT_SUCCESS);
   const auto* s_in_c = reinterpret_cast<const std::complex<float>*>(s_in.data());
-  auto g_ref = test_util::ref_sparse_to_dense_c2c<float>(
-      dx, dy, dz, c2c_idx, s_in_c, spfft::ScalingType::Full, spfft::ExponentSign::Negative);
+  auto g_ref =
+      test_util::ref_backward_c2c<float>(dx, dy, dz, c2c_idx, s_in_c, spfft::ScalingType::Full);
   EXPECT_LT(test_util::rel_l2_error_complex(
                 reinterpret_cast<const std::complex<float>*>(g_out.data()), g_ref.data(), sp_sz),
             1e-5);
-  EXPECT_EQ(spfft_plan_c2c_float_dense_to_sparse(pf, g_out.data(), s_out.data(), SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_c2c_float_forward(pf, g_out.data(), s_out.data(), SPFFT_NO_SCALING),
             SPFFT_SUCCESS);
   for (size_t i = 0; i < s_in.size(); ++i) {
     EXPECT_NEAR(s_in[i], s_out[i], 1e-4f);
@@ -264,13 +247,12 @@ TEST(CApi, PlanR2CDoubleAndFloat) {
     EXPECT_EQ(spfft_plan_r2c_double_dense_buffer_size(prd, &sp_sz), SPFFT_SUCCESS);
     std::vector<double> r_space(sp_sz);
     std::vector<std::complex<double>> r_out(r_vals.size());
-    EXPECT_EQ(
-        spfft_plan_r2c_double_sparse_to_dense(prd, reinterpret_cast<const double*>(r_vals.data()),
-                                              r_space.data(), SPFFT_NO_SCALING),
-        SPFFT_SUCCESS);
-    auto ref = test_util::ref_sparse_to_dense_r2c<double>(dx, dy, dz, r_idx, r_vals.data());
+    EXPECT_EQ(spfft_plan_r2c_double_backward(prd, reinterpret_cast<const double*>(r_vals.data()),
+                                             r_space.data(), SPFFT_NO_SCALING),
+              SPFFT_SUCCESS);
+    auto ref = test_util::ref_backward_r2c<double>(dx, dy, dz, r_idx, r_vals.data());
     EXPECT_LT(test_util::rel_l2_error_real(r_space.data(), ref.data(), sp_sz), 1e-12);
-    EXPECT_EQ(spfft_plan_r2c_double_dense_to_sparse(
+    EXPECT_EQ(spfft_plan_r2c_double_forward(
                   prd, r_space.data(), reinterpret_cast<double*>(r_out.data()), SPFFT_FULL_SCALING),
               SPFFT_SUCCESS);
     EXPECT_LT(test_util::rel_l2_error_complex(r_out.data(), r_vals.data(), r_vals.size()), 1e-12);
@@ -289,15 +271,14 @@ TEST(CApi, PlanR2CDoubleAndFloat) {
     EXPECT_EQ(spfft_plan_r2c_float_dense_buffer_size(prf, &sp_sz), SPFFT_SUCCESS);
     std::vector<float> r_space(sp_sz);
     std::vector<std::complex<float>> r_out(r_vals.size());
-    // Scale on the sparse-to-dense side instead.
-    EXPECT_EQ(
-        spfft_plan_r2c_float_sparse_to_dense(prf, reinterpret_cast<const float*>(r_vals.data()),
-                                             r_space.data(), SPFFT_FULL_SCALING),
-        SPFFT_SUCCESS);
-    auto ref = test_util::ref_sparse_to_dense_r2c<float>(dx, dy, dz, r_idx, r_vals.data(),
-                                                         spfft::ScalingType::Full);
+    // Scale on the backward side instead.
+    EXPECT_EQ(spfft_plan_r2c_float_backward(prf, reinterpret_cast<const float*>(r_vals.data()),
+                                            r_space.data(), SPFFT_FULL_SCALING),
+              SPFFT_SUCCESS);
+    auto ref = test_util::ref_backward_r2c<float>(dx, dy, dz, r_idx, r_vals.data(),
+                                                  spfft::ScalingType::Full);
     EXPECT_LT(test_util::rel_l2_error_real(r_space.data(), ref.data(), sp_sz), 1e-5);
-    EXPECT_EQ(spfft_plan_r2c_float_dense_to_sparse(
+    EXPECT_EQ(spfft_plan_r2c_float_forward(
                   prf, r_space.data(), reinterpret_cast<float*>(r_out.data()), SPFFT_NO_SCALING),
               SPFFT_SUCCESS);
     std::vector<std::complex<double>> r_vals_d(r_vals.begin(), r_vals.end());
@@ -368,28 +349,22 @@ void expect_no_communicator(SpfftError (*query)(Plan, SpfftComm*, int*),
 
 // Checks the argument validation of the transforms of plan with prefix, whose input and output
 // buffers are in and out.
-#define EXPECT_TRANSFORM_ARGUMENT_ERRORS(prefix, plan, sparse, dense)                            \
-  do {                                                                                           \
-    EXPECT_EQ(prefix##_sparse_to_dense(nullptr, sparse, dense, SPFFT_NO_SCALING),                \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_sparse_to_dense(plan, nullptr, dense, SPFFT_NO_SCALING),                  \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_sparse_to_dense(plan, sparse, nullptr, SPFFT_NO_SCALING),                 \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_sparse_to_dense(plan, sparse, dense, static_cast<SpfftScalingType>(7)),   \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_dense_to_sparse(nullptr, dense, sparse, SPFFT_NO_SCALING),                \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_dense_to_sparse(plan, nullptr, sparse, SPFFT_NO_SCALING),                 \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_dense_to_sparse(plan, dense, nullptr, SPFFT_NO_SCALING),                  \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_EQ(prefix##_dense_to_sparse(plan, dense, sparse, static_cast<SpfftScalingType>(-1)),  \
-              SPFFT_INPUT_ERROR);                                                                \
-    EXPECT_GT(std::strlen(spfft_last_error_message()), 0u);                                      \
-    EXPECT_EQ(prefix##_sparse_to_dense(plan, sparse, dense, SPFFT_FULL_SCALING), SPFFT_SUCCESS); \
-    EXPECT_EQ(prefix##_dense_to_sparse(plan, dense, sparse, SPFFT_FULL_SCALING), SPFFT_SUCCESS); \
-    EXPECT_STREQ(spfft_last_error_message(), "");                                                \
+#define EXPECT_TRANSFORM_ARGUMENT_ERRORS(prefix, plan, sparse, dense)                          \
+  do {                                                                                         \
+    EXPECT_EQ(prefix##_backward(nullptr, sparse, dense, SPFFT_NO_SCALING), SPFFT_INPUT_ERROR); \
+    EXPECT_EQ(prefix##_backward(plan, nullptr, dense, SPFFT_NO_SCALING), SPFFT_INPUT_ERROR);   \
+    EXPECT_EQ(prefix##_backward(plan, sparse, nullptr, SPFFT_NO_SCALING), SPFFT_INPUT_ERROR);  \
+    EXPECT_EQ(prefix##_backward(plan, sparse, dense, static_cast<SpfftScalingType>(7)),        \
+              SPFFT_INPUT_ERROR);                                                              \
+    EXPECT_EQ(prefix##_forward(nullptr, dense, sparse, SPFFT_NO_SCALING), SPFFT_INPUT_ERROR);  \
+    EXPECT_EQ(prefix##_forward(plan, nullptr, sparse, SPFFT_NO_SCALING), SPFFT_INPUT_ERROR);   \
+    EXPECT_EQ(prefix##_forward(plan, dense, nullptr, SPFFT_NO_SCALING), SPFFT_INPUT_ERROR);    \
+    EXPECT_EQ(prefix##_forward(plan, dense, sparse, static_cast<SpfftScalingType>(-1)),        \
+              SPFFT_INPUT_ERROR);                                                              \
+    EXPECT_GT(std::strlen(spfft_last_error_message()), 0u);                                    \
+    EXPECT_EQ(prefix##_backward(plan, sparse, dense, SPFFT_FULL_SCALING), SPFFT_SUCCESS);      \
+    EXPECT_EQ(prefix##_forward(plan, dense, sparse, SPFFT_FULL_SCALING), SPFFT_SUCCESS);       \
+    EXPECT_STREQ(spfft_last_error_message(), "");                                              \
   } while (false)
 
 TEST(CApi, AllPlanTypesQueriesAndArgumentValidation) {
@@ -412,24 +387,19 @@ TEST(CApi, AllPlanTypesQueriesAndArgumentValidation) {
 
   {
     SpfftPlanC2CFloat plan = nullptr;
-    ASSERT_EQ(spfft_plan_c2c_float_create(&plan, batch, dx, dy, dz, n, idx.data(),
-                                          SPFFT_EXPONENT_NEGATIVE, opts),
+    ASSERT_EQ(spfft_plan_c2c_float_create(&plan, batch, dx, dy, dz, n, idx.data(), opts),
               SPFFT_SUCCESS);
     EXPECT_LOCAL_PLAN_QUERIES(spfft_plan_c2c_float, plan, batch, dx, dy, dz, n);
-    expect_query(spfft_plan_c2c_float_sparse_to_dense_sign, plan, SPFFT_EXPONENT_NEGATIVE, "sign");
     EXPECT_TRANSFORM_ARGUMENT_ERRORS(spfft_plan_c2c_float, plan, sparse_f.data(), dense_f.data());
-    EXPECT_EQ(spfft_plan_c2c_float_sparse_to_dense(plan, dense_f.data(), dense_f.data(),
-                                                   SPFFT_NO_SCALING),
+    EXPECT_EQ(spfft_plan_c2c_float_backward(plan, dense_f.data(), dense_f.data(), SPFFT_NO_SCALING),
               SPFFT_INPUT_ERROR);  // aliasing
     EXPECT_EQ(spfft_plan_c2c_float_destroy(plan), SPFFT_SUCCESS);
   }
   {
     SpfftPlanC2CDouble plan = nullptr;
-    ASSERT_EQ(spfft_plan_c2c_double_create(&plan, batch, dx, dy, dz, n, idx.data(),
-                                           SPFFT_EXPONENT_POSITIVE, opts),
+    ASSERT_EQ(spfft_plan_c2c_double_create(&plan, batch, dx, dy, dz, n, idx.data(), opts),
               SPFFT_SUCCESS);
     EXPECT_LOCAL_PLAN_QUERIES(spfft_plan_c2c_double, plan, batch, dx, dy, dz, n);
-    expect_query(spfft_plan_c2c_double_sparse_to_dense_sign, plan, SPFFT_EXPONENT_POSITIVE, "sign");
     EXPECT_TRANSFORM_ARGUMENT_ERRORS(spfft_plan_c2c_double, plan, sparse_d.data(), dense_d.data());
     EXPECT_EQ(spfft_plan_c2c_double_destroy(plan), SPFFT_SUCCESS);
   }
@@ -462,22 +432,20 @@ TEST(CApi, AllPlanTypesQueriesAndArgumentValidation) {
 
 TEST(CApi, PlanCreateArgumentValidation) {
   const std::vector<int32_t> idx = {0, 0, 0, 1, 1, 1};
-  constexpr auto kPos = SPFFT_EXPONENT_POSITIVE;
 
   // NULL output handle pointer
-  EXPECT_EQ(spfft_plan_c2c_double_create(nullptr, 1, 4, 4, 4, 2, idx.data(), kPos, nullptr),
+  EXPECT_EQ(spfft_plan_c2c_double_create(nullptr, 1, 4, 4, 4, 2, idx.data(), nullptr),
             SPFFT_INPUT_ERROR);
   EXPECT_EQ(spfft_plan_r2c_float_create(nullptr, 1, 4, 4, 4, 2, idx.data(), nullptr),
             SPFFT_INPUT_ERROR);
 
   // Negative element count, or NULL indices with a positive count
   SpfftPlanC2CDouble c2c = reinterpret_cast<SpfftPlanC2CDouble>(0x1);
-  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, -1, idx.data(), kPos, nullptr),
+  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, -1, idx.data(), nullptr),
             SPFFT_INPUT_ERROR);
   EXPECT_EQ(c2c, nullptr);
   c2c = reinterpret_cast<SpfftPlanC2CDouble>(0x1);
-  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, 2, nullptr, kPos, nullptr),
-            SPFFT_INPUT_ERROR);
+  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, 2, nullptr, nullptr), SPFFT_INPUT_ERROR);
   EXPECT_EQ(c2c, nullptr);
 
   // Invalid indices are reported through the C interface.
@@ -489,20 +457,19 @@ TEST(CApi, PlanCreateArgumentValidation) {
   EXPECT_NE(std::string(spfft_last_error_message()).find("R2C"), std::string::npos);
   const std::vector<int32_t> dup = {1, 1, 1, 1, 1, 1};
   SpfftPlanC2CFloat c2c_f = reinterpret_cast<SpfftPlanC2CFloat>(0x1);
-  EXPECT_EQ(spfft_plan_c2c_float_create(&c2c_f, 1, 4, 4, 4, 2, dup.data(), kPos, nullptr),
+  EXPECT_EQ(spfft_plan_c2c_float_create(&c2c_f, 1, 4, 4, 4, 2, dup.data(), nullptr),
             SPFFT_INPUT_ERROR);
   EXPECT_EQ(c2c_f, nullptr);
 
   // NULL indices are allowed for an empty plan, which zero-fills its dense output.
-  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, 0, nullptr, kPos, nullptr),
-            SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, 0, nullptr, nullptr), SPFFT_SUCCESS);
   std::vector<double> dense(2 * 64, 3.0);
-  EXPECT_EQ(spfft_plan_c2c_double_sparse_to_dense(c2c, nullptr, dense.data(), SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_c2c_double_backward(c2c, nullptr, dense.data(), SPFFT_NO_SCALING),
             SPFFT_SUCCESS);
   for (double v : dense) {
     EXPECT_EQ(v, 0.0);
   }
-  EXPECT_EQ(spfft_plan_c2c_double_dense_to_sparse(c2c, dense.data(), nullptr, SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_c2c_double_forward(c2c, dense.data(), nullptr, SPFFT_NO_SCALING),
             SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_c2c_double_destroy(c2c), SPFFT_SUCCESS);
 
@@ -510,7 +477,7 @@ TEST(CApi, PlanCreateArgumentValidation) {
   SpfftOptions gpu_opts = nullptr;
   ASSERT_EQ(spfft_options_create(&gpu_opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_options_set_processing_unit(gpu_opts, SPFFT_PU_GPU), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, 2, idx.data(), kPos, gpu_opts),
+  EXPECT_EQ(spfft_plan_c2c_double_create(&c2c, 1, 4, 4, 4, 2, idx.data(), gpu_opts),
             SPFFT_NOT_IMPLEMENTED_ERROR);
   EXPECT_EQ(c2c, nullptr);
   EXPECT_EQ(spfft_options_destroy(gpu_opts), SPFFT_SUCCESS);
@@ -607,17 +574,17 @@ TEST(CApi, AllocatorFailureAndOptionsLifetime) {
   auto* out = reinterpret_cast<double*>(back.data());
 
   state.fail = true;
-  EXPECT_EQ(spfft_plan_r2c_double_sparse_to_dense(plan, in, dense.data(), SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_r2c_double_backward(plan, in, dense.data(), SPFFT_NO_SCALING),
             SPFFT_MEMORY_ALLOC_ERROR);
   EXPECT_GT(std::strlen(spfft_last_error_message()), 0u);
-  EXPECT_EQ(spfft_plan_r2c_double_dense_to_sparse(plan, dense.data(), out, SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_r2c_double_forward(plan, dense.data(), out, SPFFT_NO_SCALING),
             SPFFT_MEMORY_ALLOC_ERROR);
 
   // The plan stays usable after a failed allocation.
   state.fail = false;
-  EXPECT_EQ(spfft_plan_r2c_double_sparse_to_dense(plan, in, dense.data(), SPFFT_NO_SCALING),
+  EXPECT_EQ(spfft_plan_r2c_double_backward(plan, in, dense.data(), SPFFT_NO_SCALING),
             SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_double_dense_to_sparse(plan, dense.data(), out, SPFFT_FULL_SCALING),
+  EXPECT_EQ(spfft_plan_r2c_double_forward(plan, dense.data(), out, SPFFT_FULL_SCALING),
             SPFFT_SUCCESS);
   EXPECT_LT(test_util::rel_l2_error_complex(back.data(), vals.data(), vals.size()), 1e-12);
   EXPECT_GT(state.counts.allocs, 0);

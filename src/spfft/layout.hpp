@@ -20,7 +20,6 @@
 #endif
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -194,7 +193,6 @@ public:
   [[nodiscard]] std::size_t dense_buffer_size() const noexcept { return dense_buffer_size_; }
   [[nodiscard]] std::size_t sparse_buffer_size() const noexcept { return sparse_buffer_size_; }
   [[nodiscard]] std::optional<Communicator> communicator() const noexcept { return comm_; }
-  [[nodiscard]] ExponentSign sparse_to_dense_sign() const noexcept { return sparse_to_dense_sign_; }
 
 protected:
   // Check that the buffers have a size in bytes, for elements of space_bytes (dense) and
@@ -254,23 +252,14 @@ protected:
   std::optional<Communicator> comm_;
   // R2C: local indices of the self-conjugate sticks (see LocalStickData::self_conjugate_sticks).
   std::vector<IntType> self_conjugate_local_k_;
-  // Exponent sign of the sparse-to-dense transform. The backends always transform with +1 from
-  // sparse to dense; Negative is realized by mirroring the sparse indices (see
-  // parse_local_indices). Inside the backends, "backward"/"bwd" therefore names the +1 FFTs of
-  // the sparse-to-dense transform and "forward"/"fwd" the -1 FFTs of dense-to-sparse.
-  ExponentSign sparse_to_dense_sign_ = ExponentSign::Positive;
   // True for a distributed plan on more than one rank, where data is exchanged between ranks.
   bool is_distributed_exchange_ = false;
 
 private:
   friend struct PlanSetup;
 
-  void init_dims(bool r2c, ExponentSign sign, IntType batch_size, IntType dim_x, IntType dim_y,
-                 IntType dim_z, IntType dim_z_local) {
-    if (sign != ExponentSign::Positive && sign != ExponentSign::Negative) {
-      throw InputError("SpFFT: Invalid exponent sign");
-    }
-    assert(!r2c || sign == ExponentSign::Positive);
+  void init_dims(bool r2c, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+                 IntType dim_z_local) {
     if (batch_size < 1) {
       throw InputError("SpFFT: batch_size must be >= 1");
     }
@@ -280,7 +269,6 @@ private:
     if (dim_z_local < 0) {
       throw InputError("SpFFT: dim_z_local must be >= 0");
     }
-    sparse_to_dense_sign_ = sign;
     batch_size_ = batch_size;
     dim_x_ = dim_x;
     dim_x_freq_ = r2c ? (dim_x / 2 + 1) : dim_x;
@@ -328,15 +316,13 @@ struct PlanSetup {
   LocalStickData local;
   RankDistribution ranks;  // empty for local plans
 
-  // sign is the exponent sign of the sparse-to-dense transform; R2C plans require Positive.
-  [[nodiscard]] static PlanSetup make_local(bool r2c, ExponentSign sign, IntType batch_size,
-                                            IntType dim_x, IntType dim_y, IntType dim_z,
+  [[nodiscard]] static PlanSetup make_local(bool r2c, IntType batch_size, IntType dim_x,
+                                            IntType dim_y, IntType dim_z,
                                             std::span<const IntType> indices) {
     PlanSetup setup;
     PlanLayout& layout = setup.layout;
-    layout.init_dims(r2c, sign, batch_size, dim_x, dim_y, dim_z, dim_z);
-    setup.local =
-        parse_local_indices(r2c, sign == ExponentSign::Negative, dim_x, dim_y, dim_z, indices);
+    layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z);
+    setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
     layout.init_local_counts(setup.local);
     layout.num_global_elements_ = static_cast<std::int64_t>(setup.local.num_elements);
     layout.num_global_sticks_ = setup.local.num_sticks;
@@ -345,11 +331,10 @@ struct PlanSetup {
   }
 
   [[nodiscard]] static PlanSetup make_distributed(
-      [[maybe_unused]] bool r2c, [[maybe_unused]] ExponentSign sign,
-      [[maybe_unused]] const Communicator& comm, [[maybe_unused]] IntType batch_size,
-      [[maybe_unused]] IntType dim_x, [[maybe_unused]] IntType dim_y,
-      [[maybe_unused]] IntType dim_z, [[maybe_unused]] IntType dim_z_local,
-      [[maybe_unused]] std::span<const IntType> indices) {
+      [[maybe_unused]] bool r2c, [[maybe_unused]] const Communicator& comm,
+      [[maybe_unused]] IntType batch_size, [[maybe_unused]] IntType dim_x,
+      [[maybe_unused]] IntType dim_y, [[maybe_unused]] IntType dim_z,
+      [[maybe_unused]] IntType dim_z_local, [[maybe_unused]] std::span<const IntType> indices) {
 #ifndef SPFFT_MPI
     throw NotImplementedError("SpFFT: Library was built without MPI support");
 #else
@@ -368,10 +353,9 @@ struct PlanSetup {
     std::exception_ptr local_error;
     IntType local_status = SPFFT_SUCCESS;
     try {
-      layout.init_dims(r2c, sign, batch_size, dim_x, dim_y, dim_z, dim_z_local);
+      layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z_local);
       layout.comm_ = comm;
-      setup.local =
-          parse_local_indices(r2c, sign == ExponentSign::Negative, dim_x, dim_y, dim_z, indices);
+      setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
       layout.init_local_counts(setup.local);
     } catch (...) {
       local_error = std::current_exception();
@@ -381,7 +365,6 @@ struct PlanSetup {
     // Gather per-rank status and scalar parameters and validate consistency across all ranks.
     struct RankParams {
       IntType status;  // SpfftError of the local validation
-      IntType sign;
       IntType batch_size;
       IntType dim_x;
       IntType dim_y;
@@ -392,7 +375,6 @@ struct PlanSetup {
     };
 
     const RankParams local_params{local_status,
-                                  static_cast<IntType>(sign),
                                   batch_size,
                                   dim_x,
                                   dim_y,
@@ -401,7 +383,7 @@ struct PlanSetup {
                                   layout.num_local_sticks_,
                                   layout.num_local_elements_};
     std::vector<RankParams> all_params(num_ranks);
-    MpiDatatypeHandle param_type = MpiDatatypeHandle::create_contiguous(9, MPI_INT32_T);
+    MpiDatatypeHandle param_type = MpiDatatypeHandle::create_contiguous(8, MPI_INT32_T);
     mpi_check(MPI_Allgather(&local_params, 1, param_type.get(), all_params.data(), 1,
                             param_type.get(), mpi_comm),
               "MPI_Allgather");
@@ -427,8 +409,7 @@ struct PlanSetup {
 
     for (std::size_t r = 0; r < num_ranks; ++r) {
       const auto& p = all_params[r];
-      if (p.sign != local_params.sign || p.batch_size != batch_size || p.dim_x != dim_x ||
-          p.dim_y != dim_y || p.dim_z != dim_z) {
+      if (p.batch_size != batch_size || p.dim_x != dim_x || p.dim_y != dim_y || p.dim_z != dim_z) {
         throw InputError("SpFFT: Distributed plan parameters mismatch across MPI ranks");
       }
       ranks.z_offsets[r] = static_cast<IntType>(total_z);

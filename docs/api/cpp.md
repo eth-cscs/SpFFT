@@ -30,9 +30,6 @@ All symbols are in the namespace `spfft`. The plans are instantiated for `float`
 ```{doxygenenum} spfft::ScalingType
 ```
 
-```{doxygenenum} spfft::ExponentSign
-```
-
 ## MPI
 
 ```{doxygenclass} spfft::Communicator

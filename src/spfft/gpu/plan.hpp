@@ -52,21 +52,20 @@ public:
 
   // Local (non-MPI) constructor.
   GpuPlan(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          std::span<const IntType> indices, ExponentSign sign, const Options& opts)
-      : GpuPlan(PlanSetup::make_local(R2C, sign, batch_size, dim_x, dim_y, dim_z, indices), opts) {}
+          std::span<const IntType> indices, const Options& opts)
+      : GpuPlan(PlanSetup::make_local(R2C, batch_size, dim_x, dim_y, dim_z, indices), opts) {}
 
   // Distributed (MPI) constructor.
   GpuPlan(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          IntType dim_z_local, std::span<const IntType> indices, ExponentSign sign,
-          const Options& opts)
-      : GpuPlan(PlanSetup::make_distributed(R2C, sign, comm, batch_size, dim_x, dim_y, dim_z,
-                                            dim_z_local, indices),
+          IntType dim_z_local, std::span<const IntType> indices, const Options& opts)
+      : GpuPlan(PlanSetup::make_distributed(R2C, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local,
+                                            indices),
                 opts) {}
 
-  void dense_to_sparse(const Space* input, Complex* output, ScalingType scaling) {
+  void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
     // reported on all ranks before the next collective call (see RankAgreement).
-    RankAgreement agreement = transform_agreement("Distributed dense_to_sparse");
+    RankAgreement agreement = transform_agreement("Distributed forward");
     agreement.expect_equal(static_cast<int>(scaling),
                            "SpFFT: ScalingType differs between MPI ranks");
     std::optional<GpuDeviceGuard> guard;
@@ -107,16 +106,16 @@ public:
 
     const bool scaled = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      dense_to_sparse_local(input, output, scaled, input_on_device, output_on_device);
+      forward_local(input, output, scaled, input_on_device, output_on_device);
     } else {
-      dense_to_sparse_mpi(input, output, scaled, input_on_device, output_on_device, agreement);
+      forward_mpi(input, output, scaled, input_on_device, output_on_device, agreement);
     }
   }
 
-  void sparse_to_dense(const Complex* input, Space* output, ScalingType scaling) {
+  void backward(const Complex* input, Space* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
     // reported on all ranks before the next collective call (see RankAgreement).
-    RankAgreement agreement = transform_agreement("Distributed sparse_to_dense");
+    RankAgreement agreement = transform_agreement("Distributed backward");
     agreement.expect_equal(static_cast<int>(scaling),
                            "SpFFT: ScalingType differs between MPI ranks");
     std::optional<GpuDeviceGuard> guard;
@@ -169,9 +168,9 @@ public:
 
     const bool scaled = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      sparse_to_dense_local(input, output, scaled, input_on_device, output_on_device);
+      backward_local(input, output, scaled, input_on_device, output_on_device);
     } else {
-      sparse_to_dense_mpi(input, output, scaled, input_on_device, output_on_device, agreement);
+      backward_mpi(input, output, scaled, input_on_device, output_on_device, agreement);
     }
   }
 
@@ -334,8 +333,8 @@ private:
   }
 #endif
 
-  void sparse_to_dense_local(const Complex* input, Space* output, bool scaled, bool input_on_device,
-                             bool output_on_device) {
+  void backward_local(const Complex* input, Space* output, bool scaled, bool input_on_device,
+                      bool output_on_device) {
     // Everything is allocated before the first copy, and the guard (destroyed before the buffers)
     // waits for the copies of the caller's buffers when an exception leaves.
     GpuBuffer<Complex> d_sparse_in;
@@ -344,7 +343,7 @@ private:
       d_sparse_in = alloc_gpu<Complex>(sparse_buffer_size_);
       sparse_dev = d_sparse_in.data();
     }
-    GpuBuffer<Complex> work = alloc_gpu<Complex>(backend_->sparse_to_dense_work_size());
+    GpuBuffer<Complex> work = alloc_gpu<Complex>(backend_->backward_work_size());
     GpuBuffer<Space> d_out;
     if (!output_on_device) {
       d_out = alloc_gpu<Space>(local_grid_size_);
@@ -369,7 +368,7 @@ private:
           sparse_dev + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
       Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
       Space* target = output_on_device ? batch_out : d_out.data();
-      backend_->sparse_to_dense(batch_in, target, work.data(), scaled);
+      backend_->backward(batch_in, target, work.data(), scaled);
       if (!output_on_device) {
         gpu_memcpy_async(batch_out, target, local_grid_size_ * sizeof(Space), kMemcpyDefault,
                          stream_);
@@ -386,8 +385,8 @@ private:
     }
   }
 
-  void dense_to_sparse_local(const Space* input, Complex* output, bool scaled, bool input_on_device,
-                             bool output_on_device) {
+  void forward_local(const Space* input, Complex* output, bool scaled, bool input_on_device,
+                     bool output_on_device) {
     GpuBuffer<Complex> d_sparse_out;
     Complex* sparse_dev = output;
     if (!output_on_device) {
@@ -398,7 +397,7 @@ private:
     if (!input_on_device) {
       d_space_in = alloc_gpu<Space>(local_grid_size_);
     }
-    GpuBuffer<Complex> work = alloc_gpu<Complex>(backend_->dense_to_sparse_work_size());
+    GpuBuffer<Complex> work = alloc_gpu<Complex>(backend_->forward_work_size());
     // Waits for the copies of the caller's buffers when an exception leaves.
     GpuStreamSyncGuard copies(stream_, device_id_);
 
@@ -411,7 +410,7 @@ private:
         gpu_memcpy_async(d_space_in.data(), batch_in, d_space_in.bytes(), kMemcpyDefault, stream_);
         space_dev = d_space_in.data();
       }
-      backend_->dense_to_sparse(space_dev, batch_out, work.data(), scaled);
+      backend_->forward(space_dev, batch_out, work.data(), scaled);
     }
 
     if (!output_on_device) {
@@ -426,8 +425,8 @@ private:
 
   // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
   // RankAgreement).
-  void sparse_to_dense_mpi(const Complex* input, Space* output, bool scaled, bool input_on_device,
-                           bool output_on_device, RankAgreement& agreement) {
+  void backward_mpi(const Complex* input, Space* output, bool scaled, bool input_on_device,
+                    bool output_on_device, RankAgreement& agreement) {
 #ifdef SPFFT_MPI
     const MPI_Comm mpi_comm = Access::impl(*comm_)->comm;
     const std::size_t sticks_elems =
@@ -570,8 +569,8 @@ private:
 
   // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
   // RankAgreement).
-  void dense_to_sparse_mpi(const Space* input, Complex* output, bool scaled, bool input_on_device,
-                           bool output_on_device, RankAgreement& agreement) {
+  void forward_mpi(const Space* input, Complex* output, bool scaled, bool input_on_device,
+                   bool output_on_device, RankAgreement& agreement) {
 #ifdef SPFFT_MPI
     const MPI_Comm mpi_comm = Access::impl(*comm_)->comm;
     const std::size_t sticks_elems =

@@ -46,8 +46,8 @@ int main() {
     std::vector<double> space(plan.dense_buffer_size());  // real values
     std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size());
 
-    plan.sparse_to_dense(freq.data(), space.data());
-    plan.dense_to_sparse(space.data(), freq_back.data(), spfft::ScalingType::Full);
+    plan.backward(freq.data(), space.data());
+    plan.forward(space.data(), freq_back.data(), spfft::ScalingType::Full);
     // [execute]
 
     double max_error = 0.0;

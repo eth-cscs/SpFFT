@@ -81,12 +81,6 @@ inline std::vector<std::complex<double>> dense_fft_3d(int dim_x, int dim_y, int 
   return out;
 }
 
-// FFTW sign of the sparse-to-dense (dense_to_sparse = false) or dense-to-sparse transform.
-inline int fftw_sign(spfft::ExponentSign sparse_to_dense_sign, bool dense_to_sparse) noexcept {
-  const bool positive = (sparse_to_dense_sign == spfft::ExponentSign::Positive) != dense_to_sparse;
-  return positive ? FFTW_BACKWARD : FFTW_FORWARD;
-}
-
 inline double scaling_factor(int dim_x, int dim_y, int dim_z, spfft::ScalingType scaling) noexcept {
   return scaling == spfft::ScalingType::Full
              ? 1.0 / (static_cast<double>(dim_x) * static_cast<double>(dim_y) *
@@ -94,12 +88,11 @@ inline double scaling_factor(int dim_x, int dim_y, int dim_z, spfft::ScalingType
              : 1.0;
 }
 
-// Reference sparse-to-dense C2C for a single batch.
+// Reference backward C2C for a single batch.
 template <typename T>
-inline std::vector<std::complex<double>> ref_sparse_to_dense_c2c(
+inline std::vector<std::complex<double>> ref_backward_c2c(
     int dim_x, int dim_y, int dim_z, const std::vector<spfft::IntType>& indices,
-    const std::complex<T>* sparse_in, spfft::ScalingType scaling = spfft::ScalingType::None,
-    spfft::ExponentSign sign = spfft::ExponentSign::Positive) {
+    const std::complex<T>* sparse_in, spfft::ScalingType scaling = spfft::ScalingType::None) {
   const std::size_t grid_size = static_cast<std::size_t>(dim_x) * static_cast<std::size_t>(dim_y) *
                                 static_cast<std::size_t>(dim_z);
   std::vector<std::complex<double>> freq(grid_size, {0.0, 0.0});
@@ -114,7 +107,7 @@ inline std::vector<std::complex<double>> ref_sparse_to_dense_c2c(
     freq[off] = {static_cast<double>(sparse_in[i].real()),
                  static_cast<double>(sparse_in[i].imag())};
   }
-  auto dense = dense_fft_3d(dim_x, dim_y, dim_z, freq, fftw_sign(sign, false));
+  auto dense = dense_fft_3d(dim_x, dim_y, dim_z, freq, FFTW_BACKWARD);
   const double factor = scaling_factor(dim_x, dim_y, dim_z, scaling);
   for (auto& v : dense) {
     v *= factor;
@@ -122,13 +115,14 @@ inline std::vector<std::complex<double>> ref_sparse_to_dense_c2c(
   return dense;
 }
 
-// Reference sparse-to-dense R2C for a single batch: completes Hermitian symmetry from the
+// Reference backward R2C for a single batch: completes Hermitian symmetry from the
 // x in [0, dim_x / 2] half (including omitted conjugates on the self-conjugate planes x = 0 and
 // x = dim_x / 2), runs dense 3D C2C backward, verifies imaginary part is ~0, and returns real part.
 template <typename T>
-inline std::vector<double> ref_sparse_to_dense_r2c(
-    int dim_x, int dim_y, int dim_z, const std::vector<spfft::IntType>& indices,
-    const std::complex<T>* sparse_in, spfft::ScalingType scaling = spfft::ScalingType::None) {
+inline std::vector<double> ref_backward_r2c(int dim_x, int dim_y, int dim_z,
+                                            const std::vector<spfft::IntType>& indices,
+                                            const std::complex<T>* sparse_in,
+                                            spfft::ScalingType scaling = spfft::ScalingType::None) {
   const std::size_t grid_size = static_cast<std::size_t>(dim_x) * static_cast<std::size_t>(dim_y) *
                                 static_cast<std::size_t>(dim_z);
   std::vector<std::complex<double>> freq(grid_size, {0.0, 0.0});
@@ -167,12 +161,12 @@ inline std::vector<double> ref_sparse_to_dense_r2c(
   return real_out;
 }
 
-// Reference dense-to-sparse C2C for a single batch.
+// Reference forward C2C for a single batch.
 template <typename T>
-inline std::vector<std::complex<double>> ref_dense_to_sparse_c2c(
-    int dim_x, int dim_y, int dim_z, const std::vector<spfft::IntType>& indices,
-    const std::complex<T>* space_in, spfft::ScalingType scaling,
-    spfft::ExponentSign sign = spfft::ExponentSign::Positive) {
+inline std::vector<std::complex<double>> ref_forward_c2c(int dim_x, int dim_y, int dim_z,
+                                                         const std::vector<spfft::IntType>& indices,
+                                                         const std::complex<T>* space_in,
+                                                         spfft::ScalingType scaling) {
   const std::size_t grid_size = static_cast<std::size_t>(dim_x) * static_cast<std::size_t>(dim_y) *
                                 static_cast<std::size_t>(dim_z);
   std::vector<std::complex<double>> dense_in(grid_size);
@@ -180,7 +174,7 @@ inline std::vector<std::complex<double>> ref_dense_to_sparse_c2c(
     dense_in[i] = {static_cast<double>(space_in[i].real()),
                    static_cast<double>(space_in[i].imag())};
   }
-  auto dense_freq = dense_fft_3d(dim_x, dim_y, dim_z, dense_in, fftw_sign(sign, true));
+  auto dense_freq = dense_fft_3d(dim_x, dim_y, dim_z, dense_in, FFTW_FORWARD);
   const double factor = scaling_factor(dim_x, dim_y, dim_z, scaling);
   const std::size_t num_elems = indices.size() / 3;
   std::vector<std::complex<double>> out(num_elems);
@@ -196,11 +190,12 @@ inline std::vector<std::complex<double>> ref_dense_to_sparse_c2c(
   return out;
 }
 
-// Reference dense-to-sparse R2C for a single batch.
+// Reference forward R2C for a single batch.
 template <typename T>
-inline std::vector<std::complex<double>> ref_dense_to_sparse_r2c(
-    int dim_x, int dim_y, int dim_z, const std::vector<spfft::IntType>& indices, const T* space_in,
-    spfft::ScalingType scaling) {
+inline std::vector<std::complex<double>> ref_forward_r2c(int dim_x, int dim_y, int dim_z,
+                                                         const std::vector<spfft::IntType>& indices,
+                                                         const T* space_in,
+                                                         spfft::ScalingType scaling) {
   const std::size_t grid_size = static_cast<std::size_t>(dim_x) * static_cast<std::size_t>(dim_y) *
                                 static_cast<std::size_t>(dim_z);
   std::vector<std::complex<double>> dense_in(grid_size);

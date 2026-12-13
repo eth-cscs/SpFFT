@@ -2,8 +2,7 @@
 
 SpFFT 2 is a new API: it requires C++20, separates plan types and moves configuration into
 `spfft::Options`. The transforms themselves are the same. A 1.x `Transform` becomes a
-`PlanC2C` or `PlanR2C`, and `backward()` / `forward()` become `sparse_to_dense()` /
-`dense_to_sparse()`.
+`PlanC2C` or `PlanR2C`, whose `backward()` and `forward()` keep their names and exponent signs.
 
 ## Equivalents
 
@@ -11,9 +10,8 @@ SpFFT 2 is a new API: it requires C++20, separates plan types and moves configur
 | --- | --- |
 | `spfft::Transform` / `spfft::TransformFloat` | `spfft::PlanC2C<double>` / `<float>`, `spfft::PlanR2C<double>` / `<float>` |
 | `SPFFT_TRANS_C2C` / `SPFFT_TRANS_R2C` | the plan class |
-| `transform.backward(input, output)` | `plan.sparse_to_dense(input, output)` |
-| `transform.forward(input, output, scaling)` | `plan.dense_to_sparse(input, output, scaling)` |
-| sign of the C2C exponent fixed to $+1$ in `backward()` | `spfft::ExponentSign::Positive` (or `Negative`) at plan creation |
+| `transform.backward(input, output)` | `plan.backward(input, output)` |
+| `transform.forward(input, output, scaling)` | `plan.forward(input, output, scaling)` |
 | `SPFFT_INDEX_TRIPLETS` | always `(x, y, z)` triplets |
 | `maxNumThreads` argument | `Options::set_num_threads()` |
 | `SPFFT_PU_HOST` / `SPFFT_PU_GPU` argument | `Options::set_processing_unit()`, which also accepts `ProcessingUnit::Auto` |
@@ -39,10 +37,9 @@ transform.forward(reinterpret_cast<const double*>(space), reinterpret_cast<doubl
 spfft::Options opts;
 opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(num_threads);
 
-spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices,
-                            spfft::ExponentSign::Positive, opts);
-plan.sparse_to_dense(freq, space);
-plan.dense_to_sparse(space, freq, spfft::ScalingType::Full);
+spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
+plan.backward(freq, space);
+plan.forward(space, freq, spfft::ScalingType::Full);
 ```
 
 ## Other changes

@@ -48,8 +48,7 @@ int run() {
   // [distribute]
 
   // [create-plan]
-  spfft::PlanC2C<double> plan(comm, 1, dim_x, dim_y, dim_z, dim_z_local, indices,
-                              spfft::ExponentSign::Positive);
+  spfft::PlanC2C<double> plan(comm, 1, dim_x, dim_y, dim_z, dim_z_local, indices);
   // [create-plan]
 
   std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
@@ -63,8 +62,8 @@ int run() {
   std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size());
 
   // Collective over the communicator: all ranks must call the transforms in the same order.
-  plan.sparse_to_dense(freq.data(), slab.data());
-  plan.dense_to_sparse(slab.data(), freq_back.data(), spfft::ScalingType::Full);
+  plan.backward(freq.data(), slab.data());
+  plan.forward(slab.data(), freq_back.data(), spfft::ScalingType::Full);
   // [execute]
 
   double local_error = 0.0;

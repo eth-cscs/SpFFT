@@ -15,20 +15,18 @@ namespace spfft {
 
 template <SupportedFloat T>
 PlanC2C<T>::PlanC2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-                    std::span<const IntType> indices, ExponentSign sparse_to_dense_sign,
-                    const Options& opts)
+                    std::span<const IntType> indices, const Options& opts)
     : impl_(detail::with_memory_alloc_error([&] {
-        return std::make_unique<Impl>(opts, batch_size, dim_x, dim_y, dim_z, indices,
-                                      sparse_to_dense_sign);
+        return std::make_unique<Impl>(opts, batch_size, dim_x, dim_y, dim_z, indices);
       })) {}
 
 template <SupportedFloat T>
 PlanC2C<T>::PlanC2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
                     IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
-                    ExponentSign sparse_to_dense_sign, const Options& opts)
+                    const Options& opts)
     : impl_(detail::with_memory_alloc_error([&] {
         return std::make_unique<Impl>(opts, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local,
-                                      indices, sparse_to_dense_sign);
+                                      indices);
       })) {}
 
 template <SupportedFloat T>
@@ -41,20 +39,15 @@ template <SupportedFloat T>
 PlanC2C<T>& PlanC2C<T>::operator=(PlanC2C&&) noexcept = default;
 
 template <SupportedFloat T>
-void PlanC2C<T>::sparse_to_dense(const std::complex<T>* input, std::complex<T>* output,
-                                 ScalingType scaling) {
-  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(sparse_to_dense(input, output, scaling)); });
+void PlanC2C<T>::backward(const std::complex<T>* input, std::complex<T>* output,
+                          ScalingType scaling) {
+  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(backward(input, output, scaling)); });
 }
 
 template <SupportedFloat T>
-void PlanC2C<T>::dense_to_sparse(const std::complex<T>* input, std::complex<T>* output,
-                                 ScalingType scaling) {
-  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(dense_to_sparse(input, output, scaling)); });
-}
-
-template <SupportedFloat T>
-ExponentSign PlanC2C<T>::sparse_to_dense_sign() const noexcept {
-  return SPFFT_DISPATCH_CONST(sparse_to_dense_sign());
+void PlanC2C<T>::forward(const std::complex<T>* input, std::complex<T>* output,
+                         ScalingType scaling) {
+  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(forward(input, output, scaling)); });
 }
 
 template <SupportedFloat T>

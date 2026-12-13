@@ -89,9 +89,9 @@ template <typename ElemT, typename... Counts>
 // size the corresponding *_work_size() returns (may be nullptr if that is 0); their contents are
 // undefined on entry and on return. scaled selects the scaling 1 / (dim_x * dim_y * dim_z).
 //
-// Local plans run sparse_to_dense() / dense_to_sparse(). Distributed plans run, per batch,
-// backward_z(), the exchange freq_buf -> space_buf, and backward_xy() for sparse-to-dense, and
-// forward_xy(), the exchange space_buf -> freq_buf, and forward_z() for dense-to-sparse. The z
+// Local plans run backward() / forward(). Distributed plans run, per batch,
+// backward_z(), the exchange freq_buf -> space_buf, and backward_xy() for backward, and
+// forward_xy(), the exchange space_buf -> freq_buf, and forward_z() for forward. The z
 // stages are only called on ranks with sticks, the xy stages only on ranks with planes.
 template <SupportedFloat T, bool R2C>
 class GpuFftBackend {
@@ -112,10 +112,10 @@ public:
 
   // Local plans: one batch, from the sparse input to the dense output and back. The inputs are not
   // modified.
-  [[nodiscard]] virtual std::size_t sparse_to_dense_work_size() const noexcept = 0;
-  virtual void sparse_to_dense(const Complex* input, Space* output, Complex* work, bool scaled) = 0;
-  [[nodiscard]] virtual std::size_t dense_to_sparse_work_size() const noexcept = 0;
-  virtual void dense_to_sparse(const Space* input, Complex* output, Complex* work, bool scaled) = 0;
+  [[nodiscard]] virtual std::size_t backward_work_size() const noexcept = 0;
+  virtual void backward(const Complex* input, Space* output, Complex* work, bool scaled) = 0;
+  [[nodiscard]] virtual std::size_t forward_work_size() const noexcept = 0;
+  virtual void forward(const Space* input, Complex* output, Complex* work, bool scaled) = 0;
 
   // Distributed plans: the stages of one batch. backward_xy() may overwrite space_buf, forward_z()
   // freq_buf; the other inputs are not modified.

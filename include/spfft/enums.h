@@ -14,16 +14,6 @@ enum SpfftScalingType {
   SPFFT_FULL_SCALING = 1 /**< Scale output by 1 / (dim_x * dim_y * dim_z). */
 };
 
-/**
- * @brief Sign of the exponent in the sparse-to-dense transform of a complex-to-complex plan.
- *
- * The dense-to-sparse transform uses the opposite sign.
- */
-enum SpfftExponentSign {
-  SPFFT_EXPONENT_NEGATIVE = -1, /**< @f$ e^{-2\pi i \ldots} @f$ */
-  SPFFT_EXPONENT_POSITIVE = 1   /**< @f$ e^{+2\pi i \ldots} @f$ */
-};
-
 /** @brief Processing unit selection for plan execution. */
 enum SpfftProcessingUnit {
   SPFFT_PU_AUTO = 0, /**< Let the library choose (GPU if built with GPU support and a GPU device is
@@ -41,7 +31,6 @@ enum SpfftMemoryType {
 
 #ifndef __cplusplus
 typedef enum SpfftScalingType SpfftScalingType;
-typedef enum SpfftExponentSign SpfftExponentSign;
 typedef enum SpfftProcessingUnit SpfftProcessingUnit;
 typedef enum SpfftMemoryType SpfftMemoryType;
 #endif

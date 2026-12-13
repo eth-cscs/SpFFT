@@ -37,9 +37,30 @@ The forward transform computes only the frequencies of the plan.
 
 ### Exponent sign
 
-The exponent signs are fixed: $+1$ for `backward()` and $-1$ for `forward()`. For the opposite
-convention with `PlanC2C`, conjugate the input and the output of a transform. With `PlanR2C`,
-conjugate the sparse values: for real $f$, $\sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k)$.
+The exponent signs are fixed: $+1$ for `backward()` and $-1$ for `forward()`.
+
+For the opposite convention with `PlanC2C`, create the plan with negated frequency indices: a
+value stored at $-k$ contributes $e^{+2\pi i (-k) x / N} = e^{-2\pi i k x / N}$, so both
+transforms change their sign, at no extra cost. The order of the sparse values stays the same.
+Negate each index modulo the grid size, in [standard indexing](indexing.md#standard-and-centered-indexing):
+
+```cpp
+// (k mod n) for k in standard or centered indexing, then negated: (n - k) mod n.
+auto negate = [](spfft::IntType k, spfft::IntType n) { return (n - (k % n + n) % n) % n; };
+for (std::size_t i = 0; i < indices.size(); i += 3) {
+  indices[i] = negate(indices[i], dim_x);
+  indices[i + 1] = negate(indices[i + 1], dim_y);
+  indices[i + 2] = negate(indices[i + 2], dim_z);
+}
+```
+
+Simply flipping the sign of centered indices fails for even $n$: the frequency $n / 2$ becomes
+$-n / 2$, outside the centered range, and plan creation throws `spfft::InputError`. Distributed
+plans are not affected otherwise: the negated z-columns of a rank still form whole columns.
+
+`PlanR2C` only accepts $x \ge 0$, so its indices cannot be negated. Conjugate the sparse values
+instead (the input of `backward()`, the output of `forward()`): for real $f$,
+$\sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k)$.
 
 ### Scaling
 

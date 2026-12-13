@@ -29,7 +29,8 @@ namespace spfft {
  * y / N_y + k_z z / N_z)} @f$.
  *
  * Either transform is optionally scaled by @f$ 1 / (N_x N_y N_z) @f$ when @c ScalingType::Full
- * is requested.
+ * is requested. The exponent signs are fixed; for the opposite convention, negate the frequency
+ * indices modulo the grid size (`(n - k) % n` for a standard index @p k in dimension size @p n).
  *
  * Only the sparse elements specified by @p indices are read/written;
  * all omitted frequencies are implicitly zero.

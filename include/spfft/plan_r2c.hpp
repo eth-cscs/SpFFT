@@ -29,7 +29,8 @@ namespace spfft {
  *
  * Either transform is optionally scaled by @f$ 1 / (N_x N_y N_z) @f$ when @c ScalingType::Full
  * is requested. The exponent signs are fixed; for the opposite convention, conjugate the sparse
- * values (@f$ \sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k) @f$ for real @f$ f @f$).
+ * values (@f$ \sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k) @f$ for real @f$ f @f$): the
+ * input of `backward()` and the output of `forward()`.
  *
  * Because real-valued space-domain data has conjugate-symmetric frequency coefficients
  * (@f$ \hat{f}(k_x, k_y, k_z) = \hat{f}^*(-k_x, -k_y, -k_z) @f$), only indices with

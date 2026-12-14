@@ -1,0 +1,276 @@
+name: CI
+
+on:
+  push:
+    branches: [master, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a branch or pull request cancels its runs still in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ##############################
+  # CPU: build, test and install
+  ##############################
+  cpu:
+    name: CPU ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC Debug
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Debug
+            shared: ON
+            mpi: ON
+            omp: ON
+          - name: GCC Release static
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: OFF
+            mpi: ON
+            omp: ON
+          - name: GCC Release without MPI and OpenMP
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: ON
+            mpi: OFF
+            omp: OFF
+          - name: GCC Release single architecture (x86-64-v3)
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: ON
+            mpi: ON
+            omp: ON
+            cmake_args: -DSPFFT_MULTI_ARCH=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3
+          - name: Clang Release
+            os: ubuntu-24.04
+            compiler: clang
+            build_type: Release
+            shared: ON
+            mpi: ON
+            omp: ON
+          - name: GCC Release arm64
+            os: ubuntu-24.04-arm
+            compiler: gcc
+            build_type: Release
+            shared: ON
+            mpi: ON
+            omp: ON
+          - name: AppleClang Release macOS arm64
+            os: macos-latest
+            compiler: appleclang
+            build_type: Release
+            shared: ON
+            mpi: ON
+            # AppleClang has no OpenMP.
+            omp: OFF
+
+    env:
+      # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores.
+      OMP_NUM_THREADS: 2
+      # Open MPI: single-copy shared memory transfers (CMA) can be blocked on CI machines.
+      OMPI_MCA_btl_vader_single_copy_mechanism: none
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          packages="ninja-build"
+          if [ "${{ matrix.mpi }}" = ON ]; then packages="$packages libopenmpi-dev openmpi-bin"; fi
+          if [ "${{ matrix.compiler }}" = clang ]; then
+            packages="$packages clang"
+            if [ "${{ matrix.omp }}" = ON ]; then packages="$packages libomp-dev"; fi
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $packages
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          packages="ninja"
+          if [ "${{ matrix.mpi }}" = ON ]; then packages="$packages open-mpi"; fi
+          brew install $packages
+          # Open MPI fails to create its session directory under the long default TMPDIR.
+          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+
+      - name: Select compiler
+        run: |
+          case "${{ matrix.compiler }}" in
+            gcc) echo "CC=gcc" >> "$GITHUB_ENV"; echo "CXX=g++" >> "$GITHUB_ENV" ;;
+            clang|appleclang) echo "CC=clang" >> "$GITHUB_ENV"; echo "CXX=clang++" >> "$GITHUB_ENV" ;;
+          esac
+          if [ "${{ runner.os }}" = macOS ]; then
+            echo "NPROC=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
+          else
+            echo "NPROC=$(nproc)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+          -DSPFFT_MPI=${{ matrix.mpi }}
+          -DSPFFT_OMP=${{ matrix.omp }}
+          -DSPFFT_BUILD_TESTS=ON
+          -DSPFFT_BUILD_EXAMPLES=ON
+          -DSPFFT_BUILD_BENCHMARKS=ON
+          ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --parallel "$NPROC"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel "$NPROC" --timeout 900
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Build and run examples against the installed package
+        run: |
+          cmake -S .github/ci/consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer --parallel "$NPROC"
+          ./build-consumer/c2c_local
+          ./build-consumer/c_api
+
+  ##################################################
+  # CUDA: build only (hosted runners have no GPU)
+  ##################################################
+  cuda:
+    name: CUDA ${{ matrix.cuda }}
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-${{ matrix.distro }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Oldest supported CUDA version.
+          - cuda: 12.0.1
+            distro: ubuntu22.04
+            # GCC 11 of Ubuntu 22.04 is too old for C++20; nvcc 12.0 supports up to GCC 12.
+            gcc: 12
+            # Ubuntu 22.04 ships CMake 3.22.
+            cmake_tarball: true
+          - cuda: 13.4.3
+            distro: ubuntu24.04
+            gcc: 13
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CC: gcc-${{ matrix.gcc }}
+      CXX: g++-${{ matrix.gcc }}
+      CUDAHOSTCXX: g++-${{ matrix.gcc }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl ninja-build libopenmpi-dev openmpi-bin \
+            gcc-${{ matrix.gcc }} g++-${{ matrix.gcc }}
+          if [ "${{ matrix.cmake_tarball }}" = true ]; then
+            curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
+              | tar -xz -C /opt
+            echo "/opt/cmake-3.31.6-linux-x86_64/bin" >> "$GITHUB_PATH"
+          else
+            apt-get install -y --no-install-recommends cmake
+          fi
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DSPFFT_GPU_BACKEND=CUDA
+          -DCMAKE_CUDA_ARCHITECTURES="80;90"
+          -DSPFFT_BUILD_TESTS=ON
+          -DSPFFT_BUILD_EXAMPLES=ON
+          -DSPFFT_BUILD_BENCHMARKS=ON
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Build examples against the installed package
+        run: |
+          cmake -S .github/ci/consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer --parallel "$(nproc)"
+
+  ##################################################
+  # ROCm: build only (hosted runners have no GPU)
+  ##################################################
+  rocm:
+    name: ROCm ${{ matrix.rocm }}
+    runs-on: ubuntu-24.04
+    # The base image has HIP, hipRTC and the ROCm compiler (rocm-dev); "-complete" adds the
+    # math libraries, which SpFFT does not use.
+    container: rocm/dev-ubuntu-24.04:${{ matrix.rocm }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        rocm: ["6.4.4", "7.2.4"]
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CMAKE_PREFIX_PATH: /opt/rocm
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build libopenmpi-dev openmpi-bin
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DSPFFT_GPU_BACKEND=ROCM
+          -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++
+          -DCMAKE_HIP_ARCHITECTURES="gfx90a;gfx942"
+          -DSPFFT_BUILD_TESTS=ON
+          -DSPFFT_BUILD_EXAMPLES=ON
+          -DSPFFT_BUILD_BENCHMARKS=ON
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Build examples against the installed package
+        run: |
+          cmake -S .github/ci/consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install;/opt/rocm"
+          cmake --build build-consumer --parallel "$(nproc)"

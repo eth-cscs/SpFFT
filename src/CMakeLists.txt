@@ -8,7 +8,6 @@ target_sources(spfft
     spfft/c_api.cpp
     spfft/communicator.cpp
     spfft/exceptions.cpp
-    spfft/host/fftw_mutex.cpp
     spfft/host/simd_fft_double.cpp
     spfft/host/simd_fft_float.cpp
     spfft/options.cpp
@@ -62,10 +61,6 @@ generate_export_header(spfft
 
 target_include_directories(spfft PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
-target_link_libraries(spfft PRIVATE FFTW::fftw3 FFTW::fftw3f)
-if(FFTW_PROVIDER STREQUAL "MKL")
-  target_compile_definitions(spfft PRIVATE SPFFT_FFTW_MKL)
-endif()
 if(SPFFT_MPI)
   target_link_libraries(spfft PRIVATE MPI::MPI_CXX)
 
@@ -285,9 +280,7 @@ if(SPFFT_INSTALL)
   endif()
   if(SPFFT_IS_STATIC)
     include(SpFFTPkgConfigHelpers)
-    # FFTW through its libraries rather than "Requires.private: fftw3 fftw3f", which needs the
-    # FFTW pkg-config files (FFTW is often found without them).
-    set(_spfft_pc_deps FFTW::fftw3 FFTW::fftw3f)
+    set(_spfft_pc_deps)
     if(SPFFT_EXTERNAL_HIGHWAY)
       list(APPEND _spfft_pc_deps hwy::hwy)
     endif()
@@ -347,11 +340,4 @@ if(SPFFT_INSTALL)
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
     COMPONENT SpFFT_Development
   )
-
-  if(SPFFT_IS_STATIC)
-    install(FILES "${PROJECT_SOURCE_DIR}/cmake/modules/FindFFTW.cmake"
-      DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/SpFFT/modules"
-      COMPONENT SpFFT_Development
-    )
-  endif()
 endif()

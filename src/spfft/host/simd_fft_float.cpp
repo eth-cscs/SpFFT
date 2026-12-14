@@ -28,11 +28,6 @@ static void pack_segments_stream_f32(std::complex<float>* row, const std::comple
   pack_segments_stream_kernel<float>(row, work, pack_segments);
 }
 
-static void store_block_stream_f32(const std::complex<float>* blk, IntType dim_z, IntType len,
-                                   std::complex<float>* st, std::size_t ld) {
-  store_block_stream_kernel<float>(blk, dim_z, len, st, ld);
-}
-
 static void fft_y_f32(const SimdFftPlanData<float>& plan, int sign, std::complex<float>* work,
                       std::size_t ld_work, std::span<const std::pair<IntType, IntType>> x_runs,
                       bool prefetch_work, std::complex<float>* simd_slice,
@@ -127,7 +122,6 @@ namespace spfft::detail {
 
 SPFFT_HWY_EXPORT(complex_lanes_f32);
 SPFFT_HWY_EXPORT(pack_segments_stream_f32);
-SPFFT_HWY_EXPORT(store_block_stream_f32);
 SPFFT_HWY_EXPORT(fft_y_f32);
 SPFFT_HWY_EXPORT(x_backward_c2c_f32);
 SPFFT_HWY_EXPORT(x_backward_r2c_f32);
@@ -147,12 +141,6 @@ template <>
 void simd_pack_segments_stream<float>(std::complex<float>* row, const std::complex<float>* work,
                                       std::span<const PlaneSegment> pack_segments) noexcept {
   SPFFT_HWY_DISPATCH(pack_segments_stream_f32)(row, work, pack_segments);
-}
-
-template <>
-void simd_store_block_stream<float>(const std::complex<float>* blk, IntType dim_z, IntType len,
-                                    std::complex<float>* st, std::size_t ld) noexcept {
-  SPFFT_HWY_DISPATCH(store_block_stream_f32)(blk, dim_z, len, st, ld);
 }
 
 template <>

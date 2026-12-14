@@ -64,39 +64,6 @@ if(SpFFT_STATIC)
     find_dependency(hip CONFIG)
     find_dependency(hiprtc CONFIG)
   endif()
-
-  # Scope the module path change to a function. find_dependency() returns from the function
-  # (not from this file) on failure, which is detected through _spfft_fftw_found.
-  function(_spfft_find_fftw_dependency)
-    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/modules")
-    # The library that provided the FFTW3 interface to this build, and for MKL its settings.
-    set(FFTW_PROVIDER "@FFTW_PROVIDER@")
-    if(FFTW_PROVIDER STREQUAL "MKL")
-      if(NOT DEFINED MKL_DIR AND NOT "@MKL_DIR@" STREQUAL "")
-        set(MKL_DIR "@MKL_DIR@")
-      endif()
-      if(NOT DEFINED MKL_THREADING)
-        set(MKL_THREADING "@FFTW_MKL_THREADING@")
-      endif()
-      if(NOT DEFINED MKL_INTERFACE)
-        set(MKL_INTERFACE "@FFTW_MKL_INTERFACE@")
-      endif()
-    endif()
-    find_dependency(FFTW COMPONENTS fftw3 fftw3f)
-    set(_spfft_fftw_found TRUE PARENT_SCOPE)
-  endfunction()
-
-  set(_spfft_fftw_found FALSE)
-  _spfft_find_fftw_dependency()
-  if(NOT _spfft_fftw_found)
-    unset(_spfft_fftw_found)
-    set(SpFFT_NOT_FOUND_MESSAGE
-      "SpFFT could not be found because dependency FFTW could not be found."
-    )
-    set(SpFFT_FOUND False)
-    return()
-  endif()
-  unset(_spfft_fftw_found)
 endif()
 
 unset(_spfft_language)

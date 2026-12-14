@@ -490,7 +490,7 @@ TYPED_TEST(LocalTransformTest, R2CRandomSparsePatterns) {
   }
 }
 
-// Checks single frequencies against closed-form plane waves, independently of the FFTW reference
+// Checks single frequencies against closed-form plane waves, independently of the reference FFT
 // in test_util (and so of its sign and scaling conventions).
 TYPED_TEST(LocalTransformTest, C2CAnalyticPlaneWaves) {
   using T = TypeParam;
@@ -605,8 +605,8 @@ TYPED_TEST(LocalTransformTest, R2CAnalyticCosines) {
   }
 }
 
-// One plan executed repeatedly with buffers of changing alignment, which selects different cached
-// FFTW plans, must keep producing correct results.
+// One plan executed repeatedly with buffers of changing alignment must keep producing correct
+// results.
 TYPED_TEST(LocalTransformTest, PlanReuseWithChangingAlignment) {
   using T = TypeParam;
   constexpr int nx = 11, ny = 12, nz = 9, batch = 2;
@@ -1048,8 +1048,8 @@ TEST(OptionsAndErrors, DefaultOptionsSelectWorkingBackend) {
 TEST(ThreadSafety, ConcurrentPlansSharingAllocator) {
   constexpr int kWorkers = 4;
   auto alloc = std::make_shared<TrackingAllocator>();
-  // Generated up front: the generator plans FFTW transforms, and the FFTW planner is not
-  // thread-safe outside of SpFFT.
+  // Generated up front so each worker thread only benchmarks concurrent SpFFT plan creation and
+  // execution.
   std::vector<test_util::R2CProblem<double>> problems;
   for (int w = 0; w < kWorkers; ++w) {
     const int n = 10 + w;

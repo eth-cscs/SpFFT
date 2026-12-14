@@ -19,10 +19,11 @@ FFT grid, and a sparse transform skips the work on the columns that are all zero
   double precision. R2C plans use the full Hermitian symmetry of real data and reconstruct omitted
   conjugate values on the self-conjugate planes.
 - **Batches**: one plan executes several transforms sharing a grid and index set in one call.
-- **CPU and GPU execution** through one interface. The host backend uses FFTW and OpenMP; the GPU
-  backend (CUDA or ROCm) uses its own FFT kernels, which read and write the sparse data directly
-  and transform the grid in place. Input and output may be in host or device memory, and work can
-  be submitted asynchronously to a user stream.
+- **CPU and GPU execution** through one interface. The host backend uses built-in SIMD FFT kernels
+  (via [Google Highway](https://github.com/google/highway)) and OpenMP; the GPU backend (CUDA or
+  ROCm) uses its own FFT kernels, which read and write the sparse data directly and transform the
+  grid in place. Input and output may be in host or device memory, and work can be submitted
+  asynchronously to a user stream.
 - **MPI distribution**: the space grid is split into z-slabs and the frequencies into z-columns.
   Optional GPU-aware MPI. An error on one rank is reported on all ranks, so no rank is left
   waiting in a collective call.
@@ -158,8 +159,8 @@ collective. All SpFFT objects holding a communicator must be destroyed before `M
 
 - CMake 3.24 or newer
 - A C++20 compiler
-- [FFTW 3](https://www.fftw.org/), single and double precision (`fftw3` and `fftw3f`), or the
-  FFTW3 interface of Intel oneMKL (`-DSPFFT_FFTW_PROVIDER=MKL`)
+- [Google Highway](https://github.com/google/highway) (downloaded automatically via `FetchContent`
+  if not installed)
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
@@ -192,8 +193,10 @@ ctest --preset default
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
 | `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |
-| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
+| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`Highway`, `GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
+| `SPFFT_FETCH_HIGHWAY` | `ON` | Download Google Highway v1.4.0 if not found via `find_package(hwy CONFIG)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
 | `SPFFT_FETCH_GOOGLETEST` | `ON` | Download GoogleTest v1.15.2 if not found via `find_package(GTest)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
+| `SPFFT_MULTI_ARCH` | `ON` | Build CPU SIMD kernels for multiple fixed-width architectures with runtime dispatch via Google Highway. When `OFF`, build for a single architecture configured via `CMAKE_CXX_FLAGS`. |
 | `SPFFT_BUILD_TESTS` | `OFF` | Build the tests. |
 | `SPFFT_BUILD_EXAMPLES` | `OFF` | Build the examples; they run as tests if `SPFFT_BUILD_TESTS` is `ON`. |
 | `SPFFT_BUILD_BENCHMARKS` | `OFF` | Build the benchmarks. |
@@ -202,7 +205,7 @@ ctest --preset default
 | `SPFFT_WARNINGS` | `ON` (top level) | Enable compiler warnings. |
 
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
-at installed packages via `CMAKE_PREFIX_PATH` or `GTest_ROOT`.
+at installed packages via `CMAKE_PREFIX_PATH`, `hwy_ROOT`, or `GTest_ROOT`.
 
 For CUDA, SpFFT defaults to `CMAKE_CUDA_ARCHITECTURES=native`, targeting the GPUs visible
 during configuration. When building without a GPU or targeting other machines, set the target

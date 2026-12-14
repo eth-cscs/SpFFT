@@ -8,8 +8,6 @@
 #include <spfft/gpu.hpp>
 #endif
 
-#include <fftw3.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <numbers>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -26,6 +25,9 @@
 
 namespace test_util {
 
+inline constexpr int kForward = -1;
+inline constexpr int kBackward = 1;
+
 inline spfft::IntType to_storage(spfft::IntType dim, spfft::IntType idx) noexcept {
   return idx < 0 ? (dim + idx) : idx;
 }
@@ -34,21 +36,150 @@ inline spfft::IntType to_centered(spfft::IntType dim, spfft::IntType idx) noexce
   return idx > dim / 2 ? (idx - dim) : idx;
 }
 
-// Compute dense double-precision 3D C2C FFT via FFTW (row-major [z][y][x]).
+namespace ref_fft_detail {
+
+// Iterative bit-reversal radix-2 Cooley-Tukey FFT in double precision (m must be a power of two).
+inline void radix2_fft_inplace(std::complex<double>* a, std::size_t m, int sign) {
+  for (std::size_t i = 1, j = 0; i < m; ++i) {
+    std::size_t bit = m >> 1;
+    for (; j & bit; bit >>= 1) {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j) {
+      std::swap(a[i], a[j]);
+    }
+  }
+  for (std::size_t len = 2; len <= m; len <<= 1) {
+    const std::size_t half = len >> 1;
+    const double base_ang =
+        static_cast<double>(sign) * 2.0 * std::numbers::pi / static_cast<double>(len);
+    for (std::size_t k = 0; k < half; ++k) {
+      const double ang = base_ang * static_cast<double>(k);
+      const std::complex<double> w(std::cos(ang), std::sin(ang));
+      for (std::size_t i = k; i < m; i += len) {
+        const std::complex<double> u = a[i];
+        const std::complex<double> v = a[i + half] * w;
+        a[i] = u + v;
+        a[i + half] = u - v;
+      }
+    }
+  }
+}
+
+// Self-contained double-precision 1D reference FFT for any length n >= 1:
+// radix-2 Cooley-Tukey for powers of two, power-of-two Bluestein otherwise.
+struct RefFft1D {
+  std::size_t n = 0;
+  std::size_t m = 0;
+  int sign = kForward;
+  bool is_pow2 = false;
+  std::vector<std::complex<double>> chirp;
+  std::vector<std::complex<double>> kernel_spec;
+  std::vector<std::complex<double>> scratch;
+
+  RefFft1D(int len, int s) : n(static_cast<std::size_t>(len)), sign(s) {
+    if (n <= 1) return;
+    is_pow2 = (n & (n - 1)) == 0;
+    if (is_pow2) return;
+    m = 1;
+    while (m < 2 * n - 1) {
+      m <<= 1;
+    }
+    chirp.resize(n);
+    kernel_spec.assign(m, std::complex<double>{0.0, 0.0});
+    scratch.resize(m);
+    const std::uint64_t two_n = 2ULL * static_cast<std::uint64_t>(n);
+    for (std::size_t j = 0; j < n; ++j) {
+      const std::uint64_t j2 =
+          (static_cast<std::uint64_t>(j) * static_cast<std::uint64_t>(j)) % two_n;
+      const double ang = static_cast<double>(sign) * std::numbers::pi * static_cast<double>(j2) /
+                         static_cast<double>(n);
+      const std::complex<double> b(std::cos(ang), std::sin(ang));
+      chirp[j] = b;
+      const std::complex<double> hb = std::conj(b);
+      kernel_spec[j] = hb;
+      if (j > 0) {
+        kernel_spec[m - j] = hb;
+      }
+    }
+    radix2_fft_inplace(kernel_spec.data(), m, kForward);
+    const double inv_m = 1.0 / static_cast<double>(m);
+    for (auto& v : kernel_spec) {
+      v *= inv_m;
+    }
+  }
+
+  void execute(std::complex<double>* data) {
+    if (n <= 1) return;
+    if (is_pow2) {
+      radix2_fft_inplace(data, n, sign);
+      return;
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+      scratch[j] = data[j] * chirp[j];
+    }
+    std::fill(scratch.begin() + static_cast<std::ptrdiff_t>(n), scratch.end(),
+              std::complex<double>{0.0, 0.0});
+    radix2_fft_inplace(scratch.data(), m, kForward);
+    for (std::size_t q = 0; q < m; ++q) {
+      scratch[q] *= kernel_spec[q];
+    }
+    radix2_fft_inplace(scratch.data(), m, kBackward);
+    for (std::size_t k = 0; k < n; ++k) {
+      data[k] = scratch[k] * chirp[k];
+    }
+  }
+};
+
+}  // namespace ref_fft_detail
+
+// Compute dense double-precision 3D C2C FFT (row-major [z][y][x]).
 inline std::vector<std::complex<double>> dense_fft_3d(int dim_x, int dim_y, int dim_z,
                                                       const std::vector<std::complex<double>>& in,
                                                       int sign) {
-  std::vector<std::complex<double>> out(in.size());
-  // FFTW takes dimensions in row-major order: n0 = dim_z, n1 = dim_y, n2 = dim_x.
-  fftw_plan plan = fftw_plan_dft_3d(
-      dim_z, dim_y, dim_x,
-      reinterpret_cast<fftw_complex*>(const_cast<std::complex<double>*>(in.data())),
-      reinterpret_cast<fftw_complex*>(out.data()), sign, FFTW_ESTIMATE);
-  if (!plan) {
-    throw std::runtime_error("Reference FFTW plan creation failed");
+  std::vector<std::complex<double>> out = in;
+  if (out.empty()) {
+    return out;
   }
-  fftw_execute(plan);
-  fftw_destroy_plan(plan);
+  const std::size_t nx = static_cast<std::size_t>(dim_x);
+  const std::size_t ny = static_cast<std::size_t>(dim_y);
+  const std::size_t nz = static_cast<std::size_t>(dim_z);
+  const std::size_t plane = nx * ny;
+
+  // X transforms (contiguous rows).
+  if (nx > 1) {
+    ref_fft_detail::RefFft1D fx(dim_x, sign);
+    for (std::size_t zy = 0; zy < nz * ny; ++zy) {
+      fx.execute(out.data() + zy * nx);
+    }
+  }
+
+  // Y transforms (stride nx).
+  if (ny > 1) {
+    ref_fft_detail::RefFft1D fy(dim_y, sign);
+    std::vector<std::complex<double>> line(ny);
+    for (std::size_t z = 0; z < nz; ++z) {
+      std::complex<double>* zp = out.data() + z * plane;
+      for (std::size_t x = 0; x < nx; ++x) {
+        for (std::size_t y = 0; y < ny; ++y) line[y] = zp[y * nx + x];
+        fy.execute(line.data());
+        for (std::size_t y = 0; y < ny; ++y) zp[y * nx + x] = line[y];
+      }
+    }
+  }
+
+  // Z transforms (stride nx * ny).
+  if (nz > 1) {
+    ref_fft_detail::RefFft1D fz(dim_z, sign);
+    std::vector<std::complex<double>> line(nz);
+    for (std::size_t xy = 0; xy < plane; ++xy) {
+      for (std::size_t z = 0; z < nz; ++z) line[z] = out[z * plane + xy];
+      fz.execute(line.data());
+      for (std::size_t z = 0; z < nz; ++z) out[z * plane + xy] = line[z];
+    }
+  }
+
   return out;
 }
 
@@ -78,7 +209,7 @@ inline std::vector<std::complex<double>> ref_backward_c2c(
     freq[off] = {static_cast<double>(sparse_in[i].real()),
                  static_cast<double>(sparse_in[i].imag())};
   }
-  auto dense = dense_fft_3d(dim_x, dim_y, dim_z, freq, FFTW_BACKWARD);
+  auto dense = dense_fft_3d(dim_x, dim_y, dim_z, freq, kBackward);
   const double factor = scaling_factor(dim_x, dim_y, dim_z, scaling);
   for (auto& v : dense) {
     v *= factor;
@@ -114,7 +245,7 @@ inline std::vector<double> ref_backward_r2c(int dim_x, int dim_y, int dim_z,
     at((dim_x - sx) % dim_x, (dim_y - sy) % dim_y, (dim_z - sz) % dim_z) = std::conj(val);
   }
 
-  auto dense = dense_fft_3d(dim_x, dim_y, dim_z, freq, FFTW_BACKWARD);
+  auto dense = dense_fft_3d(dim_x, dim_y, dim_z, freq, kBackward);
   std::vector<double> real_out(grid_size);
   double max_imag = 0.0;
   double max_real = 0.0;
@@ -145,7 +276,7 @@ inline std::vector<std::complex<double>> ref_forward_c2c(int dim_x, int dim_y, i
     dense_in[i] = {static_cast<double>(space_in[i].real()),
                    static_cast<double>(space_in[i].imag())};
   }
-  auto dense_freq = dense_fft_3d(dim_x, dim_y, dim_z, dense_in, FFTW_FORWARD);
+  auto dense_freq = dense_fft_3d(dim_x, dim_y, dim_z, dense_in, kForward);
   const double factor = scaling_factor(dim_x, dim_y, dim_z, scaling);
   const std::size_t num_elems = indices.size() / 3;
   std::vector<std::complex<double>> out(num_elems);
@@ -173,7 +304,7 @@ inline std::vector<std::complex<double>> ref_forward_r2c(int dim_x, int dim_y, i
   for (std::size_t i = 0; i < grid_size; ++i) {
     dense_in[i] = {static_cast<double>(space_in[i]), 0.0};
   }
-  auto dense_freq = dense_fft_3d(dim_x, dim_y, dim_z, dense_in, FFTW_FORWARD);
+  auto dense_freq = dense_fft_3d(dim_x, dim_y, dim_z, dense_in, kForward);
   const double factor = scaling_factor(dim_x, dim_y, dim_z, scaling);
   const std::size_t num_elems = indices.size() / 3;
   std::vector<std::complex<double>> out(num_elems);
@@ -311,7 +442,7 @@ inline std::pair<std::vector<spfft::IntType>, std::vector<std::complex<T>>> make
   for (std::size_t i = 0; i < grid_size; ++i) {
     real_signal[i] = {dist(rng), 0.0};
   }
-  auto spectrum = dense_fft_3d(dim_x, dim_y, dim_z, real_signal, FFTW_FORWARD);
+  auto spectrum = dense_fft_3d(dim_x, dim_y, dim_z, real_signal, kForward);
   const double inv_n = 1.0 / static_cast<double>(grid_size);
   for (auto& v : spectrum) {
     v *= inv_n;
@@ -533,7 +664,7 @@ inline R2CProblem<T> make_random_r2c_problem(int dim_x, int dim_y, int dim_z, in
     for (auto& v : signal) {
       v = {dist(rng), 0.0};
     }
-    const auto spectrum = dense_fft_3d(dim_x, dim_y, dim_z, signal, FFTW_FORWARD);
+    const auto spectrum = dense_fft_3d(dim_x, dim_y, dim_z, signal, kForward);
     const double inv_n = 1.0 / static_cast<double>(grid_size);
     for (const auto& e : entries) {
       const std::complex<double> v = spectrum[offset(e.x, e.y, e.z)] * inv_n;

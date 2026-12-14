@@ -23,7 +23,7 @@ endif()
 # parent project; users can still override them on the command line.
 set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
-  # Let an installed libspfft find dependencies (FFTW, MPI, ...) outside system directories.
+  # Let an installed libspfft find dependencies (MPI, GPU libraries, ...) outside system directories.
   set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 endif()
 
@@ -45,10 +45,6 @@ option(SPFFT_MULTI_ARCH
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
 
-set(SPFFT_FFTW_PROVIDER "FFTW" CACHE STRING
-  "Library providing the FFTW3 interface of the host backend (FFTW, MKL)")
-set_property(CACHE SPFFT_FFTW_PROVIDER PROPERTY STRINGS "FFTW" "MKL")
-
 option(SPFFT_FETCH_DEPS "Download missing dependencies via FetchContent" ON)
 cmake_dependent_option(SPFFT_FETCH_HIGHWAY
   "Download Google Highway v1.4.0 via FetchContent when not found via find_package"
@@ -57,8 +53,7 @@ cmake_dependent_option(SPFFT_FETCH_GOOGLETEST
   "Download GoogleTest v1.15.2 via FetchContent when not found via find_package"
   ON "SPFFT_FETCH_DEPS" OFF)
 
-# Prepend, so SpFFT's find modules (FindFFTW.cmake) win over modules of a parent
-# project when SpFFT is built as a subproject.
+# Prepend SpFFT's CMake module directory so its helper modules are found when built as a subproject.
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
 
 string(TOUPPER "${SPFFT_GPU_BACKEND}" _spfft_gpu_backend_upper)
@@ -154,12 +149,6 @@ endif()
 if(SPFFT_OMP)
   find_package(OpenMP COMPONENTS CXX REQUIRED)
 endif()
-
-string(TOUPPER "${SPFFT_FFTW_PROVIDER}" FFTW_PROVIDER)
-if(NOT FFTW_PROVIDER STREQUAL "FFTW" AND NOT FFTW_PROVIDER STREQUAL "MKL")
-  message(FATAL_ERROR "Invalid SPFFT_FFTW_PROVIDER='${SPFFT_FFTW_PROVIDER}'. Expected FFTW or MKL.")
-endif()
-find_package(FFTW REQUIRED COMPONENTS fftw3 fftw3f)
 
 set(SPFFT_EXTERNAL_HIGHWAY OFF)
 if(SPFFT_FETCH_HIGHWAY)

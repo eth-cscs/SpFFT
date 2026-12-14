@@ -33,12 +33,12 @@ if(SPFFT_GPU)
 endif()
 
 add_executable(test_local test_local.cpp)
-target_link_libraries(test_local PRIVATE SpFFT::spfft FFTW::fftw3 GTest::gtest_main)
+target_link_libraries(test_local PRIVATE SpFFT::spfft GTest::gtest_main)
 spfft_apply_warnings(test_local)
 gtest_discover_tests(test_local PROPERTIES ${_spfft_gpu_test_properties})
 
 add_executable(test_c_api test_c_api.cpp)
-target_link_libraries(test_c_api PRIVATE SpFFT::spfft FFTW::fftw3 GTest::gtest_main)
+target_link_libraries(test_c_api PRIVATE SpFFT::spfft GTest::gtest_main)
 spfft_apply_warnings(test_c_api)
 gtest_discover_tests(test_c_api PROPERTIES ${_spfft_gpu_test_properties})
 
@@ -61,7 +61,7 @@ endif()
 
 if(SPFFT_GPU)
   add_executable(test_gpu test_gpu.cpp)
-    target_link_libraries(test_gpu PRIVATE SpFFT::spfft FFTW::fftw3 GTest::gtest_main)
+  target_link_libraries(test_gpu PRIVATE SpFFT::spfft GTest::gtest_main)
   if(SPFFT_CUDA)
     target_link_libraries(test_gpu PRIVATE CUDA::cudart)
   elseif(SPFFT_ROCM)
@@ -77,7 +77,7 @@ if(SPFFT_MPI)
     gtest_mpi.cpp
     test_mpi.cpp
   )
-    target_link_libraries(test_mpi PRIVATE SpFFT::mpi FFTW::fftw3 GTest::gtest)
+  target_link_libraries(test_mpi PRIVATE SpFFT::mpi GTest::gtest)
   if(SPFFT_CUDA)
     target_link_libraries(test_mpi PRIVATE CUDA::cudart)
   elseif(SPFFT_ROCM)

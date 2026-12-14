@@ -56,6 +56,46 @@ The default pools of `cudaMallocAsync` / `hipMallocAsync` are not.
 **Lifetime.** Options and plans hold the allocator in a `std::shared_ptr`, so it lives as long as
 any plan using it.
 
+## Sharing an allocator between plans
+
+Plans share a custom allocator when they are created from the same `spfft::Options`, or from
+options given the same `std::shared_ptr<spfft::Allocator>`. Each plan keeps its own reference; changing the
+options later does not affect plans already created.
+
+```{literalinclude} ../../examples/allocator.cpp
+:language: cpp
+:start-after: "// [share-allocator]"
+:end-before: "// [share-allocator]"
+:dedent: 4
+```
+
+Sharing does not by itself reduce memory use. Scratch memory is requested at the start of each
+transform and released before it returns, so plans hold no scratch memory between transforms
+whatever allocator they use. Plans that execute one after another therefore never need their
+scratch memory at the same time. Peak memory is the persistent buffers of all plans plus the
+scratch memory of the transforms running at that moment. Unlike SpFFT 1.x's `spfft::Grid`, there
+is no preallocated block that plans must share to save memory.
+
+A shared allocator is useful when it keeps released memory and hands it out again, as a pool
+does. The next transform, of the same plan or another one, then reuses that memory instead of
+allocating new memory from the system or the GPU runtime. A shared allocator also lets you draw
+SpFFT's memory from the same pool as the rest of your application, put a limit on it, or measure
+it across all plans.
+
+**The default allocator is always shared.** A plan whose options have no allocator set uses the
+single, process-wide default allocator. This holds even when the plans are created from separate
+`spfft::Options` objects, so plans that use the default allocator need no shared options:
+
+- **GPU and pinned memory** come from one pool per device, shared by all plans on that device.
+  Memory released by one plan is reused by the others, in stream order (see [GPU execution](gpu.md)).
+  The pooled memory is returned to the GPU runtime once no plan on the device exists.
+- **Host memory** is not pooled: each transform allocates its scratch memory from the system
+  allocator and frees it again. To reuse host scratch memory between transforms, supply a pooling
+  allocator.
+
+In C, pass the same callbacks and `user_data` to `spfft_options_set_allocator()`, or create all
+plans from the same `SpfftOptions`. The pool state lives behind `user_data`, which the plans share.
+
 ## C API
 
 In C, an allocator is a `SpfftAllocator` struct of two callbacks and a `user_data` pointer, set

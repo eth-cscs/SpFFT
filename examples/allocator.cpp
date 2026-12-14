@@ -3,13 +3,14 @@
 // Custom allocator.
 //
 // Plans get their scratch memory from an Allocator. Pass one to Options to plug in a memory pool,
-// or, as here, to track how much memory a plan uses.
+// or, as here, to track how much memory the plans sharing it use.
 
 #include <spfft/spfft.hpp>
 
 #include <atomic>
 #include <complex>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <new>
 #include <vector>
@@ -56,11 +57,18 @@ int main() {
     // [use-allocator]
 
     const std::vector<spfft::IntType> indices = {0, 0, 0, 1, 2, 3, -1, -2, -3};
-    spfft::PlanC2C<float> plan(4, 32, 32, 32, indices, opts);
 
-    std::vector<std::complex<float>> freq(plan.sparse_buffer_size(), {1.0F, 0.0F});
-    std::vector<std::complex<float>> space(plan.dense_buffer_size());
-    plan.backward(freq.data(), space.data());
+    // [share-allocator]
+    // Both plans are created from the same options, so they share the allocator.
+    spfft::PlanC2C<float> small_plan(4, 32, 32, 32, indices, opts);
+    spfft::PlanC2C<float> large_plan(4, 64, 64, 64, indices, opts);
+    // [share-allocator]
+
+    for (spfft::PlanC2C<float>* plan : {&small_plan, &large_plan}) {
+      std::vector<std::complex<float>> freq(plan->sparse_buffer_size(), {1.0F, 0.0F});
+      std::vector<std::complex<float>> space(plan->dense_buffer_size());
+      plan->backward(freq.data(), space.data());
+    }
 
     std::printf("peak memory allocated through the custom allocator: %zu bytes\n",
                 allocator->peak());

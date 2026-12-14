@@ -19,12 +19,12 @@
 #include <complex>
 #include <cstddef>
 #include <cstdlib>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace spfft::detail {
 
@@ -256,10 +256,19 @@ private:
 
   [[nodiscard]] typename FftwTraits<T>::Plan find_prepared(const void* in,
                                                            const void* out) const noexcept {
+    if (plans_.size() == 1) {
+      assert(plans_[0].first ==
+             (Key{in == out, FftwTraits<T>::alignment_of(in), FftwTraits<T>::alignment_of(out)}));
+      return plans_[0].second.get();
+    }
     const Key key{in == out, FftwTraits<T>::alignment_of(in), FftwTraits<T>::alignment_of(out)};
-    const auto it = plans_.find(key);
-    assert(it != plans_.end());
-    return it->second.get();
+    for (const auto& [k, handle] : plans_) {
+      if (k == key) {
+        return handle.get();
+      }
+    }
+    assert(false && "FFTW plan was not prepared for this alignment");
+    return nullptr;
   }
 
   [[nodiscard]] typename FftwTraits<T>::Plan plan_for(const void* in, const void* out) {
@@ -268,8 +277,10 @@ private:
   }
 
   [[nodiscard]] typename FftwTraits<T>::Plan plan_for_key(const Key& key) {
-    if (auto it = plans_.find(key); it != plans_.end()) {
-      return it->second.get();
+    for (const auto& [k, handle] : plans_) {
+      if (k == key) {
+        return handle.get();
+      }
     }
 
     const auto [in_place, align_in, align_out] = key;
@@ -340,8 +351,8 @@ private:
                           ", howmany=" + std::to_string(howmany_) + ")");
     }
 
-    auto [it, inserted] = plans_.emplace(key, FftwPlanHandle<T>(raw_plan));
-    return it->second.get();
+    plans_.emplace_back(key, FftwPlanHandle<T>(raw_plan));
+    return plans_.back().second.get();
   }
 
   std::shared_ptr<Allocator> allocator_;  // planning scratch
@@ -354,7 +365,7 @@ private:
   int odist_ = 0;
   int sign_ = 0;
   unsigned extra_flags_ = 0;
-  std::map<Key, FftwPlanHandle<T>> plans_;
+  std::vector<std::pair<Key, FftwPlanHandle<T>>> plans_;
 };
 
 }  // namespace spfft::detail

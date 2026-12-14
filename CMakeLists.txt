@@ -38,6 +38,7 @@ option(SPFFT_BUILD_EXAMPLES "Build examples (run as tests if SPFFT_BUILD_TESTS i
 option(SPFFT_BUILD_DOCS "Add the 'docs' target (requires Doxygen and Sphinx)" OFF)
 option(SPFFT_INSTALL "Enable CMake install commands" ${PROJECT_IS_TOP_LEVEL})
 option(SPFFT_WARNINGS "Enable compiler warnings" ${PROJECT_IS_TOP_LEVEL})
+option(SPFFT_NATIVE_ARCH "Optimize the CPU backend for the build host (-march=native)" ON)
 
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")

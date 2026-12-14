@@ -89,50 +89,100 @@ struct LocalStickData {
   const IntType max_z = centered_z ? (dim_z / 2) : (dim_z - 1);
   const IntType min_z = max_z - dim_z + 1;
 
-  std::vector<std::int64_t> elem_xy(num_elems_sz);
+  const std::int64_t xy_plane_size =
+      static_cast<std::int64_t>(dim_y) * static_cast<std::int64_t>(dim_x_freq);
+  constexpr std::int64_t kDirectTableMax = 16'777'216;
+
   std::vector<IntType> elem_z(num_elems_sz);
-  for (IntType i = 0; i < num_elems; ++i) {
-    const IntType x = indices[static_cast<std::size_t>(i) * 3];
-    const IntType y = indices[static_cast<std::size_t>(i) * 3 + 1];
-    const IntType z = indices[static_cast<std::size_t>(i) * 3 + 2];
-    if (x < min_x || x > max_x || y < min_y || y > max_y || z < min_z || z > max_z) {
-      throw InputError("SpFFT: Frequency index out of bounds");
+  if (xy_plane_size <= kDirectTableMax) {
+    // O(num_elems + dim_x_freq * dim_y) path avoiding O(num_elems log num_elems) sort/search.
+    std::vector<IntType> elem_xy(num_elems_sz);
+    std::vector<IntType> xy_table(static_cast<std::size_t>(xy_plane_size), 0);
+    for (IntType i = 0; i < num_elems; ++i) {
+      const IntType x = indices[static_cast<std::size_t>(i) * 3];
+      const IntType y = indices[static_cast<std::size_t>(i) * 3 + 1];
+      const IntType z = indices[static_cast<std::size_t>(i) * 3 + 2];
+      if (x < min_x || x > max_x || y < min_y || y > max_y || z < min_z || z > max_z) {
+        throw InputError("SpFFT: Frequency index out of bounds");
+      }
+      const IntType sx = to_storage_index(dim_x, x);
+      const IntType sy = to_storage_index(dim_y, y);
+      const IntType sz = to_storage_index(dim_z, z);
+      const IntType xy = static_cast<IntType>(
+          static_cast<std::int64_t>(sy) * static_cast<std::int64_t>(dim_x_freq) + sx);
+      elem_xy[static_cast<std::size_t>(i)] = xy;
+      elem_z[static_cast<std::size_t>(i)] = sz;
+      ++xy_table[static_cast<std::size_t>(xy)];
     }
-    const IntType sx = to_storage_index(dim_x, x);
-    const IntType sy = to_storage_index(dim_y, y);
-    const IntType sz = to_storage_index(dim_z, z);
-    elem_xy[static_cast<std::size_t>(i)] =
-        static_cast<std::int64_t>(sy) * static_cast<std::int64_t>(dim_x_freq) + sx;
-    elem_z[static_cast<std::size_t>(i)] = sz;
-  }
 
-  // Deduplicate sticks in ascending row-major (y, x) order.
-  out.sticks_row_major = elem_xy;
-  std::sort(out.sticks_row_major.begin(), out.sticks_row_major.end());
-  out.sticks_row_major.erase(std::unique(out.sticks_row_major.begin(), out.sticks_row_major.end()),
-                             out.sticks_row_major.end());
-  out.num_sticks = static_cast<IntType>(out.sticks_row_major.size());
+    // Collect occupied sticks in ascending row-major (y, x) order and build entry_offset.
+    out.entry_offset.push_back(0);
+    for (std::int64_t xy = 0; xy < xy_plane_size; ++xy) {
+      const IntType cnt = xy_table[static_cast<std::size_t>(xy)];
+      if (cnt > 0) {
+        const IntType k = static_cast<IntType>(out.sticks_row_major.size());
+        out.sticks_row_major.push_back(xy);
+        out.entry_offset.push_back(out.entry_offset.back() + cnt);
+        xy_table[static_cast<std::size_t>(xy)] = k;
+      }
+    }
+    out.num_sticks = static_cast<IntType>(out.sticks_row_major.size());
 
-  // Map each element to its local stick index k and counting-sort stably by k.
-  std::vector<IntType> elem_k(num_elems_sz);
-  out.entry_offset.assign(static_cast<std::size_t>(out.num_sticks) + 1, 0);
-  for (IntType i = 0; i < num_elems; ++i) {
-    const auto it = std::lower_bound(out.sticks_row_major.begin(), out.sticks_row_major.end(),
-                                     elem_xy[static_cast<std::size_t>(i)]);
-    const IntType k = static_cast<IntType>(it - out.sticks_row_major.begin());
-    elem_k[static_cast<std::size_t>(i)] = k;
-    ++out.entry_offset[static_cast<std::size_t>(k) + 1];
-  }
-  std::partial_sum(out.entry_offset.begin(), out.entry_offset.end(), out.entry_offset.begin());
+    out.entry_value.resize(num_elems_sz);
+    out.entry_z.resize(num_elems_sz);
+    std::vector<IntType> next(out.entry_offset.begin(), out.entry_offset.end() - 1);
+    for (IntType i = 0; i < num_elems; ++i) {
+      const IntType k = xy_table[static_cast<std::size_t>(elem_xy[static_cast<std::size_t>(i)])];
+      const IntType pos = next[static_cast<std::size_t>(k)]++;
+      out.entry_value[static_cast<std::size_t>(pos)] = i;
+      out.entry_z[static_cast<std::size_t>(pos)] = elem_z[static_cast<std::size_t>(i)];
+    }
+  } else {
+    std::vector<std::int64_t> elem_xy(num_elems_sz);
+    for (IntType i = 0; i < num_elems; ++i) {
+      const IntType x = indices[static_cast<std::size_t>(i) * 3];
+      const IntType y = indices[static_cast<std::size_t>(i) * 3 + 1];
+      const IntType z = indices[static_cast<std::size_t>(i) * 3 + 2];
+      if (x < min_x || x > max_x || y < min_y || y > max_y || z < min_z || z > max_z) {
+        throw InputError("SpFFT: Frequency index out of bounds");
+      }
+      const IntType sx = to_storage_index(dim_x, x);
+      const IntType sy = to_storage_index(dim_y, y);
+      const IntType sz = to_storage_index(dim_z, z);
+      elem_xy[static_cast<std::size_t>(i)] =
+          static_cast<std::int64_t>(sy) * static_cast<std::int64_t>(dim_x_freq) + sx;
+      elem_z[static_cast<std::size_t>(i)] = sz;
+    }
 
-  out.entry_value.resize(num_elems_sz);
-  out.entry_z.resize(num_elems_sz);
-  std::vector<IntType> next(out.entry_offset.begin(), out.entry_offset.end() - 1);
-  for (IntType i = 0; i < num_elems; ++i) {
-    const IntType k = elem_k[static_cast<std::size_t>(i)];
-    const IntType pos = next[static_cast<std::size_t>(k)]++;
-    out.entry_value[static_cast<std::size_t>(pos)] = i;
-    out.entry_z[static_cast<std::size_t>(pos)] = elem_z[static_cast<std::size_t>(i)];
+    // Deduplicate sticks in ascending row-major (y, x) order.
+    out.sticks_row_major = elem_xy;
+    std::sort(out.sticks_row_major.begin(), out.sticks_row_major.end());
+    out.sticks_row_major.erase(
+        std::unique(out.sticks_row_major.begin(), out.sticks_row_major.end()),
+        out.sticks_row_major.end());
+    out.num_sticks = static_cast<IntType>(out.sticks_row_major.size());
+
+    // Map each element to its local stick index k and counting-sort stably by k.
+    std::vector<IntType> elem_k(num_elems_sz);
+    out.entry_offset.assign(static_cast<std::size_t>(out.num_sticks) + 1, 0);
+    for (IntType i = 0; i < num_elems; ++i) {
+      const auto it = std::lower_bound(out.sticks_row_major.begin(), out.sticks_row_major.end(),
+                                       elem_xy[static_cast<std::size_t>(i)]);
+      const IntType k = static_cast<IntType>(it - out.sticks_row_major.begin());
+      elem_k[static_cast<std::size_t>(i)] = k;
+      ++out.entry_offset[static_cast<std::size_t>(k) + 1];
+    }
+    std::partial_sum(out.entry_offset.begin(), out.entry_offset.end(), out.entry_offset.begin());
+
+    out.entry_value.resize(num_elems_sz);
+    out.entry_z.resize(num_elems_sz);
+    std::vector<IntType> next(out.entry_offset.begin(), out.entry_offset.end() - 1);
+    for (IntType i = 0; i < num_elems; ++i) {
+      const IntType k = elem_k[static_cast<std::size_t>(i)];
+      const IntType pos = next[static_cast<std::size_t>(k)]++;
+      out.entry_value[static_cast<std::size_t>(pos)] = i;
+      out.entry_z[static_cast<std::size_t>(pos)] = elem_z[static_cast<std::size_t>(i)];
+    }
   }
 
   // Detect exact duplicate (x, y, z) triplets within each stick: in O(num_elems + dim_z) with a

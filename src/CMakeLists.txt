@@ -194,6 +194,17 @@ endif()
 target_compile_features(spfft PUBLIC cxx_std_20)
 spfft_apply_warnings(spfft)
 
+if(SPFFT_NATIVE_ARCH
+   AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
+   AND NOT CMAKE_CXX_FLAGS MATCHES "(^| )-m(arch|cpu)=")
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-march=native" SPFFT_CXX_HAS_MARCH_NATIVE)
+  if(SPFFT_CXX_HAS_MARCH_NATIVE)
+    target_compile_options(spfft PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+  endif()
+endif()
+
 if(SPFFT_INSTALL)
   include(CMakePackageConfigHelpers)
 

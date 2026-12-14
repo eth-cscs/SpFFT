@@ -47,6 +47,7 @@ $ ctest --preset cuda
 | `SPFFT_BUILD_DOCS` | `OFF` | Add the `docs` target, which builds this documentation. |
 | `SPFFT_INSTALL` | `ON` (top level) | Add install rules. |
 | `SPFFT_WARNINGS` | `ON` (top level) | Enable compiler warnings. |
+| `SPFFT_NATIVE_ARCH` | `ON` | Compile the CPU backend with `-march=native` when supported and no `-march`/`-mcpu` flag is set in `CMAKE_CXX_FLAGS`. |
 
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
 at installed packages via `CMAKE_PREFIX_PATH` or `GTest_ROOT`.

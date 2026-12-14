@@ -38,7 +38,9 @@ option(SPFFT_BUILD_EXAMPLES "Build examples (run as tests if SPFFT_BUILD_TESTS i
 option(SPFFT_BUILD_DOCS "Add the 'docs' target (requires Doxygen and Sphinx)" OFF)
 option(SPFFT_INSTALL "Enable CMake install commands" ${PROJECT_IS_TOP_LEVEL})
 option(SPFFT_WARNINGS "Enable compiler warnings" ${PROJECT_IS_TOP_LEVEL})
-option(SPFFT_NATIVE_ARCH "Optimize the CPU backend for the build host (-march=native)" ON)
+option(SPFFT_MULTI_ARCH
+  "Build CPU SIMD kernels for multiple fixed-width architectures with runtime dispatch. When disabled, architecture flags can be set through CMAKE_CXX_FLAGS."
+  ON)
 
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
@@ -48,6 +50,9 @@ set(SPFFT_FFTW_PROVIDER "FFTW" CACHE STRING
 set_property(CACHE SPFFT_FFTW_PROVIDER PROPERTY STRINGS "FFTW" "MKL")
 
 option(SPFFT_FETCH_DEPS "Download missing dependencies via FetchContent" ON)
+cmake_dependent_option(SPFFT_FETCH_HIGHWAY
+  "Download Google Highway v1.4.0 via FetchContent when not found via find_package"
+  ON "SPFFT_FETCH_DEPS" OFF)
 cmake_dependent_option(SPFFT_FETCH_GOOGLETEST
   "Download GoogleTest v1.15.2 via FetchContent when not found via find_package"
   ON "SPFFT_FETCH_DEPS" OFF)
@@ -155,6 +160,50 @@ if(NOT FFTW_PROVIDER STREQUAL "FFTW" AND NOT FFTW_PROVIDER STREQUAL "MKL")
   message(FATAL_ERROR "Invalid SPFFT_FFTW_PROVIDER='${SPFFT_FFTW_PROVIDER}'. Expected FFTW or MKL.")
 endif()
 find_package(FFTW REQUIRED COMPONENTS fftw3 fftw3f)
+
+set(SPFFT_EXTERNAL_HIGHWAY OFF)
+if(SPFFT_FETCH_HIGHWAY)
+  find_package(hwy CONFIG QUIET)
+  if(hwy_FOUND)
+    set(SPFFT_EXTERNAL_HIGHWAY ON)
+  else()
+    set(HWY_ENABLE_CONTRIB OFF CACHE BOOL "" FORCE)
+    set(HWY_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(HWY_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(HWY_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(HWY_FORCE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+    set(HWY_CMAKE_RVV OFF CACHE BOOL "" FORCE)
+    include(FetchContent)
+    FetchContent_Declare(
+      hwy
+      URL https://github.com/google/highway/archive/refs/tags/1.4.0.tar.gz
+      URL_HASH SHA256=e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(hwy)
+    if(TARGET hwy)
+      set_target_properties(hwy PROPERTIES COMPILE_WARNING_AS_ERROR OFF)
+    endif()
+    if(TARGET hwy_test)
+      set_target_properties(hwy_test PROPERTIES
+        EXCLUDE_FROM_ALL TRUE
+        COMPILE_WARNING_AS_ERROR OFF
+      )
+    endif()
+    if(TARGET hwy_list_targets)
+      set_target_properties(hwy_list_targets PROPERTIES
+        EXCLUDE_FROM_ALL TRUE
+        COMPILE_WARNING_AS_ERROR OFF
+      )
+    endif()
+    if(NOT TARGET hwy::hwy)
+      add_library(hwy::hwy ALIAS hwy)
+    endif()
+  endif()
+else()
+  find_package(hwy CONFIG REQUIRED)
+  set(SPFFT_EXTERNAL_HIGHWAY ON)
+endif()
 
 # Recorded in config.h for consumers of a static library that use neither CMake nor pkg-config
 # (which pass SPFFT_STATIC_DEFINE themselves). src/CMakeLists.txt checks it against the library.

@@ -8,6 +8,7 @@ set(SpFFT_GPU @SPFFT_GPU@)
 set(SpFFT_CUDA @SPFFT_CUDA@)
 set(SpFFT_ROCM @SPFFT_ROCM@)
 set(SpFFT_GPU_DIRECT @SPFFT_GPU_DIRECT@)
+set(SpFFT_MULTI_ARCH @SPFFT_MULTI_ARCH@)
 set(SpFFT_STATIC @SPFFT_IS_STATIC@)
 
 # Component availability for find_package(SpFFT COMPONENTS ...)
@@ -48,6 +49,10 @@ endif()
 
 # Private dependencies are only required transitively when linking a static library.
 if(SpFFT_STATIC)
+  if(@SPFFT_EXTERNAL_HIGHWAY@)
+    find_dependency(hwy CONFIG)
+  endif()
+
   if(SpFFT_OMP)
     find_dependency(OpenMP COMPONENTS ${_spfft_language})
     _spfft_cxx_alias(OpenMP OpenMP)

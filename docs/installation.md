@@ -39,7 +39,8 @@ $ ctest --preset cuda
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
 | `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |
-| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
+| `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`Highway`, `GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
+| `SPFFT_FETCH_HIGHWAY` | `ON` | Download Google Highway v1.4.0 if not found via `find_package(hwy CONFIG)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
 | `SPFFT_FETCH_GOOGLETEST` | `ON` | Download GoogleTest v1.15.2 if not found via `find_package(GTest)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |
 | `SPFFT_BUILD_TESTS` | `OFF` | Build the tests. |
 | `SPFFT_BUILD_EXAMPLES` | `OFF` | Build the [examples](examples/c2c_local.md). They run as tests if `SPFFT_BUILD_TESTS` is also `ON`. |
@@ -47,10 +48,10 @@ $ ctest --preset cuda
 | `SPFFT_BUILD_DOCS` | `OFF` | Add the `docs` target, which builds this documentation. |
 | `SPFFT_INSTALL` | `ON` (top level) | Add install rules. |
 | `SPFFT_WARNINGS` | `ON` (top level) | Enable compiler warnings. |
-| `SPFFT_NATIVE_ARCH` | `ON` | Compile the CPU backend with `-march=native` when supported and no `-march`/`-mcpu` flag is set in `CMAKE_CXX_FLAGS`. |
+| `SPFFT_MULTI_ARCH` | `ON` | Build CPU SIMD kernels for multiple fixed-width architectures with runtime dispatch via Google Highway. When `OFF`, build for a single architecture configured via `CMAKE_CXX_FLAGS` (e.g., `-march=native`). |
 
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
-at installed packages via `CMAKE_PREFIX_PATH` or `GTest_ROOT`.
+at installed packages via `CMAKE_PREFIX_PATH`, `hwy_ROOT`, or `GTest_ROOT`.
 
 For CUDA, SpFFT defaults to `CMAKE_CUDA_ARCHITECTURES=native`, targeting the GPUs visible
 during configuration. When building without a GPU or targeting other machines, set the target

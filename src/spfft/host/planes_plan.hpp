@@ -25,10 +25,6 @@
 #include <omp.h>
 #endif
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 #include <algorithm>
 #include <cassert>
 #include <complex>
@@ -203,11 +199,6 @@ public:
   [[nodiscard]] IntType num_threads() const noexcept { return num_threads_; }
 
 private:
-#if defined(__SSE2__)
-  static constexpr bool kHaveStreamingStores = true;
-#else
-  static constexpr bool kHaveStreamingStores = false;
-#endif
   // Smallest sticks_t / dense / sparse buffers written with streaming stores.
   static constexpr std::size_t kStreamSticksMinBytes = std::size_t{16} << 20;
   static constexpr std::size_t kStreamDenseMinBytes = std::size_t{64} << 20;
@@ -245,15 +236,16 @@ private:
   }
 
   void init_simd_selection() noexcept {
-#if SPFFT_HOST_SIMD_FFT
-    use_simd_z_ = SimdFftPlan<T>::can_handle(dim_z_);
-    use_simd_y_ = SimdFftPlan<T>::can_handle(dim_y_);
-    if constexpr (R2C) {
-      use_simd_x_ = SimdRealFftPlan<T>::can_handle(dim_x_);
-    } else {
-      use_simd_x_ = SimdFftPlan<T>::can_handle(dim_x_);
+    simd_lanes_ = simd_complex_lanes<T>();
+    if (simd_lanes_ > 0) {
+      use_simd_z_ = SimdFftPlanData<T>::can_handle(dim_z_);
+      use_simd_y_ = SimdFftPlanData<T>::can_handle(dim_y_);
+      if constexpr (R2C) {
+        use_simd_x_ = SimdRealFftPlanData<T>::can_handle(dim_x_);
+      } else {
+        use_simd_x_ = SimdFftPlanData<T>::can_handle(dim_x_);
+      }
     }
-#endif
   }
 
   // Transient workspace of a transform, consolidated into a single allocation from the configured
@@ -353,19 +345,7 @@ private:
     }
   }
 
-  struct Segment {
-    std::size_t pos;
-    IntType stick;  // >= 0: starting stick index; < 0: zero gap
-    IntType len;
-  };
-
-  // Run of consecutive elements within a single local stick whose sparse indices and z indices
-  // both increment by 1.
-  struct StickRun {
-    IntType val_start;
-    IntType z_start;
-    IntType len;
-  };
+  using Segment = PlaneSegment;
 
   void compute_work_sizes() {
     // Pad work-plane rows to an odd number of cache lines, so that the rows read by the strided
@@ -403,11 +383,10 @@ private:
 
     prefetch_work_ = (work_elems * sizeof(Complex) >= kPrefetchWorkMinBytes);
     stream_dense_ =
-        kHaveStreamingStores && (dense_buffer_size_ * sizeof(Space) >= kStreamDenseMinBytes);
+        simd_has_streaming_stores() && (dense_buffer_size_ * sizeof(Space) >= kStreamDenseMinBytes);
 
-#if SPFFT_HOST_SIMD_FFT
     if (use_simd_z_ || use_simd_y_ || use_simd_x_) {
-      constexpr std::size_t kV = static_cast<std::size_t>(ComplexVec<T>::kLanes);
+      const std::size_t kV = static_cast<std::size_t>(simd_lanes_);
       std::size_t max_len = 0;
       if (use_simd_z_) max_len = std::max(max_len, static_cast<std::size_t>(dim_z_));
       if (use_simd_y_) max_len = std::max(max_len, static_cast<std::size_t>(dim_y_));
@@ -428,7 +407,6 @@ private:
           checked_mul(static_cast<std::size_t>(num_threads_), simd_thread_stride_, kOverflow),
           sizeof(Complex), kOverflow);
     }
-#endif
   }
 
   void init_local_z_layout(const LocalStickData& local) {
@@ -454,8 +432,8 @@ private:
     // the lines before writing them, which for lines last held by another core's cache also costs
     // a cross-core transfer. Smaller sticks_t are better kept in cache. Streaming stores of whole
     // cache lines need the padded rows of local plans.
-    stream_sticks_ =
-        kHaveStreamingStores && !is_distributed_exchange_ && sticks_bytes >= kStreamSticksMinBytes;
+    stream_sticks_ = simd_has_streaming_stores() && !is_distributed_exchange_ &&
+                     sticks_bytes >= kStreamSticksMinBytes;
 
     // Choose block size of ~128 KiB (L2-resident), a multiple of a cache line of sticks, and small
     // enough for thread load balance. For SIMD Z-FFTs, a single cache line of sticks runs directly
@@ -522,7 +500,7 @@ private:
       }
     }
 
-    stream_sparse_out_ = kHaveStreamingStores && use_stick_runs_ &&
+    stream_sparse_out_ = simd_has_streaming_stores() && use_stick_runs_ &&
                          (sparse_buffer_size_ * sizeof(Complex) >= kStreamSticksMinBytes);
 
     if (!use_stick_runs_) {
@@ -746,12 +724,9 @@ private:
 
     // Z plans (only needed if this rank owns local sticks).
     if (num_local_sticks_ > 0) {
-#if SPFFT_HOST_SIMD_FFT
       if (use_simd_z_) {
-        simd_z_ = SimdFftPlan<T>(dim_z_);
-      } else
-#endif
-      {
+        simd_z_ = SimdFftPlanData<T>(dim_z_);
+      } else {
         for (IntType b = 0; b < num_blocks(); ++b) {
           const IntType len = block_length(b);
           if (!plan_z_bwd_.contains(len)) {
@@ -769,12 +744,9 @@ private:
 
     // X and Y plans (only needed if this rank owns local space-domain xy planes).
     if (dim_z_local_ > 0) {
-#if SPFFT_HOST_SIMD_FFT
       if (use_simd_y_) {
-        simd_y_ = SimdFftPlan<T>(dim_y_);
-      } else
-#endif
-      {
+        simd_y_ = SimdFftPlanData<T>(dim_y_);
+      } else {
         plan_y_bwd_runs_.reserve(x_runs_.size());
         plan_y_fwd_runs_.reserve(x_runs_.size());
         for (const auto& [x0, xlen] : x_runs_) {
@@ -794,16 +766,13 @@ private:
         }
       }
 
-#if SPFFT_HOST_SIMD_FFT
       if (use_simd_x_) {
         if constexpr (R2C) {
-          simd_x_r2c_ = SimdRealFftPlan<T>(dim_x_);
+          simd_x_r2c_ = SimdRealFftPlanData<T>(dim_x_);
         } else {
-          simd_x_c2c_ = SimdFftPlan<T>(dim_x_);
+          simd_x_c2c_ = SimdFftPlanData<T>(dim_x_);
         }
-      } else
-#endif
-      {
+      } else {
         plan_x_bwd_ =
             FlexiblePlan<T>(allocator_, R2C ? FftKind::C2R : FftKind::C2C, dim_x_, dim_y_, 1,
                             ld_work_, 1, dim_x_, FFTW_BACKWARD, R2C ? FFTW_PRESERVE_INPUT : 0u);
@@ -964,36 +933,11 @@ private:
 
   template <int Sign>
   void fft_y(Complex* work, Complex* simd_slice) const noexcept {
-#if SPFFT_HOST_SIMD_FFT
     if (use_simd_y_) {
-      constexpr IntType kV = ComplexVec<T>::kLanes;
-      Complex* buf0 = simd_slice;
-      Complex* buf1 = simd_slice + simd_buf_stride_;
-      const std::size_t ld = static_cast<std::size_t>(ld_work_);
-      for (const auto& [x0, xlen] : x_runs_) {
-        IntType x = x0;
-        const IntType x_end = x0 + xlen;
-        if (prefetch_work_) {
-          for (; x + kV <= x_end; x += kV) {
-            simd_y_.template execute_strided<Sign, false, true>(work + x, ld, work + x, ld, buf0,
-                                                                buf1);
-          }
-        } else {
-          for (; x + kV <= x_end; x += kV) {
-            simd_y_.template execute_strided<Sign, false, false>(work + x, ld, work + x, ld, buf0,
-                                                                 buf1);
-          }
-        }
-        if (x < x_end) {
-          simd_y_.template execute_strided_tail<Sign>(work + x, ld, work + x, ld,
-                                                      static_cast<int>(x_end - x), buf0, buf1);
-        }
-      }
+      simd_fft_y<T>(simd_y_, Sign, work, static_cast<std::size_t>(ld_work_), x_runs_,
+                    prefetch_work_, simd_slice, simd_buf_stride_);
       return;
     }
-#else
-    (void)simd_slice;
-#endif
     const auto& runs = (Sign > 0) ? plan_y_bwd_runs_ : plan_y_fwd_runs_;
     for (std::size_t r = 0; r < x_runs_.size(); ++r) {
       Complex* p = work + x_runs_[r].first;
@@ -1001,639 +945,37 @@ private:
     }
   }
 
-  // Copy n elements, with streaming stores if available. dst must be aligned to the element size.
-  static void stream_copy(Complex* dst, const Complex* src, IntType n) noexcept {
-#if SPFFT_HOST_SIMD_FFT
-    stream_copy_wide(dst, src, static_cast<std::size_t>(n));
-#else
-    IntType i = 0;
-#if defined(__SSE2__)
-    if constexpr (std::is_same_v<T, double>) {
-      for (; i < n; ++i) {
-        _mm_stream_pd(reinterpret_cast<double*>(dst + i),
-                      _mm_loadu_pd(reinterpret_cast<const double*>(src + i)));
-      }
-    } else {
-      if (n > 0 && (reinterpret_cast<std::uintptr_t>(dst) & 15) != 0) {
-        dst[0] = src[0];
-        i = 1;
-      }
-      for (; i + 2 <= n; i += 2) {
-        _mm_stream_ps(reinterpret_cast<float*>(dst + i),
-                      _mm_loadu_ps(reinterpret_cast<const float*>(src + i)));
-      }
-    }
-#endif
-    for (; i < n; ++i) {
-      dst[i] = src[i];
-    }
-#endif
-  }
-
   // Order the streaming stores of this thread before later loads of other threads.
-  static void stream_fence() noexcept {
-#if defined(__SSE2__)
-    _mm_sfence();
-#endif
-  }
+  static void stream_fence() noexcept { simd_stream_fence(); }
 
-#if SPFFT_HOST_SIMD_FFT
-  // Load `rows` rows (1 <= rows <= kV) of work[y..y+rows-1] into packed [dim_x_freq_][kV] buf.
-  // Only columns in x_runs_ are read; unoccupied columns (x_gaps_) are zeroed in L1d.
-  void load_work_strip_to_packed(const Complex* work, IntType y, IntType rows,
-                                 Complex* dst) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    const std::size_t ld = static_cast<std::size_t>(ld_work_);
-    if (rows == kV) {
-      for (const auto& [gx0, gxlen] : x_gaps_) {
-        std::fill_n(dst + static_cast<std::size_t>(gx0) * kV, static_cast<std::size_t>(gxlen) * kV,
-                    Complex{});
-      }
-      for (const auto& [x0, xlen] : x_runs_) {
-        IntType x = x0;
-        const IntType x_end = x0 + xlen;
-        for (; x + kV <= x_end; x += kV) {
-          Vec v[kV];
-          for (IntType l = 0; l < kV; ++l) {
-            v[l] = Vec::loadu(work + static_cast<std::size_t>(y + l) * ld + x);
-          }
-          Vec::transpose(v);
-          for (IntType j = 0; j < kV; ++j) {
-            v[j].store(dst + static_cast<std::size_t>(x + j) * kV);
-          }
-        }
-        for (; x < x_end; ++x) {
-          Complex* d = dst + static_cast<std::size_t>(x) * kV;
-          for (IntType l = 0; l < kV; ++l) {
-            d[l] = work[static_cast<std::size_t>(y + l) * ld + static_cast<std::size_t>(x)];
-          }
-        }
-      }
-    } else {
-      std::fill_n(dst, static_cast<std::size_t>(dim_x_freq_) * kV, Complex{});
-      for (const auto& [x0, xlen] : x_runs_) {
-        const IntType x_end = x0 + xlen;
-        for (IntType x = x0; x < x_end; ++x) {
-          Complex* d = dst + static_cast<std::size_t>(x) * kV;
-          for (IntType l = 0; l < rows; ++l) {
-            d[l] = work[static_cast<std::size_t>(y + l) * ld + static_cast<std::size_t>(x)];
-          }
-        }
-      }
+  [[nodiscard]] SimdZContext<T> make_simd_z_context() const noexcept {
+    SimdZContext<T> ctx;
+    ctx.use_stick_runs = use_stick_runs_;
+    ctx.stick_run_offset = stick_run_offset_;
+    ctx.stick_runs = stick_runs_;
+    ctx.entry_offset = entry_offset_;
+    ctx.entry_value = entry_value_;
+    ctx.entry_z = entry_z_;
+    if constexpr (R2C) {
+      ctx.stick_conj_copies = stick_conj_copies_;
     }
+    ctx.ld_sticks = static_cast<std::size_t>(ld_sticks_);
+    ctx.is_distributed_exchange = is_distributed_exchange_;
+    ctx.stream_sticks = stream_sticks_;
+    ctx.stream_sparse_out = stream_sparse_out_;
+    ctx.scale = scale_;
+    return ctx;
   }
 
-  // Store only occupied x_runs_ from packed [dim_x_freq_][kV] src back to work[y..y+rows-1].
-  void store_packed_to_work_strip(const Complex* src, Complex* work, IntType y,
-                                  IntType rows) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    const std::size_t ld = static_cast<std::size_t>(ld_work_);
-    if (rows == kV) {
-      for (const auto& [x0, xlen] : x_runs_) {
-        IntType x = x0;
-        const IntType x_end = x0 + xlen;
-        for (; x + kV <= x_end; x += kV) {
-          Vec v[kV];
-          for (IntType j = 0; j < kV; ++j) {
-            v[j] = Vec::load(src + static_cast<std::size_t>(x + j) * kV);
-          }
-          Vec::transpose(v);
-          for (IntType l = 0; l < kV; ++l) {
-            v[l].storeu(work + static_cast<std::size_t>(y + l) * ld + x);
-          }
-        }
-        for (; x < x_end; ++x) {
-          const Complex* s = src + static_cast<std::size_t>(x) * kV;
-          for (IntType l = 0; l < kV; ++l) {
-            work[static_cast<std::size_t>(y + l) * ld + static_cast<std::size_t>(x)] = s[l];
-          }
-        }
-      }
-    } else {
-      for (const auto& [x0, xlen] : x_runs_) {
-        const IntType x_end = x0 + xlen;
-        for (IntType x = x0; x < x_end; ++x) {
-          const Complex* s = src + static_cast<std::size_t>(x) * kV;
-          for (IntType l = 0; l < rows; ++l) {
-            work[static_cast<std::size_t>(y + l) * ld + static_cast<std::size_t>(x)] = s[l];
-          }
-        }
-      }
-    }
-  }
-
-  // Store packed [row_c][kV] (C2C complex or R2C real-pairs) into dense space_out[y..y+rows-1].
-  // Uses streaming stores when stream_dense_ is enabled.
-  void store_packed_to_space_strip(const Complex* src, Space* plane_out, IntType y, IntType rows,
-                                   Complex* staging) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    const IntType row_c = R2C ? (dim_x_ / 2) : dim_x_;
-    const std::size_t row_s = static_cast<std::size_t>(dim_x_);
-
-    auto store_scalar_elem = [&](Space* row_ptr, IntType j, const Complex& c) noexcept {
-      if constexpr (R2C) {
-        row_ptr[2 * j] = c.real();
-        row_ptr[2 * j + 1] = c.imag();
-      } else {
-        row_ptr[j] = c;
-      }
-    };
-
-    if (rows == kV) {
-      bool all_aligned = stream_dense_ && ((row_c % kV) == 0);
-      if (all_aligned) {
-        for (IntType l = 0; l < kV; ++l) {
-          const auto addr =
-              reinterpret_cast<std::uintptr_t>(plane_out + static_cast<std::size_t>(y + l) * row_s);
-          if ((addr & (sizeof(Vec) - 1)) != 0) {
-            all_aligned = false;
-            break;
-          }
-        }
-      }
-
-      if (all_aligned) {
-        // Direct register-to-memory 64-byte streaming stores with zero staging buffer.
-        for (IntType j = 0; j < row_c; j += kV) {
-          Vec v[kV];
-          for (IntType k = 0; k < kV; ++k) {
-            v[k] = Vec::load(src + static_cast<std::size_t>(j + k) * kV);
-          }
-          Vec::transpose(v);
-          for (IntType l = 0; l < kV; ++l) {
-            Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
-            if constexpr (R2C) {
-              v[l].stream_scalars(dst + static_cast<std::size_t>(j) * 2);
-            } else {
-              v[l].stream(dst + j);
-            }
-          }
-        }
-        return;
-      }
-
-      if (stream_dense_) {
-        // Transpose into L1d staging rows, then stream-copy each row with alignment peeling.
-        IntType j = 0;
-        for (; j + kV <= row_c; j += kV) {
-          Vec v[kV];
-          for (IntType k = 0; k < kV; ++k) {
-            v[k] = Vec::load(src + static_cast<std::size_t>(j + k) * kV);
-          }
-          Vec::transpose(v);
-          for (IntType l = 0; l < kV; ++l) {
-            v[l].storeu(staging + static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c) +
-                        j);
-          }
-        }
-        for (; j < row_c; ++j) {
-          const Complex* s = src + static_cast<std::size_t>(j) * kV;
-          for (IntType l = 0; l < kV; ++l) {
-            staging[static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c) +
-                    static_cast<std::size_t>(j)] = s[l];
-          }
-        }
-        for (IntType l = 0; l < kV; ++l) {
-          Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
-          const Complex* st =
-              staging + static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c);
-          if constexpr (R2C) {
-            stream_copy_scalars(dst, reinterpret_cast<const T*>(st), row_s);
-          } else {
-            stream_copy_wide(dst, st, row_s);
-          }
-        }
-        return;
-      }
-
-      // Cached normal stores: when the row byte stride is a multiple of 1 KiB (e.g. power-of-two
-      // dim_x such as 128), writing kV rows interleaved aliases L1d cache sets on every store;
-      // transpose into contiguous L1d staging rows first and copy one row at a time.
-      if (((row_s * sizeof(Space)) & 1023u) == 0) {
-        IntType j = 0;
-        for (; j + kV <= row_c; j += kV) {
-          Vec v[kV];
-          for (IntType k = 0; k < kV; ++k) {
-            v[k] = Vec::load(src + static_cast<std::size_t>(j + k) * kV);
-          }
-          Vec::transpose(v);
-          for (IntType l = 0; l < kV; ++l) {
-            v[l].storeu(staging + static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c) +
-                        j);
-          }
-        }
-        for (; j < row_c; ++j) {
-          const Complex* s = src + static_cast<std::size_t>(j) * kV;
-          for (IntType l = 0; l < kV; ++l) {
-            staging[static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c) +
-                    static_cast<std::size_t>(j)] = s[l];
-          }
-        }
-        for (IntType l = 0; l < kV; ++l) {
-          Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
-          const Complex* st =
-              staging + static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c);
-          if constexpr (R2C) {
-            std::copy_n(reinterpret_cast<const T*>(st), row_s, dst);
-          } else {
-            std::copy_n(st, row_s, dst);
-          }
-        }
-        return;
-      }
-
-      // Cached normal stores directly from transposed registers.
-      IntType j = 0;
-      for (; j + kV <= row_c; j += kV) {
-        Vec v[kV];
-        for (IntType k = 0; k < kV; ++k) {
-          v[k] = Vec::load(src + static_cast<std::size_t>(j + k) * kV);
-        }
-        Vec::transpose(v);
-        for (IntType l = 0; l < kV; ++l) {
-          Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
-          if constexpr (R2C) {
-            v[l].storeu_scalars(dst + static_cast<std::size_t>(j) * 2);
-          } else {
-            v[l].storeu(dst + j);
-          }
-        }
-      }
-      for (; j < row_c; ++j) {
-        const Complex* s = src + static_cast<std::size_t>(j) * kV;
-        for (IntType l = 0; l < kV; ++l) {
-          store_scalar_elem(plane_out + static_cast<std::size_t>(y + l) * row_s, j, s[l]);
-        }
-      }
-    } else {
-      for (IntType l = 0; l < rows; ++l) {
-        Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
-        for (IntType j = 0; j < row_c; ++j) {
-          store_scalar_elem(dst, j, src[static_cast<std::size_t>(j) * kV + l]);
-        }
-      }
-    }
-  }
-
-  // Load dense space_in[y..y+rows-1] into packed [row_c][kV] (C2C complex or R2C real-pairs).
-  void load_space_strip_to_packed(const Space* plane_in, IntType y, IntType rows,
-                                  Complex* dst) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    const IntType row_c = R2C ? (dim_x_ / 2) : dim_x_;
-    const std::size_t row_s = static_cast<std::size_t>(dim_x_);
-
-    auto load_scalar_elem = [&](const Space* row_ptr, IntType j) noexcept -> Complex {
-      if constexpr (R2C) {
-        return Complex(row_ptr[2 * j], row_ptr[2 * j + 1]);
-      } else {
-        return row_ptr[j];
-      }
-    };
-
-    if (rows == kV) {
-      IntType j = 0;
-      for (; j + kV <= row_c; j += kV) {
-        Vec v[kV];
-        for (IntType l = 0; l < kV; ++l) {
-          const Space* src = plane_in + static_cast<std::size_t>(y + l) * row_s;
-          if constexpr (R2C) {
-            v[l] = Vec::loadu_scalars(src + static_cast<std::size_t>(j) * 2);
-          } else {
-            v[l] = Vec::loadu(src + j);
-          }
-        }
-        Vec::transpose(v);
-        for (IntType k = 0; k < kV; ++k) {
-          v[k].store(dst + static_cast<std::size_t>(j + k) * kV);
-        }
-      }
-      for (; j < row_c; ++j) {
-        Complex* d = dst + static_cast<std::size_t>(j) * kV;
-        for (IntType l = 0; l < kV; ++l) {
-          d[l] = load_scalar_elem(plane_in + static_cast<std::size_t>(y + l) * row_s, j);
-        }
-      }
-    } else {
-      std::fill_n(dst, static_cast<std::size_t>(row_c) * kV, Complex{});
-      for (IntType l = 0; l < rows; ++l) {
-        const Space* src = plane_in + static_cast<std::size_t>(y + l) * row_s;
-        for (IntType j = 0; j < row_c; ++j) {
-          dst[static_cast<std::size_t>(j) * kV + l] = load_scalar_elem(src, j);
-        }
-      }
-    }
-  }
-
-  void x_backward_simd(const Complex* work, Space* plane_out, Complex* simd_slice) const noexcept {
-    constexpr IntType kV = ComplexVec<T>::kLanes;
-    Complex* buf0 = simd_slice;
-    Complex* buf1 = simd_slice + simd_buf_stride_;
-    Complex* buf2 = simd_slice + 2 * simd_buf_stride_;
-
-    for (IntType y = 0; y < dim_y_; y += kV) {
-      const IntType rows = std::min(kV, dim_y_ - y);
-      if constexpr (R2C) {
-        load_work_strip_to_packed(work, y, rows, buf2);
-        Complex* res = simd_x_r2c_.execute_c2r(buf2, buf0, buf1);
-        Complex* staging = (res == buf0) ? buf1 : buf0;
-        store_packed_to_space_strip(res, plane_out, y, rows, staging);
-      } else {
-        load_work_strip_to_packed(work, y, rows, buf0);
-        Complex* res = simd_x_c2c_.template execute_packed<+1>(buf0, buf1);
-        store_packed_to_space_strip(res, plane_out, y, rows, buf2);
-      }
-    }
-  }
-
-  void x_forward_simd(const Space* plane_in, Complex* work, Complex* simd_slice) const noexcept {
-    constexpr IntType kV = ComplexVec<T>::kLanes;
-    Complex* buf0 = simd_slice;
-    Complex* buf1 = simd_slice + simd_buf_stride_;
-    Complex* buf2 = simd_slice + 2 * simd_buf_stride_;
-
-    for (IntType y = 0; y < dim_y_; y += kV) {
-      const IntType rows = std::min(kV, dim_y_ - y);
-      load_space_strip_to_packed(plane_in, y, rows, buf0);
-      if constexpr (R2C) {
-        simd_x_r2c_.execute_r2c(buf0, buf1, buf2);
-        store_packed_to_work_strip(buf2, work, y, rows);
-      } else {
-        Complex* res = simd_x_c2c_.template execute_packed<-1>(buf0, buf1);
-        store_packed_to_work_strip(res, work, y, rows);
-      }
-    }
-  }
-
-  // Fused X-backward -> real-space multiply -> X-forward in L1d cache (kV rows at a time).
   void x_bmf_simd(Complex* work, const T* field_plane, Complex* simd_slice) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    Complex* buf0 = simd_slice;
-    Complex* buf1 = simd_slice + simd_buf_stride_;
-    Complex* buf2 = simd_slice + 2 * simd_buf_stride_;
-    const std::size_t row_s = static_cast<std::size_t>(dim_x_);
-
-    for (IntType y = 0; y < dim_y_; y += kV) {
-      const IntType rows = std::min(kV, dim_y_ - y);
-      if constexpr (R2C) {
-        load_work_strip_to_packed(work, y, rows, buf2);
-        Complex* cur = simd_x_r2c_.execute_c2r(buf2, buf0, buf1);
-        const IntType half_x = dim_x_ / 2;
-        if (rows == kV) {
-          IntType j = 0;
-          for (; j + kV <= half_x; j += kV) {
-            Vec m[kV];
-            for (IntType l = 0; l < kV; ++l) {
-              m[l] = Vec::loadu_scalars(field_plane + static_cast<std::size_t>(y + l) * row_s +
-                                        static_cast<std::size_t>(j) * 2);
-            }
-            Vec::transpose(m);
-            for (IntType k = 0; k < kV; ++k) {
-              Complex* p = cur + static_cast<std::size_t>(j + k) * kV;
-              (Vec::load(p) * m[k]).store(p);
-            }
-          }
-          for (; j < half_x; ++j) {
-            Complex* p = cur + static_cast<std::size_t>(j) * kV;
-            for (IntType l = 0; l < kV; ++l) {
-              const T* f = field_plane + static_cast<std::size_t>(y + l) * row_s;
-              p[l] = Complex(p[l].real() * f[2 * j], p[l].imag() * f[2 * j + 1]);
-            }
-          }
-        } else {
-          for (IntType j = 0; j < half_x; ++j) {
-            Complex* p = cur + static_cast<std::size_t>(j) * kV;
-            for (IntType l = 0; l < rows; ++l) {
-              const T* f = field_plane + static_cast<std::size_t>(y + l) * row_s;
-              p[l] = Complex(p[l].real() * f[2 * j], p[l].imag() * f[2 * j + 1]);
-            }
-          }
-        }
-        Complex* scratch = (cur == buf0) ? buf1 : buf0;
-        simd_x_r2c_.execute_r2c(cur, scratch, buf2);
-        store_packed_to_work_strip(buf2, work, y, rows);
-      } else {
-        load_work_strip_to_packed(work, y, rows, buf0);
-        Complex* cur = simd_x_c2c_.template execute_packed<+1>(buf0, buf1);
-        if (rows == kV) {
-          IntType x = 0;
-          for (; x + kV <= dim_x_; x += kV) {
-            Vec m[kV];
-            Vec::load_real_dup(field_plane + static_cast<std::size_t>(y) * row_s + x, row_s, m);
-            for (IntType k = 0; k < kV; ++k) {
-              Complex* p = cur + static_cast<std::size_t>(x + k) * kV;
-              (Vec::load(p) * m[k]).store(p);
-            }
-          }
-          for (; x < dim_x_; ++x) {
-            Complex* p = cur + static_cast<std::size_t>(x) * kV;
-            for (IntType l = 0; l < kV; ++l) {
-              p[l] *= field_plane[static_cast<std::size_t>(y + l) * row_s + x];
-            }
-          }
-        } else {
-          for (IntType x = 0; x < dim_x_; ++x) {
-            Complex* p = cur + static_cast<std::size_t>(x) * kV;
-            for (IntType l = 0; l < rows; ++l) {
-              p[l] *= field_plane[static_cast<std::size_t>(y + l) * row_s + x];
-            }
-          }
-        }
-        Complex* scratch = (cur == buf0) ? buf1 : buf0;
-        Complex* res = simd_x_c2c_.template execute_packed<-1>(cur, scratch);
-        store_packed_to_work_strip(res, work, y, rows);
-      }
+    if constexpr (R2C) {
+      simd_x_bmf_r2c<T>(simd_x_r2c_, dim_y_, work, static_cast<std::size_t>(ld_work_), x_runs_,
+                        x_gaps_, field_plane, simd_slice, simd_buf_stride_);
+    } else {
+      simd_x_bmf_c2c<T>(simd_x_c2c_, dim_y_, work, static_cast<std::size_t>(ld_work_), x_runs_,
+                        x_gaps_, field_plane, simd_slice, simd_buf_stride_);
     }
   }
-
-  // Zero-transpose SIMD Z-backward for a block of sticks [k0_blk, k0_blk + blk_len).
-  void run_z_backward_simd(IntType b, const Complex* batch_in, Complex* simd_slice,
-                           Complex* sticks_t, bool apply_scaling) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    const IntType k0_blk = b * block_size_;
-    const IntType blk_len = block_length(b);
-    const std::size_t ld = static_cast<std::size_t>(ld_sticks_);
-    const std::size_t dz = static_cast<std::size_t>(dim_z_);
-    Complex* buf0 = simd_slice;
-    Complex* buf1 = simd_slice + simd_buf_stride_;
-    const T scale = scale_;
-
-    for (IntType off = 0; off < blk_len; off += kV) {
-      const IntType k0 = k0_blk + off;
-      const IntType cnt = std::min(kV, blk_len - off);
-#if defined(__GNUC__) || defined(__clang__)
-      // Prefetch the sparse input runs of this group while zeroing buf0 in L1d.
-      if (use_stick_runs_) {
-        for (IntType l = 0; l < cnt; ++l) {
-          const IntType k = k0 + l;
-          const IntType r_begin = stick_run_offset_[static_cast<std::size_t>(k)];
-          const IntType r_end = stick_run_offset_[static_cast<std::size_t>(k) + 1];
-          for (IntType r = r_begin; r < r_end; ++r) {
-            __builtin_prefetch(batch_in + stick_runs_[static_cast<std::size_t>(r)].val_start, 0, 1);
-          }
-        }
-      }
-#endif
-      std::fill_n(buf0, dz * kV, Complex{});
-
-      if (use_stick_runs_) {
-        for (IntType l = 0; l < cnt; ++l) {
-          const IntType k = k0 + l;
-          const IntType r_begin = stick_run_offset_[static_cast<std::size_t>(k)];
-          const IntType r_end = stick_run_offset_[static_cast<std::size_t>(k) + 1];
-          for (IntType r = r_begin; r < r_end; ++r) {
-            const auto& run = stick_runs_[static_cast<std::size_t>(r)];
-            const Complex* src = batch_in + run.val_start;
-            Complex* dst = buf0 + static_cast<std::size_t>(run.z_start) * kV + l;
-            if (apply_scaling) {
-              for (IntType i = 0; i < run.len; ++i) {
-                dst[static_cast<std::size_t>(i) * kV] = scale * src[i];
-              }
-            } else {
-              for (IntType i = 0; i < run.len; ++i) {
-                dst[static_cast<std::size_t>(i) * kV] = src[i];
-              }
-            }
-          }
-        }
-      } else {
-        for (IntType l = 0; l < cnt; ++l) {
-          const IntType k = k0 + l;
-          const IntType e_begin = entry_offset_[static_cast<std::size_t>(k)];
-          const IntType e_end = entry_offset_[static_cast<std::size_t>(k) + 1];
-          if (apply_scaling) {
-            for (IntType e = e_begin; e < e_end; ++e) {
-              buf0[static_cast<std::size_t>(entry_z_[static_cast<std::size_t>(e)]) * kV + l] =
-                  scale * batch_in[entry_value_[static_cast<std::size_t>(e)]];
-            }
-          } else {
-            for (IntType e = e_begin; e < e_end; ++e) {
-              buf0[static_cast<std::size_t>(entry_z_[static_cast<std::size_t>(e)]) * kV + l] =
-                  batch_in[entry_value_[static_cast<std::size_t>(e)]];
-            }
-          }
-        }
-      }
-
-      if constexpr (R2C) {
-        if (!stick_conj_copies_.empty()) {
-          auto it = std::lower_bound(stick_conj_copies_.begin(), stick_conj_copies_.end(), k0,
-                                     [](const StickConjCopy& c, IntType k) { return c.k < k; });
-          for (; it != stick_conj_copies_.end() && it->k < k0 + cnt; ++it) {
-            const IntType l = it->k - k0;
-            buf0[static_cast<std::size_t>(it->dst) * kV + l] =
-                std::conj(buf0[static_cast<std::size_t>(it->src) * kV + l]);
-          }
-        }
-      }
-
-      if (cnt == kV || !is_distributed_exchange_) {
-        if (stream_sticks_) {
-          simd_z_.template execute_packed_to_strided<+1, true>(buf0, buf1, sticks_t + k0, ld);
-        } else {
-          simd_z_.template execute_packed_to_strided<+1, false>(buf0, buf1, sticks_t + k0, ld);
-        }
-      } else {
-        Complex* res = simd_z_.template execute_packed<+1>(buf0, buf1);
-        for (IntType z = 0; z < dim_z_; ++z) {
-          Vec::load(res + static_cast<std::size_t>(z) * kV)
-              .storeu_masked(sticks_t + static_cast<std::size_t>(z) * ld + k0,
-                             static_cast<int>(cnt));
-        }
-      }
-    }
-  }
-
-  // Zero-transpose SIMD Z-forward for a block of sticks [k0_blk, k0_blk + blk_len).
-  void run_z_forward_simd(IntType b, const Complex* sticks_t, Complex* simd_slice,
-                          Complex* batch_out, bool apply_scaling) const noexcept {
-    using Vec = ComplexVec<T>;
-    constexpr IntType kV = Vec::kLanes;
-    const IntType k0_blk = b * block_size_;
-    const IntType blk_len = block_length(b);
-    const std::size_t ld = static_cast<std::size_t>(ld_sticks_);
-    Complex* buf0 = simd_slice;
-    Complex* buf1 = simd_slice + simd_buf_stride_;
-    Complex* tmp = simd_slice + 2 * simd_buf_stride_;
-    const T scale = scale_;
-
-    for (IntType off = 0; off < blk_len; off += kV) {
-      const IntType k0 = k0_blk + off;
-      const IntType cnt = std::min(kV, blk_len - off);
-      Complex* res = nullptr;
-      if (cnt == kV || !is_distributed_exchange_) {
-        if (stream_sticks_) {
-          res = simd_z_.template execute_strided_to_packed<-1, true>(sticks_t + k0, ld, buf0, buf1);
-        } else {
-          res =
-              simd_z_.template execute_strided_to_packed<-1, false>(sticks_t + k0, ld, buf0, buf1);
-        }
-      } else {
-        for (IntType z = 0; z < dim_z_; ++z) {
-          Vec::loadu_masked(sticks_t + static_cast<std::size_t>(z) * ld + k0, static_cast<int>(cnt))
-              .store(buf0 + static_cast<std::size_t>(z) * kV);
-        }
-        res = simd_z_.template execute_packed<-1>(buf0, buf1);
-      }
-
-      if (use_stick_runs_) {
-        for (IntType l = 0; l < cnt; ++l) {
-          const IntType k = k0 + l;
-          const IntType r_begin = stick_run_offset_[static_cast<std::size_t>(k)];
-          const IntType r_end = stick_run_offset_[static_cast<std::size_t>(k) + 1];
-          for (IntType r = r_begin; r < r_end; ++r) {
-            const auto& run = stick_runs_[static_cast<std::size_t>(r)];
-            const Complex* src = res + static_cast<std::size_t>(run.z_start) * kV + l;
-            Complex* dst = batch_out + run.val_start;
-            if (stream_sparse_out_ && run.len >= kV * 2) {
-              if (apply_scaling) {
-                for (IntType i = 0; i < run.len; ++i) {
-                  tmp[i] = scale * src[static_cast<std::size_t>(i) * kV];
-                }
-              } else {
-                for (IntType i = 0; i < run.len; ++i) {
-                  tmp[i] = src[static_cast<std::size_t>(i) * kV];
-                }
-              }
-              stream_copy_wide(dst, tmp, static_cast<std::size_t>(run.len));
-            } else if (apply_scaling) {
-              for (IntType i = 0; i < run.len; ++i) {
-                dst[i] = scale * src[static_cast<std::size_t>(i) * kV];
-              }
-            } else {
-              for (IntType i = 0; i < run.len; ++i) {
-                dst[i] = src[static_cast<std::size_t>(i) * kV];
-              }
-            }
-          }
-        }
-      } else {
-        for (IntType l = 0; l < cnt; ++l) {
-          const IntType k = k0 + l;
-          const IntType e_begin = entry_offset_[static_cast<std::size_t>(k)];
-          const IntType e_end = entry_offset_[static_cast<std::size_t>(k) + 1];
-          if (apply_scaling) {
-            for (IntType e = e_begin; e < e_end; ++e) {
-              batch_out[entry_value_[static_cast<std::size_t>(e)]] =
-                  scale *
-                  res[static_cast<std::size_t>(entry_z_[static_cast<std::size_t>(e)]) * kV + l];
-            }
-          } else {
-            for (IntType e = e_begin; e < e_end; ++e) {
-              batch_out[entry_value_[static_cast<std::size_t>(e)]] =
-                  res[static_cast<std::size_t>(entry_z_[static_cast<std::size_t>(e)]) * kV + l];
-            }
-          }
-        }
-      }
-    }
-  }
-#endif
 
   // Transpose a contiguous z-block [len][dim_z] into the columns of sticks_t [dim_z][ld_sticks]
   // (FFTW fallback path).
@@ -1641,28 +983,7 @@ private:
     const std::size_t ld = static_cast<std::size_t>(ld_sticks_);
     const std::size_t dz = static_cast<std::size_t>(dim_z_);
     if (stream_sticks_) {
-      for (IntType z = 0; z < dim_z_; ++z) {
-        Complex* dst = st + static_cast<std::size_t>(z) * ld;
-        const Complex* src = blk + z;
-        IntType j = 0;
-#if defined(__SSE2__)
-        if constexpr (std::is_same_v<T, double>) {
-          for (; j < len; ++j) {
-            _mm_stream_pd(reinterpret_cast<double*>(dst + j),
-                          _mm_loadu_pd(reinterpret_cast<const double*>(src + j * dz)));
-          }
-        } else {
-          for (; j + 2 <= len; j += 2) {
-            const __m128d lo = _mm_load_sd(reinterpret_cast<const double*>(src + j * dz));
-            _mm_stream_pd(reinterpret_cast<double*>(dst + j),
-                          _mm_loadh_pd(lo, reinterpret_cast<const double*>(src + (j + 1) * dz)));
-          }
-        }
-#endif
-        for (; j < len; ++j) {
-          dst[j] = src[j * dz];
-        }
-      }
+      simd_store_block_stream<T>(blk, dim_z_, len, st, ld);
       return;
     }
     constexpr IntType kTile = 64 / static_cast<IntType>(sizeof(Complex));
@@ -1728,16 +1049,13 @@ private:
 
   void run_z_backward_block(IntType b, const Complex* batch_in, Complex* blk, Complex* simd_slice,
                             Complex* sticks_t, bool apply_scaling) const noexcept {
-#if SPFFT_HOST_SIMD_FFT
-    if (use_simd_z_) {
-      run_z_backward_simd(b, batch_in, simd_slice, sticks_t, apply_scaling);
-      return;
-    }
-#else
-    (void)simd_slice;
-#endif
     const IntType k0 = b * block_size_;
     const IntType len = block_length(b);
+    if (use_simd_z_) {
+      simd_z_backward_block<T>(simd_z_, make_simd_z_context(), k0, len, batch_in, sticks_t,
+                               apply_scaling, simd_slice, simd_buf_stride_);
+      return;
+    }
     std::fill_n(blk, static_cast<std::size_t>(len) * static_cast<std::size_t>(dim_z_), Complex{});
     if (use_stick_runs_) {
       const T scale = scale_;
@@ -1782,16 +1100,13 @@ private:
 
   void run_z_forward_block(IntType b, const Complex* sticks_t, Complex* blk, Complex* simd_slice,
                            Complex* batch_out, bool apply_scaling) const noexcept {
-#if SPFFT_HOST_SIMD_FFT
-    if (use_simd_z_) {
-      run_z_forward_simd(b, sticks_t, simd_slice, batch_out, apply_scaling);
-      return;
-    }
-#else
-    (void)simd_slice;
-#endif
     const IntType k0 = b * block_size_;
     const IntType len = block_length(b);
+    if (use_simd_z_) {
+      simd_z_forward_block<T>(simd_z_, make_simd_z_context(), k0, len, sticks_t, batch_out,
+                              apply_scaling, simd_slice, simd_buf_stride_);
+      return;
+    }
     load_block(blk, len, sticks_t + k0);
     plan_z_fwd_.at(len).execute_prepared(blk, blk);
     if (use_stick_runs_) {
@@ -1854,9 +1169,7 @@ private:
     fft_y<-1>(work, simd_slice);
     Complex* row = sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(ld_sticks_);
     if (stream_sticks_) {
-      for (const auto& seg : pack_segments_) {
-        stream_copy(row + seg.stick, work + seg.pos, seg.len);
-      }
+      simd_pack_segments_stream<T>(row, work, pack_segments_);
     } else {
       for (const auto& seg : pack_segments_) {
         std::copy_n(work + seg.pos, seg.len, row + seg.stick);
@@ -1865,27 +1178,35 @@ private:
   }
 
   void x_backward(Complex* work, Space* plane_out, Complex* simd_slice) const noexcept {
-#if SPFFT_HOST_SIMD_FFT
     if (use_simd_x_) {
-      x_backward_simd(work, plane_out, simd_slice);
+      if constexpr (R2C) {
+        simd_x_backward_r2c<T>(simd_x_r2c_, dim_y_, work, static_cast<std::size_t>(ld_work_),
+                               x_runs_, x_gaps_, plane_out, stream_dense_, simd_slice,
+                               simd_buf_stride_);
+      } else {
+        simd_x_backward_c2c<T>(simd_x_c2c_, dim_y_, work, static_cast<std::size_t>(ld_work_),
+                               x_runs_, x_gaps_, plane_out, stream_dense_, simd_slice,
+                               simd_buf_stride_);
+      }
       return;
     }
-#else
-    (void)simd_slice;
-#endif
     plan_x_bwd_.execute_prepared(work, plane_out);
   }
 
   void x_forward(const Space* plane_in, Complex* work, Space* rows,
                  Complex* simd_slice) const noexcept {
-#if SPFFT_HOST_SIMD_FFT
     if (use_simd_x_) {
-      x_forward_simd(plane_in, work, simd_slice);
+      if constexpr (R2C) {
+        simd_x_forward_r2c<T>(simd_x_r2c_, dim_y_, plane_in, work,
+                              static_cast<std::size_t>(ld_work_), x_runs_, simd_slice,
+                              simd_buf_stride_);
+      } else {
+        simd_x_forward_c2c<T>(simd_x_c2c_, dim_y_, plane_in, work,
+                              static_cast<std::size_t>(ld_work_), x_runs_, simd_slice,
+                              simd_buf_stride_);
+      }
       return;
     }
-#else
-    (void)simd_slice;
-#endif
     x_forward_fftw(plane_in, work, rows);
   }
 
@@ -2114,12 +1435,9 @@ private:
           }
           unpack_local_plane(sticks_t, z, work, simd_slice);
           const T* field = multiplier + static_cast<std::size_t>(z) * plane_size_;
-#if SPFFT_HOST_SIMD_FFT
           if (use_simd_x_) {
             x_bmf_simd(work, field, simd_slice);
-          } else
-#endif
-          {
+          } else {
             Space* plane = planes + static_cast<std::size_t>(t) * plane_size_;
             plan_x_bwd_.execute_prepared(work, plane);
             for (std::size_t i = 0; i < plane_size_; ++i) {
@@ -2203,12 +1521,9 @@ private:
             }
             unpack_mpi_plane(exchange, z, work, simd_slice);
             const T* field = multiplier + static_cast<std::size_t>(z) * plane_size_;
-#if SPFFT_HOST_SIMD_FFT
             if (use_simd_x_) {
               x_bmf_simd(work, field, simd_slice);
-            } else
-#endif
-            {
+            } else {
               Space* plane = planes + static_cast<std::size_t>(t) * plane_size_;
               plan_x_bwd_.execute_prepared(work, plane);
               for (std::size_t i = 0; i < plane_size_; ++i) {
@@ -2400,6 +1715,7 @@ private:
   // Number of local z-sticks of each rank (distributed plans only).
   std::vector<IntType> rank_stick_counts_;
 
+  IntType simd_lanes_ = 0;
   bool use_simd_z_ = false;
   bool use_simd_y_ = false;
   bool use_simd_x_ = false;
@@ -2430,11 +1746,6 @@ private:
   std::size_t ws_simd_bytes_ = 0;
   // R2C: conjugate copies completing the omitted halves of the self-conjugate sticks (z of local
   // stick k) and the omitted mirror sticks of the self-conjugate x columns of a work plane.
-  struct StickConjCopy {
-    IntType k;
-    IntType dst;
-    IntType src;
-  };
   std::vector<StickConjCopy> stick_conj_copies_;
   std::vector<std::pair<std::size_t, std::size_t>> plane_conj_copies_;  // (dst, src) offsets
   bool needs_work_zero_ = true;
@@ -2466,12 +1777,10 @@ private:
   std::vector<int> space_displs_;
 #endif
 
-#if SPFFT_HOST_SIMD_FFT
-  SimdFftPlan<T> simd_z_;
-  SimdFftPlan<T> simd_y_;
-  SimdFftPlan<T> simd_x_c2c_;
-  SimdRealFftPlan<T> simd_x_r2c_;
-#endif
+  SimdFftPlanData<T> simd_z_;
+  SimdFftPlanData<T> simd_y_;
+  SimdFftPlanData<T> simd_x_c2c_;
+  SimdRealFftPlanData<T> simd_x_r2c_;
 
   // FFTW fallback plans (shared across threads; prepared before parallel regions).
   FlexiblePlan<T> plan_x_bwd_;

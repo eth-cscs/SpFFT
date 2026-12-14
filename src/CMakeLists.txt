@@ -9,6 +9,8 @@ target_sources(spfft
     spfft/communicator.cpp
     spfft/exceptions.cpp
     spfft/host/fftw_mutex.cpp
+    spfft/host/simd_fft_double.cpp
+    spfft/host/simd_fft_float.cpp
     spfft/options.cpp
     spfft/plan_c2c.cpp
     spfft/plan_r2c.cpp
@@ -194,15 +196,59 @@ endif()
 target_compile_features(spfft PUBLIC cxx_std_20)
 spfft_apply_warnings(spfft)
 
-if(SPFFT_NATIVE_ARCH
-   AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
-   AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
-   AND NOT CMAKE_CXX_FLAGS MATCHES "(^| )-m(arch|cpu)=")
-  include(CheckCXXCompilerFlag)
-  check_cxx_compiler_flag("-march=native" SPFFT_CXX_HAS_MARCH_NATIVE)
-  if(SPFFT_CXX_HAS_MARCH_NATIVE)
-    target_compile_options(spfft PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+if(SPFFT_MULTI_ARCH)
+  target_compile_definitions(spfft PRIVATE SPFFT_MULTI_ARCH)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set_source_files_properties(
+    spfft/host/simd_fft_double.cpp
+    spfft/host/simd_fft_float.cpp
+    PROPERTIES COMPILE_OPTIONS "-Wno-psabi"
+  )
+endif()
+
+if(SPFFT_EXTERNAL_HIGHWAY)
+  target_link_libraries(spfft PRIVATE hwy::hwy)
+elseif(SPFFT_IS_STATIC)
+  # Bundle Highway's minimal runtime dispatch sources into static libspfft.a so that
+  # install(EXPORT SpFFTTargets) and static consumers need no separate libhwy.a.
+  set(_spfft_hwy_runtime_sources
+    "${hwy_SOURCE_DIR}/hwy/abort.cc"
+    "${hwy_SOURCE_DIR}/hwy/per_target.cc"
+    "${hwy_SOURCE_DIR}/hwy/targets.cc"
+  )
+  add_library(spfft_hwy OBJECT ${_spfft_hwy_runtime_sources})
+  set_target_properties(spfft_hwy PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    COMPILE_WARNING_AS_ERROR OFF
+  )
+  target_compile_features(spfft_hwy PRIVATE cxx_std_17)
+  target_include_directories(spfft_hwy SYSTEM PRIVATE "${hwy_SOURCE_DIR}")
+  target_compile_definitions(spfft_hwy PRIVATE
+    $<TARGET_PROPERTY:hwy,INTERFACE_COMPILE_DEFINITIONS>
+  )
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+     AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    target_compile_options(spfft_hwy PRIVATE -Wno-psabi)
   endif()
+  if(TARGET hwy)
+    set_target_properties(hwy PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  endif()
+  target_sources(spfft PRIVATE $<TARGET_OBJECTS:spfft_hwy>)
+  target_include_directories(spfft SYSTEM PRIVATE "$<BUILD_INTERFACE:${hwy_SOURCE_DIR}>")
+  target_compile_definitions(spfft PRIVATE
+    $<TARGET_PROPERTY:hwy,INTERFACE_COMPILE_DEFINITIONS>
+  )
+  get_target_property(_spfft_hwy_libs hwy LINK_LIBRARIES)
+  if(_spfft_hwy_libs)
+    target_link_libraries(spfft PRIVATE $<LINK_ONLY:${_spfft_hwy_libs}>)
+  endif()
+else()
+  target_include_directories(spfft SYSTEM PRIVATE "$<BUILD_INTERFACE:${hwy_SOURCE_DIR}>")
+  target_link_libraries(spfft PRIVATE $<BUILD_INTERFACE:hwy::hwy>)
 endif()
 
 if(SPFFT_INSTALL)
@@ -242,6 +288,9 @@ if(SPFFT_INSTALL)
     # FFTW through its libraries rather than "Requires.private: fftw3 fftw3f", which needs the
     # FFTW pkg-config files (FFTW is often found without them).
     set(_spfft_pc_deps FFTW::fftw3 FFTW::fftw3f)
+    if(SPFFT_EXTERNAL_HIGHWAY)
+      list(APPEND _spfft_pc_deps hwy::hwy)
+    endif()
     if(SPFFT_MPI)
       list(APPEND _spfft_pc_deps MPI::MPI_CXX)
     endif()

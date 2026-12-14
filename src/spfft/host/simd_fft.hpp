@@ -188,9 +188,11 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType n, bool allow_
     radices.push_back(2);
     rem /= 2;
   }
-  // Re-split the power-of-two radices: radix 16 only as the twiddle-free first stage (with twiddles
-  // it costs as much per point as radix 8 but spills registers), radix 8 for the other stages, and
-  // radix 4 instead of a pass of radix 2.
+  // Re-split the power-of-two radices to avoid radix-2 passes while respecting register pressure.
+  // On non-x86 architectures (sign-alternated twiddles), radix 16 with twiddles spills registers,
+  // so use it only as the twiddle-free first stage and fill the rest with radix 8 / radix 4.
+  // On x86 with 32 registers (AVX-512), compact fmaddsub twiddles keep radix 16 in registers, so
+  // prefer radix 16 stages to minimize passes (e.g. 256 = 16*16, 512 = 16*8*4).
   int log2_pow2 = 0;
   std::erase_if(radices, [&](int r) {
     const int bits = (r == 16) ? 4 : (r == 8) ? 3 : (r == 4) ? 2 : (r == 2) ? 1 : 0;
@@ -201,18 +203,29 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType n, bool allow_
     radices.push_back(1 << log2_pow2);
   } else if (log2_pow2 >= 3) {
     int bits = log2_pow2;
-    if (bits % 3 == 1) {
-      if (allow_radix16) {
-        radices.push_back(16);
-      } else {
-        radices.insert(radices.end(), {4, 4});
+    if (allow_radix16 && !kSignAlternatedTwiddles) {
+      if (bits % 4 == 1) {
+        radices.insert(radices.end(), {8, 4});
+        bits -= 5;
+      } else if (bits % 4 != 0) {
+        radices.push_back(1 << (bits % 4));
+        bits -= bits % 4;
       }
-      bits -= 4;
-    } else if (bits % 3 == 2) {
-      radices.push_back(4);
-      bits -= 2;
+      radices.insert(radices.end(), static_cast<std::size_t>(bits / 4), 16);
+    } else {
+      if (bits % 3 == 1) {
+        if (allow_radix16) {
+          radices.push_back(16);
+        } else {
+          radices.insert(radices.end(), {4, 4});
+        }
+        bits -= 4;
+      } else if (bits % 3 == 2) {
+        radices.push_back(4);
+        bits -= 2;
+      }
+      radices.insert(radices.end(), static_cast<std::size_t>(bits / 3), 8);
     }
-    radices.insert(radices.end(), static_cast<std::size_t>(bits / 3), 8);
   }
   // Largest radix first: stage 0 has s = 1 (twiddle-free), saving the most twiddle multiplies.
   std::sort(radices.begin(), radices.end(), std::greater<int>());

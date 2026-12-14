@@ -8,7 +8,7 @@ Guidelines for agents working in this repository.
 
 ## Formatting
 
-- Run clang-format on every source file you edit, after editing it:
+- If clang-format is available, run clang-format on every source file after editing it:
 
   ```sh
   clang-format -i <files>

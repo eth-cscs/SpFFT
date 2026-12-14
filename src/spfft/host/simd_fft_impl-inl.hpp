@@ -114,6 +114,13 @@ struct ComplexVecImpl<T, false> {
   HWY_INLINE static ComplexVecImpl cmul(ComplexVecImpl x, T wr, T wi) noexcept {
     return fmaddsub(x, set1(wr), x.swap_ri() * set1(wi));
   }
+  HWY_INLINE static ComplexVecImpl cmul_const(ComplexVecImpl x, T wr, T wi) noexcept {
+    return cmul(x, wr, wi);
+  }
+  HWY_INLINE static ComplexVecImpl cmul_tw(ComplexVecImpl x, const T* HWY_RESTRICT w) noexcept {
+    const Complex c = load_twiddle(w);
+    return cmul(x, c.real(), c.imag());
+  }
 
   HWY_INLINE static void transpose(ComplexVecImpl r[1]) noexcept { (void)r; }
   HWY_INLINE static void load_real_dup(const T* base, std::size_t row_stride,
@@ -205,8 +212,42 @@ struct ComplexVecImpl<T, true> {
                                             ComplexVecImpl c) noexcept {
     return hn::MulAddSub(a.v, b.v, c.v);
   }
+  // x * (wr + i * wi) for run-time scalars.
   HWY_INLINE static ComplexVecImpl cmul(ComplexVecImpl x, T wr, T wi) noexcept {
     return fmaddsub(x, set1(wr), x.swap_ri() * set1(wi));
+  }
+  // x86 fuses the alternating subtract/add of a complex multiply into one instruction and folds
+  // scalar broadcasts into loads (or, with AVX-512, into the arithmetic instruction), so cmul() is
+  // the cheapest form there. Other targets (e.g. NEON) would need a negation and a blend for it.
+  // The layout of the twiddle tables follows the same choice (see kSignAlternatedTwiddles).
+  static constexpr bool kNativeMulAddSub = HWY_ARCH_X86;
+  static_assert(kNativeMulAddSub == !kSignAlternatedTwiddles);
+
+  // x * (wr + i * wi) for loop-invariant factors such as butterfly constants. Without a native
+  // fmaddsub, the sign-alternated operand is hoisted out of loops, leaving a swap, a multiply and
+  // an FMA.
+  HWY_INLINE static ComplexVecImpl cmul_const(ComplexVecImpl x, T wr, T wi) noexcept {
+    if constexpr (kNativeMulAddSub) {
+      return cmul(x, wr, wi);
+    } else {
+      return fmadd(x.swap_ri(), set_alt(wi), x * set1(wr));
+    }
+  }
+  // x * w for a twiddle factor stored by store_twiddle().
+  HWY_INLINE static ComplexVecImpl cmul_tw(ComplexVecImpl x, const T* HWY_RESTRICT w) noexcept {
+    if constexpr (kNativeMulAddSub) {
+      return cmul(x, w[0], w[kTwiddleStride<T> - 1]);
+    } else {
+      return fmadd(x.swap_ri(), load_dup128(w + kTwiddleBlock<T>), x * load_dup128(w));
+    }
+  }
+  // One 16-byte block broadcast to all blocks of the vector.
+  HWY_INLINE static ComplexVecImpl load_dup128(const T* HWY_RESTRICT p) noexcept {
+#if HWY_MAX_BYTES == 16
+    return hn::LoadU(D{}, p);
+#else
+    return hn::LoadDup128(D{}, p);
+#endif
   }
 
   // In-register kLanes x kLanes transpose of complex<T> elements.
@@ -537,8 +578,8 @@ HWY_INLINE void r6(Vec x[6]) noexcept {
   Vec o0 = x[1], o1 = x[3], o2 = x[5];
   r3<Vec, Sign>(e0, e1, e2);
   r3<Vec, Sign>(o0, o1, o2);
-  o1 = Vec::cmul(o1, c1, s1);
-  o2 = Vec::cmul(o2, -c1, s1);
+  o1 = Vec::cmul_const(o1, c1, s1);
+  o2 = Vec::cmul_const(o2, -c1, s1);
   x[0] = e0 + o0;
   x[3] = e0 - o0;
   x[1] = e1 + o1;
@@ -617,10 +658,10 @@ HWY_INLINE void r9(Vec x[9]) noexcept {
   r3<Vec, Sign>(a0, a1, a2);
   r3<Vec, Sign>(b0, b1, b2);
   r3<Vec, Sign>(c0, c1, c2);
-  b1 = Vec::cmul(b1, kC1, kS1);
-  b2 = Vec::cmul(b2, kC2, kS2);
-  c1 = Vec::cmul(c1, kC2, kS2);
-  c2 = Vec::cmul(c2, kC4, kS4);
+  b1 = Vec::cmul_const(b1, kC1, kS1);
+  b2 = Vec::cmul_const(b2, kC2, kS2);
+  c1 = Vec::cmul_const(c1, kC2, kS2);
+  c2 = Vec::cmul_const(c2, kC4, kS4);
   r3<Vec, Sign>(a0, b0, c0);
   r3<Vec, Sign>(a1, b1, c1);
   r3<Vec, Sign>(a2, b2, c2);
@@ -646,10 +687,10 @@ HWY_INLINE void r10(Vec x[10]) noexcept {
   Vec o0 = x[1], o1 = x[3], o2 = x[5], o3 = x[7], o4 = x[9];
   r5<Vec, Sign>(e0, e1, e2, e3, e4);
   r5<Vec, Sign>(o0, o1, o2, o3, o4);
-  o1 = Vec::cmul(o1, c1, s1);
-  o2 = Vec::cmul(o2, c2, s2);
-  o3 = Vec::cmul(o3, -c2, s2);
-  o4 = Vec::cmul(o4, -c1, s1);
+  o1 = Vec::cmul_const(o1, c1, s1);
+  o2 = Vec::cmul_const(o2, c2, s2);
+  o3 = Vec::cmul_const(o3, -c2, s2);
+  o4 = Vec::cmul_const(o4, -c1, s1);
   x[0] = e0 + o0;
   x[5] = e0 - o0;
   x[1] = e1 + o1;
@@ -680,15 +721,15 @@ HWY_INLINE void r16(Vec x[16]) noexcept {
   r4<Vec, Sign>(b0, b1, b2, b3);
   r4<Vec, Sign>(c0, c1v, c2v, c3v);
   r4<Vec, Sign>(d0, d1, d2, d3);
-  b1 = Vec::cmul(b1, c1, s1);
-  b2 = Vec::cmul(b2, c2, s2);
-  b3 = Vec::cmul(b3, c3, s3);
-  c1v = Vec::cmul(c1v, c2, s2);
+  b1 = Vec::cmul_const(b1, c1, s1);
+  b2 = Vec::cmul_const(b2, c2, s2);
+  b3 = Vec::cmul_const(b3, c3, s3);
+  c1v = Vec::cmul_const(c1v, c2, s2);
   c2v = c2v.swap_ri() * vi;
-  c3v = Vec::cmul(c3v, -c2, s2);
-  d1 = Vec::cmul(d1, c3, s3);
-  d2 = Vec::cmul(d2, -c2, s2);
-  d3 = Vec::cmul(d3, -c1, -s1);
+  c3v = Vec::cmul_const(c3v, -c2, s2);
+  d1 = Vec::cmul_const(d1, c3, s3);
+  d2 = Vec::cmul_const(d2, -c2, s2);
+  d3 = Vec::cmul_const(d3, -c1, -s1);
   r4<Vec, Sign>(a0, b0, c0, d0);
   r4<Vec, Sign>(a1, b1, c1v, d1);
   r4<Vec, Sign>(a2, b2, c2v, d2);
@@ -755,9 +796,10 @@ struct SimdFftExec {
       x[p] = Vec::load(in + (in_idx + static_cast<std::size_t>(p) * ms) * kLanes);
     }
     if constexpr (!First) {
-      const T* tk = tw + static_cast<std::size_t>(k) * static_cast<std::size_t>(2 * (R - 1));
+      const T* tk =
+          tw + static_cast<std::size_t>(k) * static_cast<std::size_t>(R - 1) * kTwiddleStride<T>;
       for (int p = 1; p < R; ++p) {
-        x[p] = Vec::cmul(x[p], tk[2 * (p - 1)], tk[2 * (p - 1) + 1]);
+        x[p] = Vec::cmul_tw(x[p], tk + static_cast<std::size_t>(p - 1) * kTwiddleStride<T>);
       }
     }
     simd_bfly::apply<Vec, R, Sign>(x);
@@ -777,9 +819,10 @@ struct SimdFftExec {
       x[p] = Vec::loadu(in + (in_idx + static_cast<std::size_t>(p) * ms) * in_stride);
     }
     if constexpr (!First) {
-      const T* tk = tw + static_cast<std::size_t>(k) * static_cast<std::size_t>(2 * (R - 1));
+      const T* tk =
+          tw + static_cast<std::size_t>(k) * static_cast<std::size_t>(R - 1) * kTwiddleStride<T>;
       for (int p = 1; p < R; ++p) {
-        x[p] = Vec::cmul(x[p], tk[2 * (p - 1)], tk[2 * (p - 1) + 1]);
+        x[p] = Vec::cmul_tw(x[p], tk + static_cast<std::size_t>(p - 1) * kTwiddleStride<T>);
       }
     }
     simd_bfly::apply<Vec, R, Sign>(x);
@@ -1187,12 +1230,25 @@ struct SimdFftExec {
     }
   }
 
+  // R2C of even length n: the n/2-point complex FFT of the real input in buf0 (pairs of reals as
+  // complex values), split into the n/2 + 1 outputs in out.
   static void execute_r2c(const SimdRealFftPlanData<T>& plan, Complex* buf0, Complex* buf1,
                           Complex* out) noexcept {
+    r2c_split(plan, execute_packed<-1>(plan.complex_plan(), buf0, buf1), out);
+  }
+
+  // As execute_r2c, reading the input from in with a stride of in_stride complex elements.
+  static void execute_r2c_strided_in(const SimdRealFftPlanData<T>& plan, const Complex* in,
+                                     std::size_t in_stride, Complex* buf0, Complex* buf1,
+                                     Complex* out) noexcept {
+    r2c_split(plan, execute_strided_to_packed<-1>(plan.complex_plan(), in, in_stride, buf0, buf1),
+              out);
+  }
+
+  static void r2c_split(const SimdRealFftPlanData<T>& plan, const Complex* z,
+                        Complex* out) noexcept {
     const IntType m = plan.half_length();
-    const auto tw_r = plan.tw_r();
-    const auto tw_i = plan.tw_i();
-    Complex* z = execute_packed<-1>(plan.complex_plan(), buf0, buf1);
+    const T* tw = plan.tw_fwd().data();
     const Vec half_v = Vec::set1(static_cast<T>(0.5));
     const Vec minus_half_i = Vec::set_alt(static_cast<T>(-0.5));
 
@@ -1214,8 +1270,7 @@ struct SimdFftExec {
       const Vec zmk_c = Vec::load(z + static_cast<std::size_t>(mk) * kLanes).conj();
       const Vec e = (zk + zmk_c) * half_v;
       const Vec o = (zk - zmk_c).swap_ri() * minus_half_i;
-      const Vec wo =
-          Vec::cmul(o, tw_r[static_cast<std::size_t>(k)], -tw_i[static_cast<std::size_t>(k)]);
+      const Vec wo = Vec::cmul_tw(o, tw + static_cast<std::size_t>(k) * kTwiddleStride<T>);
       (e + wo).store(out + static_cast<std::size_t>(k) * kLanes);
       (e - wo).conj().store(out + static_cast<std::size_t>(mk) * kLanes);
     }
@@ -1227,11 +1282,27 @@ struct SimdFftExec {
     }
   }
 
+  // C2R of even length n: the n/2 + 1 inputs in in_buf merged into an n/2-point complex FFT, whose
+  // output (pairs of reals as complex values) is returned in buf0 or buf1.
   static Complex* execute_c2r(const SimdRealFftPlanData<T>& plan, const Complex* in_buf,
                               Complex* buf0, Complex* buf1) noexcept {
+    c2r_merge(plan, in_buf, buf0);
+    return execute_packed<+1>(plan.complex_plan(), buf0, buf1);
+  }
+
+  // As execute_c2r, writing the output to out with a stride of out_stride complex elements.
+  template <bool StreamOut>
+  static void execute_c2r_strided_out(const SimdRealFftPlanData<T>& plan, const Complex* in_buf,
+                                      Complex* buf0, Complex* buf1, Complex* out,
+                                      std::size_t out_stride) noexcept {
+    c2r_merge(plan, in_buf, buf0);
+    execute_packed_to_strided<+1, StreamOut>(plan.complex_plan(), buf0, buf1, out, out_stride);
+  }
+
+  static void c2r_merge(const SimdRealFftPlanData<T>& plan, const Complex* in_buf,
+                        Complex* buf0) noexcept {
     const IntType m = plan.half_length();
-    const auto tw_r = plan.tw_r();
-    const auto tw_i = plan.tw_i();
+    const T* tw = plan.tw_bwd().data();
 
     alignas(64) Complex x0[kLanes];
     alignas(64) Complex xm[kLanes];
@@ -1250,8 +1321,7 @@ struct SimdFftExec {
       const Vec xk = Vec::load(in_buf + static_cast<std::size_t>(k) * kLanes);
       const Vec xmk_c = Vec::load(in_buf + static_cast<std::size_t>(mk) * kLanes).conj();
       const Vec e2 = xk + xmk_c;
-      const Vec o2 = Vec::cmul(xk - xmk_c, tw_r[static_cast<std::size_t>(k)],
-                               tw_i[static_cast<std::size_t>(k)]);
+      const Vec o2 = Vec::cmul_tw(xk - xmk_c, tw + static_cast<std::size_t>(k) * kTwiddleStride<T>);
       const Vec io2 = o2.swap_ri() * plus_i;
       (e2 + io2).store(buf0 + static_cast<std::size_t>(k) * kLanes);
       (e2 - io2).conj().store(buf0 + static_cast<std::size_t>(mk) * kLanes);
@@ -1261,7 +1331,6 @@ struct SimdFftExec {
       const Vec xh = Vec::load(in_buf + static_cast<std::size_t>(k) * kLanes).conj();
       (xh + xh).store(buf0 + static_cast<std::size_t>(k) * kLanes);
     }
-    return execute_packed<+1>(plan.complex_plan(), buf0, buf1);
   }
 };
 
@@ -1624,6 +1693,19 @@ void fft_y_kernel(const SimdFftPlanData<T>& plan, int sign, std::complex<T>* wor
   }
 }
 
+// With one complex lane per vector the packed layout of a strip is a single row, so the x-FFTs run
+// directly between the rows of the work plane and of the space-domain plane without copies. The
+// backward kernels then read the columns of work outside x_runs, which the caller keeps zero.
+template <SupportedFloat T>
+constexpr bool x_rows_in_place() noexcept {
+  return ComplexVec<T>::kLanes == 1;
+}
+
+template <SupportedFloat T>
+HWY_INLINE bool stream_aligned(const void* p) noexcept {
+  return (reinterpret_cast<std::uintptr_t>(p) & (ComplexVec<T>::kBytes - 1)) == 0;
+}
+
 template <SupportedFloat T>
 void x_backward_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y,
                            const std::complex<T>* work, std::size_t ld_work,
@@ -1638,6 +1720,20 @@ void x_backward_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y,
   Complex* buf0 = simd_slice;
   Complex* buf1 = simd_slice + simd_buf_stride;
   Complex* buf2 = simd_slice + 2 * simd_buf_stride;
+
+  if constexpr (x_rows_in_place<T>()) {
+    const std::size_t row_s = static_cast<std::size_t>(dim_x);
+    for (IntType y = 0; y < dim_y; ++y) {
+      const Complex* in = work + static_cast<std::size_t>(y) * ld_work;
+      Complex* out = plane_out + static_cast<std::size_t>(y) * row_s;
+      if (stream_dense && stream_aligned<T>(out)) {
+        Exec::template execute_strided<+1, true>(plan, in, 1, out, 1, buf0, buf1);
+      } else {
+        Exec::template execute_strided<+1, false>(plan, in, 1, out, 1, buf0, buf1);
+      }
+    }
+    return;
+  }
 
   for (IntType y = 0; y < dim_y; y += kV) {
     const IntType rows = std::min(kV, dim_y - y);
@@ -1665,6 +1761,20 @@ void x_backward_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y,
   Complex* buf2 = simd_slice + 2 * simd_buf_stride;
 
   if (plan.is_even()) {
+    if constexpr (x_rows_in_place<T>()) {
+      const std::size_t row_s = static_cast<std::size_t>(dim_x);
+      for (IntType y = 0; y < dim_y; ++y) {
+        const Complex* in = work + static_cast<std::size_t>(y) * ld_work;
+        // A row of dim_x reals holds the dim_x / 2 complex values of the C2R output.
+        auto* out = reinterpret_cast<Complex*>(plane_out + static_cast<std::size_t>(y) * row_s);
+        if (stream_dense && stream_aligned<T>(out)) {
+          Exec::template execute_c2r_strided_out<true>(plan, in, buf0, buf1, out, 1);
+        } else {
+          Exec::template execute_c2r_strided_out<false>(plan, in, buf0, buf1, out, 1);
+        }
+      }
+      return;
+    }
     for (IntType y = 0; y < dim_y; y += kV) {
       const IntType rows = std::min(kV, dim_y - y);
       load_work_strip_to_packed(work, ld_work, dim_x_freq, x_runs, x_gaps, y, rows, buf2);
@@ -1720,6 +1830,17 @@ void x_forward_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y,
   Complex* buf0 = simd_slice;
   Complex* buf1 = simd_slice + simd_buf_stride;
 
+  if constexpr (x_rows_in_place<T>()) {
+    // Writes all columns of the work rows; only those in x_runs are used.
+    const std::size_t row_s = static_cast<std::size_t>(dim_x);
+    for (IntType y = 0; y < dim_y; ++y) {
+      Exec::template execute_strided<-1, false>(
+          plan, plane_in + static_cast<std::size_t>(y) * row_s, 1,
+          work + static_cast<std::size_t>(y) * ld_work, 1, buf0, buf1);
+    }
+    return;
+  }
+
   for (IntType y = 0; y < dim_y; y += kV) {
     const IntType rows = std::min(kV, dim_y - y);
     load_space_strip_to_packed<T, false>(plane_in, dim_x, y, rows, buf0);
@@ -1742,6 +1863,18 @@ void x_forward_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y, con
   Complex* buf2 = simd_slice + 2 * simd_buf_stride;
 
   if (plan.is_even()) {
+    if constexpr (x_rows_in_place<T>()) {
+      // Writes all columns of the work rows; only those in x_runs are used.
+      const std::size_t row_s = static_cast<std::size_t>(dim_x);
+      for (IntType y = 0; y < dim_y; ++y) {
+        // A row of dim_x reals holds the dim_x / 2 complex values of the R2C input.
+        const auto* in =
+            reinterpret_cast<const Complex*>(plane_in + static_cast<std::size_t>(y) * row_s);
+        Exec::execute_r2c_strided_in(plan, in, 1, buf0, buf1,
+                                     work + static_cast<std::size_t>(y) * ld_work);
+      }
+      return;
+    }
     for (IntType y = 0; y < dim_y; y += kV) {
       const IntType rows = std::min(kV, dim_y - y);
       load_space_strip_to_packed<T, true>(plane_in, dim_x, y, rows, buf0);

@@ -51,11 +51,50 @@ void simd_stream_fence() noexcept;
 template <SupportedFloat T>
 [[nodiscard]] IntType simd_complex_lanes() noexcept;
 
+// Layout of the twiddle factors w = wr + i * wi of the Stockham stages and of the real FFTs.
+// x86 fuses the alternating subtract/add of a complex multiply into one instruction and broadcasts
+// scalars as part of loads, so it stores compact (wr, wi) pairs and multiplies with
+// x * wr -/+ swap(x) * wi. Other architectures (e.g. Arm) lack the fused subtract/add; they store
+// two 16-byte blocks, wr repeated and (-wi, +wi) pairs, which broadcast to any vector width give
+// the operands of x * w = x * (wr, wr) + swap(x) * (-wi, +wi): a multiply, a swap and an FMA.
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+inline constexpr bool kSignAlternatedTwiddles = false;
+#else
+inline constexpr bool kSignAlternatedTwiddles = true;
+#endif
+
+// Scalars per 16-byte block of a sign-alternated twiddle factor.
+template <SupportedFloat T>
+inline constexpr std::size_t kTwiddleBlock = 16 / sizeof(T);
+
+// Scalars per twiddle factor.
+template <SupportedFloat T>
+inline constexpr std::size_t kTwiddleStride = kSignAlternatedTwiddles ? 2 * kTwiddleBlock<T> : 2;
+
+template <SupportedFloat T>
+inline void store_twiddle(T* dst, T wr, T wi) noexcept {
+  if constexpr (kSignAlternatedTwiddles) {
+    for (std::size_t i = 0; i < kTwiddleBlock<T>; ++i) {
+      dst[i] = wr;
+      dst[kTwiddleBlock<T> + i] = (i % 2 == 0) ? -wi : wi;
+    }
+  } else {
+    dst[0] = wr;
+    dst[1] = wi;
+  }
+}
+
+template <SupportedFloat T>
+[[nodiscard]] inline std::complex<T> load_twiddle(const T* src) noexcept {
+  return {src[0], src[kTwiddleStride<T> - 1]};
+}
+
 template <SupportedFloat T>
 struct SimdFftStage {
   int radix;
   int s;
   int m;
+  // Twiddles of k = 0..s-1, p = 1..radix-1 at ((k * (radix - 1)) + p - 1) * kTwiddleStride<T>.
   std::vector<T> tw_bwd;  // Sign = +1
   std::vector<T> tw_fwd;  // Sign = -1
 };
@@ -149,6 +188,32 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType n, bool allow_
     radices.push_back(2);
     rem /= 2;
   }
+  // Re-split the power-of-two radices: radix 16 only as the twiddle-free first stage (with twiddles
+  // it costs as much per point as radix 8 but spills registers), radix 8 for the other stages, and
+  // radix 4 instead of a pass of radix 2.
+  int log2_pow2 = 0;
+  std::erase_if(radices, [&](int r) {
+    const int bits = (r == 16) ? 4 : (r == 8) ? 3 : (r == 4) ? 2 : (r == 2) ? 1 : 0;
+    log2_pow2 += bits;
+    return bits > 0;
+  });
+  if (log2_pow2 == 1 || log2_pow2 == 2) {
+    radices.push_back(1 << log2_pow2);
+  } else if (log2_pow2 >= 3) {
+    int bits = log2_pow2;
+    if (bits % 3 == 1) {
+      if (allow_radix16) {
+        radices.push_back(16);
+      } else {
+        radices.insert(radices.end(), {4, 4});
+      }
+      bits -= 4;
+    } else if (bits % 3 == 2) {
+      radices.push_back(4);
+      bits -= 2;
+    }
+    radices.insert(radices.end(), static_cast<std::size_t>(bits / 3), 8);
+  }
   // Largest radix first: stage 0 has s = 1 (twiddle-free), saving the most twiddle multiplies.
   std::sort(radices.begin(), radices.end(), std::greater<int>());
 
@@ -157,21 +222,20 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType n, bool allow_
     const int m = static_cast<int>(n) / (r * s);
     SimdFftStage<T> st{r, s, m, {}, {}};
     if (s > 1) {
-      st.tw_bwd.resize(static_cast<std::size_t>(2 * (r - 1) * s));
-      st.tw_fwd.resize(static_cast<std::size_t>(2 * (r - 1) * s));
+      const std::size_t count = static_cast<std::size_t>((r - 1) * s);
+      st.tw_bwd.resize(count * kTwiddleStride<T>);
+      st.tw_fwd.resize(count * kTwiddleStride<T>);
       const double base = 2.0 * std::numbers::pi / static_cast<double>(r * s);
       for (int k = 0; k < s; ++k) {
         for (int p = 1; p < r; ++p) {
           const double ang = base * static_cast<double>(p) * static_cast<double>(k);
           const T c = static_cast<T>(std::cos(ang));
           const T sn = static_cast<T>(std::sin(ang));
-          const std::size_t idx =
-              static_cast<std::size_t>(k) * static_cast<std::size_t>(2 * (r - 1)) +
-              static_cast<std::size_t>(2 * (p - 1));
-          st.tw_bwd[idx] = c;
-          st.tw_bwd[idx + 1] = sn;
-          st.tw_fwd[idx] = c;
-          st.tw_fwd[idx + 1] = -sn;
+          const std::size_t idx = (static_cast<std::size_t>(k) * static_cast<std::size_t>(r - 1) +
+                                   static_cast<std::size_t>(p - 1)) *
+                                  kTwiddleStride<T>;
+          store_twiddle(st.tw_bwd.data() + idx, c, sn);
+          store_twiddle(st.tw_fwd.data() + idx, c, -sn);
         }
       }
     }
@@ -210,12 +274,13 @@ inline void execute_stockham_setup_fwd(const std::vector<SimdFftStage<double>>& 
       for (int k = 0; k < st.s; ++k) {
         x[0] = cur[in0 + static_cast<std::size_t>(k)];
         if (st.s > 1) {
-          const double* tk = st.tw_fwd.data() +
-                             static_cast<std::size_t>(k) * static_cast<std::size_t>(2 * (r - 1));
+          const double* tk = st.tw_fwd.data() + static_cast<std::size_t>(k) *
+                                                    static_cast<std::size_t>(r - 1) *
+                                                    kTwiddleStride<double>;
           for (int p = 1; p < r; ++p) {
             const std::complex<double> v =
                 cur[in0 + static_cast<std::size_t>(k) + static_cast<std::size_t>(p) * ms];
-            x[p] = v * std::complex<double>(tk[2 * (p - 1)], tk[2 * (p - 1) + 1]);
+            x[p] = v * load_twiddle(tk + static_cast<std::size_t>(p - 1) * kTwiddleStride<double>);
           }
         } else {
           for (int p = 1; p < r; ++p) {
@@ -325,14 +390,16 @@ public:
   explicit SimdRealFftPlanData(IntType n)
       : n_(n), m_(n / 2), complex_plan_((n % 2 == 0) ? (n / 2) : n) {
     if (n_ >= 2 && (n_ % 2 == 0)) {
-      const int half = static_cast<int>(m_ / 2 + 1);
-      tw_r_.resize(static_cast<std::size_t>(half));
-      tw_i_.resize(static_cast<std::size_t>(half));
+      const std::size_t half = static_cast<std::size_t>(m_ / 2 + 1);
+      tw_bwd_.resize(half * kTwiddleStride<T>);
+      tw_fwd_.resize(half * kTwiddleStride<T>);
       const double base = 2.0 * std::numbers::pi / static_cast<double>(n_);
-      for (int k = 0; k < half; ++k) {
+      for (std::size_t k = 0; k < half; ++k) {
         const double ang = base * static_cast<double>(k);
-        tw_r_[static_cast<std::size_t>(k)] = static_cast<T>(std::cos(ang));
-        tw_i_[static_cast<std::size_t>(k)] = static_cast<T>(std::sin(ang));
+        const T c = static_cast<T>(std::cos(ang));
+        const T sn = static_cast<T>(std::sin(ang));
+        store_twiddle(tw_bwd_.data() + k * kTwiddleStride<T>, c, sn);
+        store_twiddle(tw_fwd_.data() + k * kTwiddleStride<T>, c, -sn);
       }
     }
   }
@@ -345,15 +412,16 @@ public:
     return n_ > 0 ? std::max<IntType>(m_ + 1, complex_plan_.scratch_length()) : 0;
   }
   [[nodiscard]] const SimdFftPlanData<T>& complex_plan() const noexcept { return complex_plan_; }
-  [[nodiscard]] std::span<const T> tw_r() const noexcept { return tw_r_; }
-  [[nodiscard]] std::span<const T> tw_i() const noexcept { return tw_i_; }
+  // exp(+2 pi i k / n) and exp(-2 pi i k / n) of k = 0..n/4 in the layout of store_twiddle().
+  [[nodiscard]] std::span<const T> tw_bwd() const noexcept { return tw_bwd_; }
+  [[nodiscard]] std::span<const T> tw_fwd() const noexcept { return tw_fwd_; }
 
 private:
   IntType n_ = 0;
   IntType m_ = 0;
   SimdFftPlanData<T> complex_plan_;
-  std::vector<T> tw_r_;
-  std::vector<T> tw_i_;
+  std::vector<T> tw_bwd_;
+  std::vector<T> tw_fwd_;
 };
 
 // Immutable view of local z-stick indexing passed to Highway-dispatched Z-FFT kernels.
@@ -384,6 +452,9 @@ void simd_fft_y(const SimdFftPlanData<T>& plan, int sign, std::complex<T>* work,
                 bool prefetch_work, std::complex<T>* simd_slice,
                 std::size_t simd_buf_stride) noexcept;
 
+// Backward x-FFTs of the dim_y rows of a work plane into a space-domain plane, taking the columns
+// of work outside x_runs as zero. On targets with one complex lane (simd_complex_lanes<T>() == 1)
+// the rows are transformed without copies, and these columns of work must hold zeros.
 template <SupportedFloat T>
 void simd_x_backward_c2c(const SimdFftPlanData<T>& plan, IntType dim_y, const std::complex<T>* work,
                          std::size_t ld_work, std::span<const std::pair<IntType, IntType>> x_runs,
@@ -399,6 +470,8 @@ void simd_x_backward_r2c(const SimdRealFftPlanData<T>& plan, IntType dim_y,
                          bool stream_dense, std::complex<T>* simd_slice,
                          std::size_t simd_buf_stride) noexcept;
 
+// Forward x-FFTs of a space-domain plane into the x_runs columns of a work plane. Other columns of
+// work may be overwritten.
 template <SupportedFloat T>
 void simd_x_forward_c2c(const SimdFftPlanData<T>& plan, IntType dim_y,
                         const std::complex<T>* plane_in, std::complex<T>* work, std::size_t ld_work,

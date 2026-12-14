@@ -743,6 +743,22 @@ private:
     }
   }
 
+  // On targets with one complex lane the backward x-FFTs read whole rows of the work plane (see
+  // simd_x_backward_c2c), whose columns without sticks must then be zero. In a backward transform
+  // only the x-FFTs read those columns and nothing writes them, so clearing them once per call and
+  // thread suffices.
+  void clear_work_gaps(Complex* work) const noexcept {
+    if (simd_lanes_ != 1 || work == nullptr) {
+      return;
+    }
+    for (IntType y = 0; y < dim_y_; ++y) {
+      Complex* row = work + static_cast<std::size_t>(y) * static_cast<std::size_t>(ld_work_);
+      for (const auto& [x0, len] : x_gaps_) {
+        std::fill_n(row + x0, len, Complex{});
+      }
+    }
+  }
+
   void x_backward(Complex* work, Space* plane_out, Complex* simd_slice) const noexcept {
     if constexpr (R2C) {
       simd_x_backward_r2c<T>(simd_x_r2c_, dim_y_, work, static_cast<std::size_t>(ld_work_), x_runs_,
@@ -840,6 +856,7 @@ private:
       const IntType t = current_thread_id();
       Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
+      clear_work_gaps(work);
 
       for (IntType batch = 0; batch < batch_size_; ++batch) {
         const Complex* batch_in =
@@ -1111,6 +1128,7 @@ private:
           const IntType t = current_thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
+          clear_work_gaps(work);
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static) nowait
 #endif

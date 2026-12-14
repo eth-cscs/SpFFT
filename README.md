@@ -11,6 +11,8 @@ SpFFT was written for computational materials science codes, where wave function
 are expanded in plane waves inside a cutoff sphere. Such a sphere fills only a fraction of the
 FFT grid, and a sparse transform skips the work on the columns that are all zero.
 
+![Backward 3D FFT from sparse frequency z-columns to dense spatial z-slabs and forward FFT in reverse. Blue, orange and green identify MPI ranks 0, 1 and 2.](docs/images/sparse_to_dense.svg)
+
 ## Features
 
 - **Sparse frequency domain.** Frequencies are given as arbitrary `(x, y, z)` index triplets, in

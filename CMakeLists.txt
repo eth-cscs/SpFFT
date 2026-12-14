@@ -129,7 +129,7 @@ if(SPFFT_MPI)
   find_package(MPI COMPONENTS CXX REQUIRED)
 
   # Extra mpiexec flags of the tests and examples: Open MPI refuses more ranks than cores without
-  # --oversubscribe.
+  # --oversubscribe. Open MPI 4 identifies its mpiexec as "OpenRTE", Open MPI 5 as "Open MPI".
   set(SPFFT_MPIEXEC_EXTRA_FLAGS)
   if(MPIEXEC_EXECUTABLE AND (SPFFT_BUILD_TESTS OR SPFFT_BUILD_EXAMPLES))
     execute_process(
@@ -140,7 +140,7 @@ if(SPFFT_MPI)
       OUTPUT_STRIP_TRAILING_WHITESPACE
     )
     if(_spfft_mpiexec_version_rc EQUAL 0
-       AND "${_spfft_mpiexec_version}\n${_spfft_mpiexec_version_err}" MATCHES "Open MPI")
+       AND "${_spfft_mpiexec_version}\n${_spfft_mpiexec_version_err}" MATCHES "Open MPI|OpenRTE")
       list(APPEND SPFFT_MPIEXEC_EXTRA_FLAGS --oversubscribe)
     endif()
   endif()

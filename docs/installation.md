@@ -9,7 +9,7 @@
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
-  - CUDA 12.0 or newer, or ROCm (HIP and hipRTC), for GPU execution. GPU builds need the NVRTC
+  - CUDA 12.8 or newer, or ROCm (HIP and hipRTC), for GPU execution. GPU builds need the NVRTC
     (or hipRTC) library at runtime.
 
 ## Building

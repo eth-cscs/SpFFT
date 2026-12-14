@@ -86,10 +86,10 @@ if(SPFFT_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  if(CUDAToolkit_VERSION VERSION_LESS 12.0)
-    # Context-independent loading of the runtime-compiled kernels (cuLibraryLoadData) and C++20
-    # in device code first shipped with CUDA 12.0.
-    message(FATAL_ERROR "SPFFT_GPU_BACKEND=CUDA requires CUDA 12.0 or newer (found ${CUDAToolkit_VERSION}).")
+  if(CUDAToolkit_VERSION VERSION_LESS 12.8)
+    # Older nvcc versions reject the constexpr launch bounds of the FFT kernels in C++20 mode
+    # ("expression must have a constant value").
+    message(FATAL_ERROR "SPFFT_GPU_BACKEND=CUDA requires CUDA 12.8 or newer (found ${CUDAToolkit_VERSION}).")
   endif()
 endif()
 

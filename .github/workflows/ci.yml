@@ -158,28 +158,16 @@ jobs:
   cuda:
     name: CUDA ${{ matrix.cuda }}
     runs-on: ubuntu-24.04
-    container: nvidia/cuda:${{ matrix.cuda }}-devel-${{ matrix.distro }}
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Oldest supported CUDA version.
-          - cuda: 12.0.1
-            distro: ubuntu22.04
-            # GCC 11 of Ubuntu 22.04 is too old for C++20; nvcc 12.0 supports up to GCC 12.
-            gcc: 12
-            # Ubuntu 22.04 ships CMake 3.22.
-            cmake_tarball: true
-          - cuda: 13.4.3
-            distro: ubuntu24.04
-            gcc: 13
+        # The oldest supported CUDA version (12.8; 12.8.0 has no image) and the latest.
+        cuda: ["12.8.1", "13.4.3"]
 
     env:
       DEBIAN_FRONTEND: noninteractive
-      CC: gcc-${{ matrix.gcc }}
-      CXX: g++-${{ matrix.gcc }}
-      CUDAHOSTCXX: g++-${{ matrix.gcc }}
 
     steps:
       - uses: actions/checkout@v4
@@ -188,15 +176,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl ninja-build libopenmpi-dev openmpi-bin \
-            gcc-${{ matrix.gcc }} g++-${{ matrix.gcc }}
-          if [ "${{ matrix.cmake_tarball }}" = true ]; then
-            curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
-              | tar -xz -C /opt
-            echo "/opt/cmake-3.31.6-linux-x86_64/bin" >> "$GITHUB_PATH"
-          else
-            apt-get install -y --no-install-recommends cmake
-          fi
+            ca-certificates cmake g++ ninja-build libopenmpi-dev openmpi-bin
 
       # The container has no GPU driver. libspfft links the driver stub (file libcuda.so, SONAME
       # libcuda.so.1), so linking executables against libspfft needs a libcuda.so.1 for the linker

@@ -198,11 +198,21 @@ jobs:
             apt-get install -y --no-install-recommends cmake
           fi
 
+      # The container has no GPU driver. libspfft links the driver stub (file libcuda.so, SONAME
+      # libcuda.so.1), so linking executables against libspfft needs a libcuda.so.1 for the linker
+      # to resolve. -rpath-link points it there without embedding the path; nothing is run.
+      - name: Provide the CUDA driver stub as libcuda.so.1
+        run: |
+          mkdir -p /opt/cuda-stubs
+          ln -s /usr/local/cuda/lib64/stubs/libcuda.so /opt/cuda-stubs/libcuda.so.1
+          echo "STUB_LINKER_FLAGS=-Wl,-rpath-link,/opt/cuda-stubs" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DCMAKE_EXE_LINKER_FLAGS="$STUB_LINKER_FLAGS"
           -DSPFFT_GPU_BACKEND=CUDA
           -DCMAKE_CUDA_ARCHITECTURES="80;90"
           -DSPFFT_BUILD_TESTS=ON
@@ -219,7 +229,8 @@ jobs:
         run: |
           cmake -S .github/ci/consumer -B build-consumer -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install" \
+            -DCMAKE_EXE_LINKER_FLAGS="$STUB_LINKER_FLAGS"
           cmake --build build-consumer --parallel "$(nproc)"
 
   ##################################################

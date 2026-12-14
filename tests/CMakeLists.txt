@@ -86,6 +86,18 @@ if(SPFFT_MPI)
   spfft_apply_warnings(test_mpi)
 
   if(MPIEXEC_EXECUTABLE)
+    # A separate executable confines the replacement operator new to the failure test.
+    # Shared library allocation interposition is platform dependent.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_executable(test_mpi_alloc run_mpi_tests.cpp gtest_mpi.cpp test_mpi_alloc.cpp)
+      target_link_libraries(test_mpi_alloc PRIVATE SpFFT::mpi GTest::gtest)
+      spfft_apply_warnings(test_mpi_alloc)
+      add_test(NAME test_mpi_alloc
+        COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+                ${MPIEXEC_PREFLAGS} ${SPFFT_MPIEXEC_EXTRA_FLAGS}
+                $<TARGET_FILE:test_mpi_alloc> ${MPIEXEC_POSTFLAGS})
+      set_tests_properties(test_mpi_alloc PROPERTIES PROCESSORS 2 TIMEOUT 90)
+    endif()
     foreach(np IN ITEMS 1 2 3 4)
       add_test(
         NAME test_mpi_np${np}

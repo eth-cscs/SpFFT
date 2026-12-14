@@ -53,12 +53,12 @@ public:
           std::span<const IntType> indices, const Options& opts)
       : GpuPlan(PlanSetup::make_local(R2C, batch_size, dim_x, dim_y, dim_z, indices), opts) {}
 
-  // Distributed (MPI) constructor.
-  GpuPlan(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          IntType dim_z_local, std::span<const IntType> indices, const Options& opts)
-      : GpuPlan(PlanSetup::make_distributed(R2C, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local,
-                                            indices),
-                opts) {}
+  GpuPlan(PlanSetup setup, const Options& opts)
+      : PlanLayout(std::move(setup.layout)),
+        allocator_(opts.allocator() ? opts.allocator() : default_allocator()) {
+    check_buffer_bytes(sizeof(Space), sizeof(Complex));
+    init(setup, opts);
+  }
 
   void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
@@ -244,18 +244,6 @@ private:
     if (scaling != ScalingType::None && scaling != ScalingType::Full) {
       throw InputError("SpFFT: Invalid scaling type");
     }
-  }
-
-  GpuPlan(PlanSetup setup, const Options& opts)
-      : PlanLayout(std::move(setup.layout)),
-        allocator_(opts.allocator() ? opts.allocator() : default_allocator()) {
-    // The steps below are rank-local: fail on all ranks if any rank fails.
-    RankAgreement agreement = creation_agreement();
-    agreement.run([&] {
-      check_buffer_bytes(sizeof(Space), sizeof(Complex));
-      init(setup, opts);
-    });
-    agreement.agree();
   }
 
   void init(const PlanSetup& setup, const Options& opts) {

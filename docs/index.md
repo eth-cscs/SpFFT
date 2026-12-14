@@ -14,11 +14,14 @@ electronic-structure codes.
 
 ```cpp
 #include <spfft/spfft.hpp>
+#include <complex>
+#include <vector>
 
 // Sparse frequencies as (x, y, z) triplets.
 std::vector<spfft::IntType> indices = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
-spfft::PlanC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices);
+const spfft::Options opts;
+spfft::PlanC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices, opts);
 
 std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
 std::vector<std::complex<double>> space(plan.dense_buffer_size());

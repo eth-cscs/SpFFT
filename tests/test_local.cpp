@@ -3,11 +3,13 @@
 #include <gtest/gtest.h>
 #include <spfft/spfft.hpp>
 
+#include "../src/spfft/gpu/fft_common.hpp"
 #include "test_util.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfenv>
 #include <complex>
 #include <cstddef>
 #include <cstdlib>
@@ -18,6 +20,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <span>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -26,9 +29,20 @@
 
 namespace {
 
+template <typename Plan>
+constexpr bool requires_local_options =
+    !std::is_constructible_v<Plan, int, int, int, int, std::span<const spfft::IntType>>;
+
+static_assert(requires_local_options<spfft::PlanC2C<float>>);
+static_assert(requires_local_options<spfft::PlanC2C<double>>);
+static_assert(requires_local_options<spfft::PlanR2C<float>>);
+static_assert(requires_local_options<spfft::PlanR2C<double>>);
+
 // Custom tracking allocator to verify transient allocations, alignment, size > 0, and zero leaks.
 class TrackingAllocator final : public spfft::Allocator {
 public:
+  explicit TrackingAllocator(int poison = 0xA5) : poison_(poison) {}
+
   void* allocate(std::size_t size, std::size_t alignment, spfft::MemoryType memory_type,
                  void* gpu_stream) override {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -52,7 +66,7 @@ public:
       return nullptr;
     }
     // Fill with non-zero poison bytes to verify SpFFT never relies on zero-initialized memory.
-    std::memset(p, 0xA5, rounded);
+    std::memset(p, poison_, rounded);
     live_[p] = {size, alignment, memory_type, gpu_stream};
     return p;
   }
@@ -97,6 +111,7 @@ private:
     spfft::MemoryType mem;
     void* stream;
   };
+  const int poison_;
   mutable std::mutex mutex_;
   std::unordered_map<void*, Record> live_;
   std::size_t alloc_calls_ = 0;
@@ -351,6 +366,40 @@ class LocalTransformTest : public ::testing::Test {};
 
 using FloatTypes = ::testing::Types<float, double>;
 TYPED_TEST_SUITE(LocalTransformTest, FloatTypes);
+
+TEST(GpuIndexing, DistributedStrideOffsets) {
+  using spfft::detail::gpu_fft::y_step_offset;
+  // The final stride row spans the signed 32-bit boundary for these two map sizes.
+  EXPECT_EQ(y_step_offset(32768, 32767, 32766, 32767), 2147450879LL);
+  EXPECT_EQ(y_step_offset(32768, 32768, 32767, 0), 2147483648LL);
+  EXPECT_EQ(y_step_offset(1, 1500000000, 1499999999, 0), 3000000000LL);
+}
+
+TYPED_TEST(LocalTransformTest, ForwardMaskedStickTails) {
+  using T = TypeParam;
+  using C = std::complex<T>;
+  // Four additions of the float pattern 0x7f7f7f7f overflow. Use a longer z transform
+  // for double, whose corresponding bit pattern has a smaller relative magnitude.
+  constexpr int nz = std::is_same_v<T, float> ? 4 : 1024;
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host)
+      .set_num_threads(1)
+      .set_allocator(std::make_shared<TrackingAllocator>(0x7f));
+  for (int sticks = 1; sticks <= 9; ++sticks) {
+    std::vector<spfft::IntType> indices;
+    for (int x = 0; x < sticks; ++x) {
+      indices.insert(indices.end(), {x, 0, 0});
+    }
+    spfft::PlanC2C<T> plan(1, 16, 1, nz, indices, opts);
+    std::vector<C> in(plan.dense_buffer_size(), C{1, 0}), out(plan.sparse_buffer_size());
+    std::feclearexcept(FE_ALL_EXCEPT);
+    plan.forward(in.data(), out.data());
+    const int flags = std::fetestexcept(FE_INVALID | FE_OVERFLOW);
+    EXPECT_EQ(flags, 0) << "sticks = " << sticks;
+    EXPECT_EQ(out.front(), C(16 * nz, 0));
+    for (int k = 1; k < sticks; ++k) EXPECT_EQ(out[k], C{});
+  }
+}
 
 TYPED_TEST(LocalTransformTest, BackwardMultiplyForward) {
   using T = TypeParam;
@@ -821,31 +870,32 @@ TEST(OptionsAndErrors, VersionOptionsAndValidation) {
                spfft::NotImplementedError);
 #endif
 
-  EXPECT_THROW((spfft::PlanC2C<double>(0, 4, 4, 4, valid_idx)), spfft::InputError);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 0, 4, 4, valid_idx)), spfft::InputError);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, -1, 4, valid_idx)), spfft::InputError);
-  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 0, valid_idx)), spfft::InputError);
+  const spfft::Options defaults;
+  EXPECT_THROW((spfft::PlanC2C<double>(0, 4, 4, 4, valid_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 0, 4, 4, valid_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, -1, 4, valid_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 0, valid_idx, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> bad_len = {0, 0};
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, bad_len)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, bad_len, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> oob_std = {4, 0, 0};
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, oob_std)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, oob_std, defaults)), spfft::InputError);
   std::vector<spfft::IntType> oob_centered = {-2, 0, 0};
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, oob_centered)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, oob_centered, defaults)), spfft::InputError);
   std::vector<spfft::IntType> mixed_same_axis = {-1, 0, 0, 3, 0, 0};
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, mixed_same_axis)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, mixed_same_axis, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> r2c_neg_x = {-1, 0, 0};
-  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 4, r2c_neg_x)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 4, r2c_neg_x, defaults)), spfft::InputError);
   std::vector<spfft::IntType> r2c_hi_x = {3, 0, 0};
-  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 4, r2c_hi_x)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 4, r2c_hi_x, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> dup_idx = {0, 1, 2, 1, 0, 0, 0, 1, 2};
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, dup_idx)), spfft::InputError);
-  EXPECT_THROW((spfft::PlanR2C<float>(1, 4, 4, 4, dup_idx)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, dup_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanR2C<float>(1, 4, 4, 4, dup_idx, defaults)), spfft::InputError);
 
-  spfft::PlanC2C<double> plan(1, 4, 4, 4, valid_idx);
+  spfft::PlanC2C<double> plan(1, 4, 4, 4, valid_idx, defaults);
   std::vector<std::complex<double>> buf(plan.dense_buffer_size());
   std::vector<std::complex<double>> sbuf(plan.sparse_buffer_size());
   EXPECT_THROW(plan.forward(nullptr, sbuf.data()), spfft::InputError);
@@ -874,43 +924,45 @@ TEST(OptionsAndErrors, VersionOptionsAndValidation) {
   // Move construction and assignment
   spfft::PlanC2C<double> moved_plan(std::move(plan));
   moved_plan.backward(sbuf.data(), buf.data());
-  spfft::PlanC2C<double> moved_plan2(1, 2, 2, 2, valid_idx);
+  spfft::PlanC2C<double> moved_plan2(1, 2, 2, 2, valid_idx, defaults);
   moved_plan2 = std::move(moved_plan);
   EXPECT_EQ(moved_plan2.dim_x(), 4);
   moved_plan2.forward(buf.data(), sbuf.data());
 }
 
 TEST(OptionsAndErrors, IndexRangeBoundaries) {
+  const spfft::Options opts;
   // Centered ranges are [floor(n / 2) - n + 1, floor(n / 2)]: [-1, 2] for n = 4, [-2, 2] for
   // n = 5. Standard ranges are [0, n - 1].
   verify_c2c_case<double>(1, 4, 5, 3, {-1, -2, 0, 2, 2, 2, 0, 0, 1}, 2);
   verify_c2c_case<double>(1, 4, 5, 3, {3, 4, 2, 0, 0, 0}, 1);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, -3, 0})),
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, -3, 0}, opts)),
                spfft::InputError);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 5, 0})),
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 5, 0}, opts)),
                spfft::InputError);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 0, -2})),
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 0, -2}, opts)),
                spfft::InputError);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 0, 3})),
+  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 0, 3}, opts)),
                spfft::InputError);
 
   // R2C x range is [0, dim_x / 2] for odd and even dim_x.
   verify_r2c_problem<double>(1, 5, 4, 3, {2, -1, 1, 0, 0, 0}, {{0.5, 0.25}, {1.0, 0.0}}, 1);
-  EXPECT_THROW((spfft::PlanR2C<double>(1, 5, 4, 3, std::vector<spfft::IntType>{3, 0, 0})),
+  EXPECT_THROW((spfft::PlanR2C<double>(1, 5, 4, 3, std::vector<spfft::IntType>{3, 0, 0}, opts)),
                spfft::InputError);
-  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 3, std::vector<spfft::IntType>{0, -2, 0})),
+  EXPECT_THROW((spfft::PlanR2C<double>(1, 4, 4, 3, std::vector<spfft::IntType>{0, -2, 0}, opts)),
                spfft::InputError);
 }
 
 TEST(OptionsAndErrors, BufferSizeOverflowIsInputError) {
+  const spfft::Options opts;
   constexpr spfft::IntType kLarge = 1 << 30;
   const std::vector<spfft::IntType> none;
   // dim_x * dim_y * dim_z overflows std::size_t.
-  EXPECT_THROW((spfft::PlanC2C<double>(1, kLarge, kLarge, kLarge, none)), spfft::InputError);
-  EXPECT_THROW((spfft::PlanR2C<float>(1, kLarge, kLarge, kLarge, none)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(1, kLarge, kLarge, kLarge, none, opts)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanR2C<float>(1, kLarge, kLarge, kLarge, none, opts)), spfft::InputError);
   // Only the multiplication by batch_size overflows.
   constexpr spfft::IntType kMaxInt = std::numeric_limits<spfft::IntType>::max();
-  EXPECT_THROW((spfft::PlanC2C<float>(kMaxInt, 1 << 20, 1 << 20, 1 << 20, none)),
+  EXPECT_THROW((spfft::PlanC2C<float>(kMaxInt, 1 << 20, 1 << 20, 1 << 20, none, opts)),
                spfft::InputError);
 }
 
@@ -1001,6 +1053,7 @@ TEST(OptionsAndErrors, PlanKeepsAllocatorAlive) {
 }
 
 TEST(OptionsAndErrors, ExceptionHierarchyAndErrorCodes) {
+  const spfft::Options opts;
   const auto check = [](const spfft::GenericError& e, SpfftError code) {
     EXPECT_EQ(e.error_code(), code);
     EXPECT_GT(std::strlen(e.what()), 0u);
@@ -1018,7 +1071,7 @@ TEST(OptionsAndErrors, ExceptionHierarchyAndErrorCodes) {
   // Thrown errors can be caught as their base classes, with the error code of the most derived
   // class.
   try {
-    spfft::PlanC2C<double>(0, 4, 4, 4, std::vector<spfft::IntType>{});
+    spfft::PlanC2C<double>(0, 4, 4, 4, std::vector<spfft::IntType>{}, opts);
     ADD_FAILURE() << "expected an exception";
   } catch (const spfft::GenericError& e) {
     EXPECT_EQ(e.error_code(), SPFFT_INPUT_ERROR);
@@ -1031,9 +1084,10 @@ TEST(OptionsAndErrors, ExceptionHierarchyAndErrorCodes) {
 }
 
 TEST(OptionsAndErrors, DefaultOptionsSelectWorkingBackend) {
+  const spfft::Options opts;
   const std::vector<spfft::IntType> idx =
       test_util::make_c2c_sphere_indices(8, 9, 10, 0.7, true, true);
-  spfft::PlanC2C<double> plan(1, 8, 9, 10, idx);
+  spfft::PlanC2C<double> plan(1, 8, 9, 10, idx, opts);
 #ifndef SPFFT_GPU
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::Host);
 #endif

@@ -23,11 +23,8 @@ GpuEngine<T, R2C>::GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, I
 }
 
 template <SupportedFloat T, bool R2C>
-GpuEngine<T, R2C>::GpuEngine(const Communicator& comm, IntType batch_size, IntType dim_x,
-                             IntType dim_y, IntType dim_z, IntType dim_z_local,
-                             std::span<const IntType> indices, const Options& opts)
-    : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(comm, batch_size, dim_x, dim_y, dim_z,
-                                                  dim_z_local, indices, opts)) {}
+GpuEngine<T, R2C>::GpuEngine(PlanSetup setup, const Options& opts)
+    : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(std::move(setup), opts)) {}
 
 template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>::~GpuEngine() = default;

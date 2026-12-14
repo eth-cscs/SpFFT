@@ -39,7 +39,8 @@ int main() {
     // [create-indices]
 
     // [create-plan]
-    spfft::PlanR2C<double> plan(1, dim_x, dim_y, dim_z, indices);
+    const spfft::Options opts;
+    spfft::PlanR2C<double> plan(1, dim_x, dim_y, dim_z, indices, opts);
     // [create-plan]
 
     // [execute]

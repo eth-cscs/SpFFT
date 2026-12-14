@@ -25,8 +25,8 @@ PlanR2C<T>::PlanR2C(const Communicator& comm, IntType batch_size, IntType dim_x,
                     IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
                     const Options& opts)
     : impl_(detail::with_memory_alloc_error([&] {
-        return std::make_unique<Impl>(opts, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local,
-                                      indices);
+        return detail::make_distributed_impl<Impl, T, true>(opts, comm, batch_size, dim_x, dim_y,
+                                                            dim_z, dim_z_local, indices);
       })) {}
 
 template <SupportedFloat T>

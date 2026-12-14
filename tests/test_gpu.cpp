@@ -699,6 +699,19 @@ TYPED_TEST(GpuTransformTest, C2CManyPlanes) {
 
 // On GH200, the half-length double-precision FFT fits in one block before padding
 // but needs multiple blocks after padding. Check both directions against the reference.
+TEST(GpuEdgeAndOptions, RejectOversizedMapsBeforeIndexing) {
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  const spfft::IntType column[] = {32768, 0, 0};
+  EXPECT_THROW((spfft::PlanC2C<float>(1, 65536, 65536, 1, column, opts)),
+               spfft::NotImplementedError);
+  EXPECT_THROW((spfft::PlanR2C<float>(1, 65536, 65536, 1, column, opts)),
+               spfft::NotImplementedError);
+  const spfft::IntType sticks[] = {0, 0, 0, 1, 0, 1073741824};
+  EXPECT_THROW((spfft::PlanC2C<float>(1, 2, 1, 1073741825, sticks, opts)),
+               spfft::NotImplementedError);
+}
+
 TEST(GpuEdgeAndOptions, R2CPaddedHalfLength) {
   for (int n : {27648, 28800}) {
     SCOPED_TRACE(n);

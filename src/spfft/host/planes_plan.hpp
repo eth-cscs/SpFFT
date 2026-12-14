@@ -70,13 +70,27 @@ public:
              std::span<const IntType> indices, const Options& opts)
       : PlanesPlan(PlanSetup::make_local(R2C, batch_size, dim_x, dim_y, dim_z, indices), opts) {}
 
-  // Distributed (MPI) constructor.
-  PlanesPlan(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
-             IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
-             const Options& opts)
-      : PlanesPlan(PlanSetup::make_distributed(R2C, comm, batch_size, dim_x, dim_y, dim_z,
-                                               dim_z_local, indices),
-                   opts) {}
+  PlanesPlan(PlanSetup setup, const Options& opts)
+      : PlanLayout(std::move(setup.layout)),
+        num_threads_(resolve_num_threads(opts)),
+        allocator_(opts.allocator() ? opts.allocator() : default_host_allocator()),
+        scale_(static_cast<T>(scale_factor())),
+        rank_stick_counts_(std::move(setup.ranks.stick_counts)) {
+    check_buffer_bytes(sizeof(Space), sizeof(Complex));
+    simd_lanes_ = simd_complex_lanes<T>();
+    init_fft_plans();
+    compute_work_sizes();
+    init_local_z_layout(setup.local);
+    if (is_distributed_exchange_) {
+#ifdef SPFFT_MPI
+      init_xy_layout_mpi(setup.ranks.sorted_sticks, setup.ranks.sticks_by_rank,
+                         setup.ranks.stick_displs, setup.ranks.z_per_rank, setup.ranks.z_offsets);
+#endif
+    } else {
+      init_xy_layout_local(setup.local.sticks_row_major);
+    }
+    compute_workspace_layout();
+  }
 
   void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
@@ -184,33 +198,6 @@ private:
   static constexpr std::size_t kStreamDenseMinBytes = std::size_t{64} << 20;
   // Smallest work plane for prefetching strided y-FFT inputs from L3.
   static constexpr std::size_t kPrefetchWorkMinBytes = std::size_t{512} << 10;
-
-  PlanesPlan(PlanSetup setup, const Options& opts)
-      : PlanLayout(std::move(setup.layout)),
-        num_threads_(resolve_num_threads(opts)),
-        allocator_(opts.allocator() ? opts.allocator() : default_host_allocator()),
-        scale_(static_cast<T>(scale_factor())),
-        rank_stick_counts_(std::move(setup.ranks.stick_counts)) {
-    // The steps below are rank-local: fail on all ranks if any rank fails.
-    RankAgreement agreement = creation_agreement();
-    agreement.run([&] {
-      check_buffer_bytes(sizeof(Space), sizeof(Complex));
-      simd_lanes_ = simd_complex_lanes<T>();
-      init_fft_plans();
-      compute_work_sizes();
-      init_local_z_layout(setup.local);
-      if (is_distributed_exchange_) {
-#ifdef SPFFT_MPI
-        init_xy_layout_mpi(setup.ranks.sorted_sticks, setup.ranks.sticks_by_rank,
-                           setup.ranks.stick_displs, setup.ranks.z_per_rank, setup.ranks.z_offsets);
-#endif
-      } else {
-        init_xy_layout_local(setup.local.sticks_row_major);
-      }
-      compute_workspace_layout();
-    });
-    agreement.agree();
-  }
 
   // Transient workspace of a transform, consolidated into a single allocation from the configured
   // Allocator to minimize allocator overhead and avoid glibc mmap fragmentation.
@@ -1020,7 +1007,7 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
-    const IntType workers = std::min(num_threads_, dim_z_local_);
+    [[maybe_unused]] const IntType workers = std::min(num_threads_, dim_z_local_);
 
     for (IntType b = 0; b < batch_size_; ++b) {
       const auto offset = static_cast<std::size_t>(b) * num_local_elements_;

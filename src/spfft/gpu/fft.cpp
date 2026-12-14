@@ -219,6 +219,12 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
   Impl(const GpuContext& context, const PlanLayout& layout, const LocalStickData& local,
        const GpuExchangeLayout* exchange)
       : PlanLayout(layout), ctx(context), limits(gpu_fft::device_limits(context.device_id)) {
+    // Both the column key and the flattened local stick index are stored as int.
+    // Validate their full ranges before building any maps or narrowing the keys.
+    if (freq_plane_size_ > INT_MAX || std::int64_t{dim_y_} * dim_z_local_ > INT_MAX ||
+        std::int64_t{num_local_sticks_} * dim_z_ > INT_MAX) {
+      throw NotImplementedError("SpFFT: GPU grid exceeds 32-bit indexing");
+    }
     init_sticks(local, exchange);
     std::vector<Complex> roots_host;
     build(bwd, false, roots_host);
@@ -252,7 +258,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     auto column = [&](std::int64_t row_major) {
       const auto y = static_cast<int>(row_major / dim_x_freq_);
       const auto x = static_cast<int>(row_major - static_cast<std::int64_t>(y) * dim_x_freq_);
-      return x * static_cast<int>(dim_y_) + y;
+      return static_cast<int>(std::int64_t{x} * dim_y_ + y);
     };
     if (exchange) {
       distributed = true;
@@ -275,7 +281,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       for (IntType e = local.entry_offset[static_cast<std::size_t>(k)];
            e < local.entry_offset[static_cast<std::size_t>(k) + 1]; ++e) {
         value_indices[static_cast<std::size_t>(local.entry_value[static_cast<std::size_t>(e)])] =
-            static_cast<int>(k * dim_z_ + local.entry_z[static_cast<std::size_t>(e)]);
+            static_cast<int>(std::int64_t{k} * dim_z_ + local.entry_z[static_cast<std::size_t>(e)]);
       }
     }
     if constexpr (R2C) {
@@ -342,9 +348,9 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     while (hi > lo && x[static_cast<std::size_t>(hi - 1)] >= 0) {
       --hi;
     }
-    const bool gap = nx == lo + dim_x - hi;
+    const bool gap = nx == lo + (dim_x - hi);
     const int active_x = nx;
-    if (nx >= 32) {
+    if (nx >= 32 && nx <= INT_MAX - 7) {
       nx = (nx + 7) / 8 * 8;
     }
     // For typical wave functions, use the alignment padding to center the zero gap: empty
@@ -356,7 +362,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       const int right = nx == 2 * half ? half : dim_x / 4;
       if (gap && left + right <= nx && lo <= left && dim_x - hi <= right) {
         for (int i = hi; i < dim_x; ++i) {
-          x[static_cast<std::size_t>(i)] += left + right - (lo + dim_x - hi);
+          x[static_cast<std::size_t>(i)] += left + right - (lo + (dim_x - hi));
         }
         x_band = nx == 2 * half ? 1 : 2;
         lo = left;
@@ -365,7 +371,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
     // In-place y transforms must own disjoint dense columns: process the full band consumed by
     // x, including any zero columns at its edges.
-    nx = gap ? lo + dim_x - hi : active_x;
+    nx = gap ? lo + (dim_x - hi) : active_x;
 
     // R2C: even real rows without a Nyquist column have the size of their half spectra.
     // Forward keeps only the occupied columns.
@@ -375,12 +381,9 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       while (used > 1 && x[static_cast<std::size_t>(used - 1)] < 0) {
         --used;
       }
-      stride = forward ? used : std::max(used, (dim_x + 1) / 2);
+      stride = forward ? used : std::max(used, dim_x / 2 + dim_x % 2);
     }
     const long long plane = static_cast<long long>(stride) * dim_y;
-    if (plane > INT_MAX || static_cast<long long>(dim_y) * planes > INT_MAX) {
-      throw NotImplementedError("SpFFT: GPU grid exceeds 32-bit indexing");
-    }
     d.stride = stride;
     d.grid_size = static_cast<std::size_t>(plane) * static_cast<std::size_t>(planes);
 
@@ -479,7 +482,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     int* dense_x = y.data() + y_rows;
     if (gap) {
       for (int col = 0; col < nx; ++col) {
-        dense_x[col] = col < lo ? col : col + hi - lo;
+        dense_x[col] = col < lo ? col : col - lo + hi;
       }
     } else {
       for (int i = 0; i < dim_x; ++i) {
@@ -534,6 +537,9 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);
       const int band = a == 0 ? x_band : 0;
       const bool plane_grid = a == 1;
+      if (multi && plane_grid && std::int64_t{nx} * planes > INT_MAX) {
+        throw NotImplementedError("SpFFT: GPU y transform count exceeds 32-bit indexing");
+      }
       const int num_lines = multi && plane_grid ? nx * planes : lines[a];
       pass.shape.lines = num_lines;
       pass.shape.nx = nx;

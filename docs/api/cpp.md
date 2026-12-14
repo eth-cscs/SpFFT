@@ -10,6 +10,9 @@ All symbols are in the namespace `spfft`. The plans are instantiated for `float`
 
 ## Plans
 
+Local and distributed constructors both require `const spfft::Options&` as their final
+argument. To use the standard settings, declare `const spfft::Options opts;` and pass `opts`.
+
 ```{doxygenclass} spfft::PlanC2C
 :members:
 ```

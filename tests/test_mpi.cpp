@@ -34,12 +34,23 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 namespace {
+
+template <typename Plan>
+constexpr bool requires_distributed_options =
+    !std::is_constructible_v<Plan, const spfft::Communicator&, int, int, int, int, int,
+                             std::span<const spfft::IntType>>;
+
+static_assert(requires_distributed_options<spfft::PlanC2C<float>>);
+static_assert(requires_distributed_options<spfft::PlanC2C<double>>);
+static_assert(requires_distributed_options<spfft::PlanR2C<float>>);
+static_assert(requires_distributed_options<spfft::PlanR2C<double>>);
 
 // Partition a global list of (x, y, z) triplets by (x, y) stick across ranks.
 // Mode 0: round-robin sticks across ranks.
@@ -935,6 +946,7 @@ TYPED_TEST(MpiTransformTest, BackwardMultiplyForward) {
 
 TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
   GTEST_MPI_GUARD;
+  const spfft::Options opts;
   auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
   const int rank = comm.rank();
   const int size = comm.size();
@@ -944,7 +956,7 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
 
   // Global empty distributed plan
   {
-    spfft::PlanC2C<double> empty_plan(comm, 2, 6, 6, 8, dz_local, {});
+    spfft::PlanC2C<double> empty_plan(comm, 2, 6, 6, 8, dz_local, {}, opts);
     std::vector<std::complex<double>> space(empty_plan.dense_buffer_size(), {5.0, 5.0});
     empty_plan.backward(nullptr, space.empty() ? nullptr : space.data());
     for (const auto& v : space) {
@@ -954,36 +966,39 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
   }
 
   // Sum of dim_z_local != dim_z -> InputError on all ranks
-  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local + 1, {})), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local + 1, {}, opts)),
+               spfft::InputError);
 
   if (size > 1) {
     // Mismatched dim_x across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, rank == 0 ? 6 : 8, 6, 8, dz_local, {})),
+    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, rank == 0 ? 6 : 8, 6, 8, dz_local, {}, opts)),
                  spfft::InputError);
 
     // Split (x, y) stick column across ranks -> InputError on all ranks
     std::vector<spfft::IntType> split_idx = {1, 2, rank % 8};
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local, split_idx)),
+    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local, split_idx, opts)),
                  spfft::InputError);
 
     // Mismatched batch_size, dim_y or dim_z across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<float>(comm, rank == 0 ? 1 : 2, 6, 6, 8, dz_local, {})),
+    EXPECT_THROW((spfft::PlanC2C<float>(comm, rank == 0 ? 1 : 2, 6, 6, 8, dz_local, {}, opts)),
                  spfft::InputError);
-    EXPECT_THROW((spfft::PlanR2C<double>(comm, 1, 6, rank == size - 1 ? 7 : 6, 8, dz_local, {})),
-                 spfft::InputError);
-    EXPECT_THROW((spfft::PlanR2C<float>(comm, 1, 6, 6, rank == 0 ? 9 : 8,
-                                        compute_dim_z_local(rank == 0 ? 9 : 8, rank, size, 0), {})),
-                 spfft::InputError);
+    EXPECT_THROW(
+        (spfft::PlanR2C<double>(comm, 1, 6, rank == size - 1 ? 7 : 6, 8, dz_local, {}, opts)),
+        spfft::InputError);
+    EXPECT_THROW(
+        (spfft::PlanR2C<float>(comm, 1, 6, 6, rank == 0 ? 9 : 8,
+                               compute_dim_z_local(rank == 0 ? 9 : 8, rank, size, 0), {}, opts)),
+        spfft::InputError);
 
     // Split R2C stick column across ranks -> InputError on all ranks
     std::vector<spfft::IntType> r2c_split_idx = {0, 0, rank % 8};
-    EXPECT_THROW((spfft::PlanR2C<double>(comm, 1, 6, 6, 8, dz_local, r2c_split_idx)),
+    EXPECT_THROW((spfft::PlanR2C<double>(comm, 1, 6, 6, 8, dz_local, r2c_split_idx, opts)),
                  spfft::InputError);
   }
 
   // Invalid local arguments on all ranks -> InputError without a collective call
-  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, -1, {})), spfft::InputError);
-  EXPECT_THROW((spfft::PlanR2C<double>(comm, 0, 6, 6, 8, dz_local, {})), spfft::InputError);
+  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, -1, {}, opts)), spfft::InputError);
+  EXPECT_THROW((spfft::PlanR2C<double>(comm, 0, 6, 6, 8, dz_local, {}, opts)), spfft::InputError);
 
   // Invalid input on a single rank -> the same error type on all ranks, instead of the other
   // ranks waiting forever in a collective call. The failing rank reports its own error, the
@@ -996,32 +1011,32 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{6, 0, 0} : std::vector<spfft::IntType>{};
-      spfft::PlanC2C<double> plan(comm, 1, 6, 6, 8, dz_local, idx);
+      spfft::PlanC2C<double> plan(comm, 1, 6, 6, 8, dz_local, idx, opts);
     });
     // Duplicate index
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{1, 1, 1, 1, 1, 1} : std::vector<spfft::IntType>{};
-      spfft::PlanC2C<float>(comm, 1, 6, 6, 8, dz_local, idx);
+      spfft::PlanC2C<float>(comm, 1, 6, 6, 8, dz_local, idx, opts);
     });
     // Negative R2C x index
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{-1, 0, 0} : std::vector<spfft::IntType>{};
-      spfft::PlanR2C<double>(comm, 1, 6, 6, 8, dz_local, idx);
+      spfft::PlanR2C<double>(comm, 1, 6, 6, 8, dz_local, idx, opts);
     });
     // Invalid batch size or dim_z_local
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
-      spfft::PlanR2C<float>(comm, fail ? 0 : 1, 6, 6, 8, dz_local, {});
+      spfft::PlanR2C<float>(comm, fail ? 0 : 1, 6, 6, 8, dz_local, {}, opts);
     });
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
-      spfft::PlanC2C<double>(comm, 1, 6, 6, 8, fail ? -1 : dz_local, {});
+      spfft::PlanC2C<double>(comm, 1, 6, 6, 8, fail ? -1 : dz_local, {}, opts);
     });
     // The dense buffer size overflows only on the rank with the most z-planes; all ranks detect
     // it alike.
     constexpr spfft::IntType kLarge = 1 << 30;  // plane size 2^60, 16 planes overflow 64 bits
     EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, kLarge, kLarge, 16 + size - 1,
-                                         rank == failing_rank ? 16 : 1, {})),
+                                         rank == failing_rank ? 16 : 1, {}, opts)),
                  spfft::InputError);
   }
 
@@ -1222,13 +1237,18 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
 
   if (size > 1) {
+    const spfft::Options opts;
     // Empty indices are valid for both transform types, so only the plan type differs.
     if (rank == 0) {
-      EXPECT_THROW(spfft::PlanR2C<double>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
-      EXPECT_THROW(spfft::PlanC2C<float>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
+      EXPECT_THROW(spfft::PlanR2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+                   spfft::InputError);
+      EXPECT_THROW(spfft::PlanC2C<float>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+                   spfft::InputError);
     } else {
-      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
-      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}), spfft::InputError);
+      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+                   spfft::InputError);
+      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+                   spfft::InputError);
     }
   }
 
@@ -1329,7 +1349,8 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
       auto temp_comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
       std::vector<spfft::IntType> idx =
           (rank == 0) ? std::vector<spfft::IntType>{0, 0, 0} : std::vector<spfft::IntType>{};
-      plan = std::make_unique<spfft::PlanC2C<double>>(temp_comm, 1, 4, 4, 8, dz_local, idx);
+      const spfft::Options opts;
+      plan = std::make_unique<spfft::PlanC2C<double>>(temp_comm, 1, 4, 4, 8, dz_local, idx, opts);
     }
     std::vector<std::complex<double>> sparse(plan->sparse_buffer_size(), {2.0, 0.0});
     std::vector<std::complex<double>> space(plan->dense_buffer_size());

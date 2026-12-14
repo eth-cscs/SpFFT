@@ -238,18 +238,6 @@ protected:
     return {};
   }
 
-  // Agreement between the ranks on the rank-local steps of plan creation after make_distributed
-  // (see RankAgreement), so that a failure on one rank fails the creation on all ranks. Active
-  // only for plans that exchange data between ranks.
-  [[nodiscard]] RankAgreement creation_agreement() const {
-#ifdef SPFFT_MPI
-    if (is_distributed_exchange_) {
-      return RankAgreement(Access::impl(*comm_)->comm, "Distributed plan creation");
-    }
-#endif
-    return {};
-  }
-
   // Normalization factor 1 / (dim_x * dim_y * dim_z) for scaled transforms.
   [[nodiscard]] double scale_factor() const noexcept {
     return 1.0 / (static_cast<double>(plane_size_) * static_cast<double>(dim_z_));
@@ -370,24 +358,7 @@ struct PlanSetup {
     const IntType comm_size = comm.size();
     const auto num_ranks = static_cast<std::size_t>(comm_size);
 
-    // Validate the local arguments and indices. A failure must not skip the collective calls
-    // below, or the other ranks would wait in them forever: it is recorded and reported to all
-    // ranks through the parameter exchange instead.
-    std::exception_ptr local_error;
-    IntType local_status = SPFFT_SUCCESS;
-    try {
-      layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z_local);
-      layout.comm_ = comm;
-      setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
-      layout.init_local_counts(setup.local);
-    } catch (...) {
-      local_error = std::current_exception();
-      local_status = error_code_of(local_error);
-    }
-
-    // Gather per-rank status and scalar parameters and validate consistency across all ranks.
     struct RankParams {
-      IntType status;  // SpfftError of the local validation
       IntType batch_size;
       IntType dim_x;
       IntType dim_y;
@@ -397,102 +368,92 @@ struct PlanSetup {
       IntType num_local_elements;
     };
 
-    const RankParams local_params{local_status,
-                                  batch_size,
+    // Allocate the receive buffer and prepare the datatype before agreeing to enter Allgather.
+    RankAgreement agreement(mpi_comm, "Distributed plan creation");
+    std::vector<RankParams> all_params;
+    MpiDatatypeHandle param_type;
+    agreement.run([&] {
+      layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z_local);
+      layout.comm_ = comm;
+      setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
+      layout.init_local_counts(setup.local);
+      all_params.resize(num_ranks);
+      param_type = MpiDatatypeHandle::create_contiguous(7, MPI_INT32_T);
+    });
+    agreement.agree();
+    const RankParams local_params{batch_size,
                                   dim_x,
                                   dim_y,
                                   dim_z,
                                   dim_z_local,
                                   layout.num_local_sticks_,
                                   layout.num_local_elements_};
-    std::vector<RankParams> all_params(num_ranks);
-    MpiDatatypeHandle param_type = MpiDatatypeHandle::create_contiguous(8, MPI_INT32_T);
     mpi_check(MPI_Allgather(&local_params, 1, param_type.get(), all_params.data(), 1,
                             param_type.get(), mpi_comm),
               "MPI_Allgather");
 
-    // Fail on all ranks if any rank failed: with its own error where it failed, and with an error
-    // of the same type naming the first failed rank elsewhere.
-    if (local_error) {
-      std::rethrow_exception(local_error);
-    }
-    for (std::size_t r = 0; r < num_ranks; ++r) {
-      if (all_params[r].status != SPFFT_SUCCESS) {
-        throw_error_of_rank(all_params[r].status, static_cast<IntType>(r),
-                            "Distributed plan creation");
+    std::vector<int> stick_counts_int;
+    agreement.run([&] {
+      std::int64_t total_z = 0;
+      std::int64_t total_sticks = 0;
+      std::int64_t total_elems = 0;
+      ranks.z_per_rank.resize(num_ranks);
+      ranks.z_offsets.resize(num_ranks);
+      ranks.stick_counts.resize(num_ranks);
+
+      for (std::size_t r = 0; r < num_ranks; ++r) {
+        const auto& p = all_params[r];
+        if (p.batch_size != batch_size || p.dim_x != dim_x || p.dim_y != dim_y ||
+            p.dim_z != dim_z) {
+          throw InputError("SpFFT: Distributed plan parameters mismatch across MPI ranks");
+        }
+        if (total_z > dim_z) {
+          throw InputError("SpFFT: Sum of dim_z_local across MPI ranks must equal dim_z");
+        }
+        ranks.z_offsets[r] = static_cast<IntType>(total_z);
+        ranks.z_per_rank[r] = p.dim_z_local;
+        ranks.stick_counts[r] = p.num_local_sticks;
+        total_z += p.dim_z_local;
+        total_sticks += p.num_local_sticks;
+        total_elems += p.num_local_elements;
       }
-    }
 
-    std::int64_t total_z = 0;
-    std::int64_t total_sticks = 0;
-    std::int64_t total_elems = 0;
-    ranks.z_per_rank.resize(num_ranks);
-    ranks.z_offsets.resize(num_ranks);
-    ranks.stick_counts.resize(num_ranks);
-
-    for (std::size_t r = 0; r < num_ranks; ++r) {
-      const auto& p = all_params[r];
-      if (p.batch_size != batch_size || p.dim_x != dim_x || p.dim_y != dim_y || p.dim_z != dim_z) {
-        throw InputError("SpFFT: Distributed plan parameters mismatch across MPI ranks");
+      if (total_z != dim_z) {
+        throw InputError("SpFFT: Sum of dim_z_local across MPI ranks must equal dim_z");
       }
-      ranks.z_offsets[r] = static_cast<IntType>(total_z);
-      ranks.z_per_rank[r] = p.dim_z_local;
-      ranks.stick_counts[r] = p.num_local_sticks;
-      total_z += p.dim_z_local;
-      total_sticks += p.num_local_sticks;
-      total_elems += p.num_local_elements;
-    }
-
-    if (total_z != dim_z) {
-      throw InputError("SpFFT: Sum of dim_z_local across MPI ranks must equal dim_z");
-    }
-    const std::int64_t max_possible_sticks =
-        static_cast<std::int64_t>(layout.dim_x_freq_) * static_cast<std::int64_t>(dim_y);
-    if (total_sticks > max_possible_sticks ||
-        total_sticks > static_cast<std::int64_t>(std::numeric_limits<IntType>::max())) {
-      throw InputError("SpFFT: Total z-stick count exceeds grid plane size");
-    }
-
-    // The buffer sizes depend on rank-local counts. Check them for the largest counts of any rank
-    // first, so that an overflow throws on all ranks rather than only on one before the next
-    // collective call.
-    {
-      PlanLayout largest = layout;
-      for (const auto& p : all_params) {
-        largest.dim_z_local_ = std::max(largest.dim_z_local_, p.dim_z_local);
-        largest.num_local_elements_ = std::max(largest.num_local_elements_, p.num_local_elements);
+      const std::int64_t max_possible_sticks =
+          static_cast<std::int64_t>(layout.dim_x_freq_) * static_cast<std::int64_t>(dim_y);
+      if (total_sticks > max_possible_sticks ||
+          total_sticks > static_cast<std::int64_t>(std::numeric_limits<IntType>::max())) {
+        throw InputError("SpFFT: Total z-stick count exceeds grid plane size");
       }
-      largest.init_buffer_sizes();
-    }
 
-    layout.local_z_offset_ = ranks.z_offsets[static_cast<std::size_t>(comm_rank)];
-    layout.num_global_sticks_ = static_cast<IntType>(total_sticks);
-    layout.num_global_elements_ = total_elems;
-    layout.init_buffer_sizes();
+      layout.local_z_offset_ = ranks.z_offsets[static_cast<std::size_t>(comm_rank)];
+      layout.num_global_sticks_ = static_cast<IntType>(total_sticks);
+      layout.num_global_elements_ = total_elems;
+      layout.init_buffer_sizes();
 
-    layout.is_distributed_exchange_ = comm_size > 1;
+      layout.is_distributed_exchange_ = comm_size > 1;
+      if (!layout.is_distributed_exchange_) {
+        return;
+      }
+
+      // Gather all ranks' stick coordinates (each rank's sticks are sorted ascending by
+      // y * dim_x_freq + x).
+      stick_counts_int.resize(num_ranks);
+      ranks.stick_displs.resize(num_ranks);
+      int disp = 0;
+      for (std::size_t r = 0; r < num_ranks; ++r) {
+        stick_counts_int[r] = static_cast<int>(ranks.stick_counts[r]);
+        ranks.stick_displs[r] = disp;
+        disp += stick_counts_int[r];
+      }
+
+      ranks.sticks_by_rank.resize(static_cast<std::size_t>(layout.num_global_sticks_));
+    });
+    agreement.agree();
     if (!layout.is_distributed_exchange_) {
       return setup;
-    }
-
-    // Gather all ranks' stick coordinates (each rank's sticks are sorted ascending by
-    // y * dim_x_freq + x).
-    std::vector<int> stick_counts_int(num_ranks);
-    ranks.stick_displs.resize(num_ranks);
-    int disp = 0;
-    for (std::size_t r = 0; r < num_ranks; ++r) {
-      stick_counts_int[r] = static_cast<int>(ranks.stick_counts[r]);
-      ranks.stick_displs[r] = disp;
-      disp += stick_counts_int[r];
-    }
-
-    // An allocation failure on one rank must not leave the others waiting in MPI_Allgatherv.
-    {
-      RankAgreement agreement(mpi_comm, "Distributed plan creation");
-      agreement.run([&] {
-        ranks.sticks_by_rank.resize(static_cast<std::size_t>(layout.num_global_sticks_));
-      });
-      agreement.agree();
     }
     // num_global_sticks_ is the same on all ranks: they all skip the gather of no sticks.
     if (layout.num_global_sticks_ > 0) {
@@ -508,18 +469,15 @@ struct PlanSetup {
 
     // Check that no (x, y) stick column is split across ranks. The sticks are equal on all ranks,
     // but the copy may fail to allocate on one only.
-    {
-      RankAgreement agreement(mpi_comm, "Distributed plan creation");
-      agreement.run([&] {
-        ranks.sorted_sticks = ranks.sticks_by_rank;
-        std::sort(ranks.sorted_sticks.begin(), ranks.sorted_sticks.end());
-        if (std::adjacent_find(ranks.sorted_sticks.begin(), ranks.sorted_sticks.end()) !=
-            ranks.sorted_sticks.end()) {
-          throw InputError("SpFFT: Frequency (x, y) column is split across multiple MPI ranks");
-        }
-      });
-      agreement.agree();
-    }
+    agreement.run([&] {
+      ranks.sorted_sticks = ranks.sticks_by_rank;
+      std::sort(ranks.sorted_sticks.begin(), ranks.sorted_sticks.end());
+      if (std::adjacent_find(ranks.sorted_sticks.begin(), ranks.sorted_sticks.end()) !=
+          ranks.sorted_sticks.end()) {
+        throw InputError("SpFFT: Frequency (x, y) column is split across multiple MPI ranks");
+      }
+    });
+    agreement.agree();
 
     return setup;
 #endif

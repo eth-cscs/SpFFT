@@ -36,9 +36,7 @@ public:
   GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
             std::span<const IntType> indices, const Options& opts);
 
-  GpuEngine(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
-            IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
-            const Options& opts);
+  GpuEngine(PlanSetup setup, const Options& opts);
 
   ~GpuEngine();
 

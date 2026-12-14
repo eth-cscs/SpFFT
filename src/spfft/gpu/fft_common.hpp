@@ -14,6 +14,12 @@
 
 namespace spfft::detail::gpu_fft {
 
+// The distributed y map stores ny rows of stick offsets, one row of dense x indices,
+// then ny rows of strides. Its second section can start beyond INT_MAX.
+SPFFT_FFT_HD constexpr long long y_step_offset(int nx, int ny, int row, int column) {
+  return (1LL + ny + row) * nx + column;
+}
+
 // Radices of a Stockham FFT of length n, in stage order. The same order drives the host twiddle
 // table and both compilers. remainder != 1 if n has a prime factor greater than 7.
 struct Factors {

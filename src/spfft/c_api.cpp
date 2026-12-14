@@ -112,8 +112,11 @@ SpfftError create_distributed_plan_impl(HandleStruct** out_plan, SpfftConstComm 
     });
     agreement.agree();
     const spfft::Options& effective_opts = opts ? opts->opts : *default_opts;
-    auto handle = std::make_unique<HandleStruct>(HandleStruct{PlanType(
-        comm->comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, span, extra..., effective_opts)});
+    PlanType plan(comm->comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, span, extra...,
+                  effective_opts);
+    std::unique_ptr<HandleStruct> handle;
+    agreement.run([&] { handle = std::make_unique<HandleStruct>(std::move(plan)); });
+    agreement.agree();
     *out_plan = handle.release();
 #endif
   });
@@ -122,6 +125,30 @@ SpfftError create_distributed_plan_impl(HandleStruct** out_plan, SpfftConstComm 
 template <typename HandleStruct>
 SpfftError destroy_handle_impl(HandleStruct* handle) noexcept {
   return run_c_api([&] { delete handle; });
+}
+
+// Deduce the buffer types from the C++ operation so real buffers stay scalar and
+// interleaved complex buffers use the plan's precision.
+template <typename Handle, typename T, typename Plan, typename Input, typename Output>
+SpfftError transform_impl(Handle* plan, const T* input, T* output, SpfftScalingType scaling,
+                          void (Plan::*operation)(const Input*, Output*,
+                                                  spfft::ScalingType)) noexcept {
+  return run_c_api([&] {
+    require_non_null(plan, "plan");
+    (plan->plan.*operation)(reinterpret_cast<const Input*>(input),
+                            reinterpret_cast<Output*>(output),
+                            static_cast<spfft::ScalingType>(scaling));
+  });
+}
+
+template <typename Handle, typename Result, typename Plan, typename Value>
+SpfftError query_impl(const Handle* plan, Result* result, const char* name,
+                      Value (Plan::*getter)() const noexcept) noexcept {
+  return run_c_api([&] {
+    require_non_null(plan, "plan");
+    require_non_null(result, name);
+    *result = static_cast<Result>((plan->plan.*getter)());
+  });
 }
 
 template <typename HandleStruct>
@@ -386,124 +413,70 @@ SpfftError spfft_plan_c2c_float_destroy(SpfftPlanC2CFloat plan) {
 
 SpfftError spfft_plan_c2c_float_backward(SpfftPlanC2CFloat plan, const float* input, float* output,
                                          SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.backward(reinterpret_cast<const std::complex<float>*>(input),
-                        reinterpret_cast<std::complex<float>*>(output),
-                        static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
 SpfftError spfft_plan_c2c_float_forward(SpfftPlanC2CFloat plan, const float* input, float* output,
                                         SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.forward(reinterpret_cast<const std::complex<float>*>(input),
-                       reinterpret_cast<std::complex<float>*>(output),
-                       static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
 SpfftError spfft_plan_c2c_float_batch_size(SpfftConstPlanC2CFloat plan, int32_t* batch_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(batch_size, "batch_size");
-    *batch_size = plan->plan.batch_size();
-  });
+  return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
 SpfftError spfft_plan_c2c_float_dim_x(SpfftConstPlanC2CFloat plan, int32_t* dim_x) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_x, "dim_x");
-    *dim_x = plan->plan.dim_x();
-  });
+  return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
 SpfftError spfft_plan_c2c_float_dim_y(SpfftConstPlanC2CFloat plan, int32_t* dim_y) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_y, "dim_y");
-    *dim_y = plan->plan.dim_y();
-  });
+  return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
 SpfftError spfft_plan_c2c_float_dim_z(SpfftConstPlanC2CFloat plan, int32_t* dim_z) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z, "dim_z");
-    *dim_z = plan->plan.dim_z();
-  });
+  return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
 SpfftError spfft_plan_c2c_float_dim_z_local(SpfftConstPlanC2CFloat plan, int32_t* dim_z_local) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z_local, "dim_z_local");
-    *dim_z_local = plan->plan.dim_z_local();
-  });
+  return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
 SpfftError spfft_plan_c2c_float_local_z_offset(SpfftConstPlanC2CFloat plan,
                                                int32_t* local_z_offset) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(local_z_offset, "local_z_offset");
-    *local_z_offset = plan->plan.local_z_offset();
-  });
+  return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
 SpfftError spfft_plan_c2c_float_num_local_elements(SpfftConstPlanC2CFloat plan,
                                                    int32_t* num_local_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_local_elements, "num_local_elements");
-    *num_local_elements = plan->plan.num_local_elements();
-  });
+  return query_impl(plan, num_local_elements, "num_local_elements",
+                    &decltype(plan->plan)::num_local_elements);
 }
 
 SpfftError spfft_plan_c2c_float_num_global_elements(SpfftConstPlanC2CFloat plan,
                                                     int64_t* num_global_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_global_elements, "num_global_elements");
-    *num_global_elements = plan->plan.num_global_elements();
-  });
+  return query_impl(plan, num_global_elements, "num_global_elements",
+                    &decltype(plan->plan)::num_global_elements);
 }
 
 SpfftError spfft_plan_c2c_float_dense_buffer_size(SpfftConstPlanC2CFloat plan,
                                                   size_t* dense_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dense_buffer_size, "dense_buffer_size");
-    *dense_buffer_size = plan->plan.dense_buffer_size();
-  });
+  return query_impl(plan, dense_buffer_size, "dense_buffer_size",
+                    &decltype(plan->plan)::dense_buffer_size);
 }
 
 SpfftError spfft_plan_c2c_float_sparse_buffer_size(SpfftConstPlanC2CFloat plan,
                                                    size_t* sparse_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(sparse_buffer_size, "sparse_buffer_size");
-    *sparse_buffer_size = plan->plan.sparse_buffer_size();
-  });
+  return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
+                    &decltype(plan->plan)::sparse_buffer_size);
 }
 
 SpfftError spfft_plan_c2c_float_processing_unit(SpfftConstPlanC2CFloat plan,
                                                 SpfftProcessingUnit* pu) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(pu, "pu");
-    *pu = static_cast<SpfftProcessingUnit>(plan->plan.processing_unit());
-  });
+  return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
 SpfftError spfft_plan_c2c_float_num_threads(SpfftConstPlanC2CFloat plan, int32_t* num_threads) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_threads, "num_threads");
-    *num_threads = plan->plan.num_threads();
-  });
+  return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
 SpfftError spfft_plan_c2c_float_communicator(SpfftConstPlanC2CFloat plan, SpfftComm* comm,
@@ -538,124 +511,70 @@ SpfftError spfft_plan_c2c_double_destroy(SpfftPlanC2CDouble plan) {
 
 SpfftError spfft_plan_c2c_double_backward(SpfftPlanC2CDouble plan, const double* input,
                                           double* output, SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.backward(reinterpret_cast<const std::complex<double>*>(input),
-                        reinterpret_cast<std::complex<double>*>(output),
-                        static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
 SpfftError spfft_plan_c2c_double_forward(SpfftPlanC2CDouble plan, const double* input,
                                          double* output, SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.forward(reinterpret_cast<const std::complex<double>*>(input),
-                       reinterpret_cast<std::complex<double>*>(output),
-                       static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
 SpfftError spfft_plan_c2c_double_batch_size(SpfftConstPlanC2CDouble plan, int32_t* batch_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(batch_size, "batch_size");
-    *batch_size = plan->plan.batch_size();
-  });
+  return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
 SpfftError spfft_plan_c2c_double_dim_x(SpfftConstPlanC2CDouble plan, int32_t* dim_x) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_x, "dim_x");
-    *dim_x = plan->plan.dim_x();
-  });
+  return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
 SpfftError spfft_plan_c2c_double_dim_y(SpfftConstPlanC2CDouble plan, int32_t* dim_y) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_y, "dim_y");
-    *dim_y = plan->plan.dim_y();
-  });
+  return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
 SpfftError spfft_plan_c2c_double_dim_z(SpfftConstPlanC2CDouble plan, int32_t* dim_z) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z, "dim_z");
-    *dim_z = plan->plan.dim_z();
-  });
+  return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
 SpfftError spfft_plan_c2c_double_dim_z_local(SpfftConstPlanC2CDouble plan, int32_t* dim_z_local) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z_local, "dim_z_local");
-    *dim_z_local = plan->plan.dim_z_local();
-  });
+  return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
 SpfftError spfft_plan_c2c_double_local_z_offset(SpfftConstPlanC2CDouble plan,
                                                 int32_t* local_z_offset) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(local_z_offset, "local_z_offset");
-    *local_z_offset = plan->plan.local_z_offset();
-  });
+  return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
 SpfftError spfft_plan_c2c_double_num_local_elements(SpfftConstPlanC2CDouble plan,
                                                     int32_t* num_local_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_local_elements, "num_local_elements");
-    *num_local_elements = plan->plan.num_local_elements();
-  });
+  return query_impl(plan, num_local_elements, "num_local_elements",
+                    &decltype(plan->plan)::num_local_elements);
 }
 
 SpfftError spfft_plan_c2c_double_num_global_elements(SpfftConstPlanC2CDouble plan,
                                                      int64_t* num_global_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_global_elements, "num_global_elements");
-    *num_global_elements = plan->plan.num_global_elements();
-  });
+  return query_impl(plan, num_global_elements, "num_global_elements",
+                    &decltype(plan->plan)::num_global_elements);
 }
 
 SpfftError spfft_plan_c2c_double_dense_buffer_size(SpfftConstPlanC2CDouble plan,
                                                    size_t* dense_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dense_buffer_size, "dense_buffer_size");
-    *dense_buffer_size = plan->plan.dense_buffer_size();
-  });
+  return query_impl(plan, dense_buffer_size, "dense_buffer_size",
+                    &decltype(plan->plan)::dense_buffer_size);
 }
 
 SpfftError spfft_plan_c2c_double_sparse_buffer_size(SpfftConstPlanC2CDouble plan,
                                                     size_t* sparse_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(sparse_buffer_size, "sparse_buffer_size");
-    *sparse_buffer_size = plan->plan.sparse_buffer_size();
-  });
+  return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
+                    &decltype(plan->plan)::sparse_buffer_size);
 }
 
 SpfftError spfft_plan_c2c_double_processing_unit(SpfftConstPlanC2CDouble plan,
                                                  SpfftProcessingUnit* pu) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(pu, "pu");
-    *pu = static_cast<SpfftProcessingUnit>(plan->plan.processing_unit());
-  });
+  return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
 SpfftError spfft_plan_c2c_double_num_threads(SpfftConstPlanC2CDouble plan, int32_t* num_threads) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_threads, "num_threads");
-    *num_threads = plan->plan.num_threads();
-  });
+  return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
 SpfftError spfft_plan_c2c_double_communicator(SpfftConstPlanC2CDouble plan, SpfftComm* comm,
@@ -689,122 +608,70 @@ SpfftError spfft_plan_r2c_float_destroy(SpfftPlanR2CFloat plan) {
 
 SpfftError spfft_plan_r2c_float_backward(SpfftPlanR2CFloat plan, const float* input, float* output,
                                          SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.backward(reinterpret_cast<const std::complex<float>*>(input), output,
-                        static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
 SpfftError spfft_plan_r2c_float_forward(SpfftPlanR2CFloat plan, const float* input, float* output,
                                         SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.forward(input, reinterpret_cast<std::complex<float>*>(output),
-                       static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
 SpfftError spfft_plan_r2c_float_batch_size(SpfftConstPlanR2CFloat plan, int32_t* batch_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(batch_size, "batch_size");
-    *batch_size = plan->plan.batch_size();
-  });
+  return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
 SpfftError spfft_plan_r2c_float_dim_x(SpfftConstPlanR2CFloat plan, int32_t* dim_x) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_x, "dim_x");
-    *dim_x = plan->plan.dim_x();
-  });
+  return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
 SpfftError spfft_plan_r2c_float_dim_y(SpfftConstPlanR2CFloat plan, int32_t* dim_y) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_y, "dim_y");
-    *dim_y = plan->plan.dim_y();
-  });
+  return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
 SpfftError spfft_plan_r2c_float_dim_z(SpfftConstPlanR2CFloat plan, int32_t* dim_z) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z, "dim_z");
-    *dim_z = plan->plan.dim_z();
-  });
+  return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
 SpfftError spfft_plan_r2c_float_dim_z_local(SpfftConstPlanR2CFloat plan, int32_t* dim_z_local) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z_local, "dim_z_local");
-    *dim_z_local = plan->plan.dim_z_local();
-  });
+  return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
 SpfftError spfft_plan_r2c_float_local_z_offset(SpfftConstPlanR2CFloat plan,
                                                int32_t* local_z_offset) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(local_z_offset, "local_z_offset");
-    *local_z_offset = plan->plan.local_z_offset();
-  });
+  return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
 SpfftError spfft_plan_r2c_float_num_local_elements(SpfftConstPlanR2CFloat plan,
                                                    int32_t* num_local_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_local_elements, "num_local_elements");
-    *num_local_elements = plan->plan.num_local_elements();
-  });
+  return query_impl(plan, num_local_elements, "num_local_elements",
+                    &decltype(plan->plan)::num_local_elements);
 }
 
 SpfftError spfft_plan_r2c_float_num_global_elements(SpfftConstPlanR2CFloat plan,
                                                     int64_t* num_global_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_global_elements, "num_global_elements");
-    *num_global_elements = plan->plan.num_global_elements();
-  });
+  return query_impl(plan, num_global_elements, "num_global_elements",
+                    &decltype(plan->plan)::num_global_elements);
 }
 
 SpfftError spfft_plan_r2c_float_dense_buffer_size(SpfftConstPlanR2CFloat plan,
                                                   size_t* dense_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dense_buffer_size, "dense_buffer_size");
-    *dense_buffer_size = plan->plan.dense_buffer_size();
-  });
+  return query_impl(plan, dense_buffer_size, "dense_buffer_size",
+                    &decltype(plan->plan)::dense_buffer_size);
 }
 
 SpfftError spfft_plan_r2c_float_sparse_buffer_size(SpfftConstPlanR2CFloat plan,
                                                    size_t* sparse_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(sparse_buffer_size, "sparse_buffer_size");
-    *sparse_buffer_size = plan->plan.sparse_buffer_size();
-  });
+  return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
+                    &decltype(plan->plan)::sparse_buffer_size);
 }
 
 SpfftError spfft_plan_r2c_float_processing_unit(SpfftConstPlanR2CFloat plan,
                                                 SpfftProcessingUnit* pu) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(pu, "pu");
-    *pu = static_cast<SpfftProcessingUnit>(plan->plan.processing_unit());
-  });
+  return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
 SpfftError spfft_plan_r2c_float_num_threads(SpfftConstPlanR2CFloat plan, int32_t* num_threads) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_threads, "num_threads");
-    *num_threads = plan->plan.num_threads();
-  });
+  return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
 SpfftError spfft_plan_r2c_float_communicator(SpfftConstPlanR2CFloat plan, SpfftComm* comm,
@@ -839,122 +706,70 @@ SpfftError spfft_plan_r2c_double_destroy(SpfftPlanR2CDouble plan) {
 
 SpfftError spfft_plan_r2c_double_backward(SpfftPlanR2CDouble plan, const double* input,
                                           double* output, SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.backward(reinterpret_cast<const std::complex<double>*>(input), output,
-                        static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
 SpfftError spfft_plan_r2c_double_forward(SpfftPlanR2CDouble plan, const double* input,
                                          double* output, SpfftScalingType scaling) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    plan->plan.forward(input, reinterpret_cast<std::complex<double>*>(output),
-                       static_cast<spfft::ScalingType>(scaling));
-  });
+  return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
 SpfftError spfft_plan_r2c_double_batch_size(SpfftConstPlanR2CDouble plan, int32_t* batch_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(batch_size, "batch_size");
-    *batch_size = plan->plan.batch_size();
-  });
+  return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
 SpfftError spfft_plan_r2c_double_dim_x(SpfftConstPlanR2CDouble plan, int32_t* dim_x) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_x, "dim_x");
-    *dim_x = plan->plan.dim_x();
-  });
+  return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
 SpfftError spfft_plan_r2c_double_dim_y(SpfftConstPlanR2CDouble plan, int32_t* dim_y) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_y, "dim_y");
-    *dim_y = plan->plan.dim_y();
-  });
+  return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
 SpfftError spfft_plan_r2c_double_dim_z(SpfftConstPlanR2CDouble plan, int32_t* dim_z) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z, "dim_z");
-    *dim_z = plan->plan.dim_z();
-  });
+  return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
 SpfftError spfft_plan_r2c_double_dim_z_local(SpfftConstPlanR2CDouble plan, int32_t* dim_z_local) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dim_z_local, "dim_z_local");
-    *dim_z_local = plan->plan.dim_z_local();
-  });
+  return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
 SpfftError spfft_plan_r2c_double_local_z_offset(SpfftConstPlanR2CDouble plan,
                                                 int32_t* local_z_offset) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(local_z_offset, "local_z_offset");
-    *local_z_offset = plan->plan.local_z_offset();
-  });
+  return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
 SpfftError spfft_plan_r2c_double_num_local_elements(SpfftConstPlanR2CDouble plan,
                                                     int32_t* num_local_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_local_elements, "num_local_elements");
-    *num_local_elements = plan->plan.num_local_elements();
-  });
+  return query_impl(plan, num_local_elements, "num_local_elements",
+                    &decltype(plan->plan)::num_local_elements);
 }
 
 SpfftError spfft_plan_r2c_double_num_global_elements(SpfftConstPlanR2CDouble plan,
                                                      int64_t* num_global_elements) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_global_elements, "num_global_elements");
-    *num_global_elements = plan->plan.num_global_elements();
-  });
+  return query_impl(plan, num_global_elements, "num_global_elements",
+                    &decltype(plan->plan)::num_global_elements);
 }
 
 SpfftError spfft_plan_r2c_double_dense_buffer_size(SpfftConstPlanR2CDouble plan,
                                                    size_t* dense_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(dense_buffer_size, "dense_buffer_size");
-    *dense_buffer_size = plan->plan.dense_buffer_size();
-  });
+  return query_impl(plan, dense_buffer_size, "dense_buffer_size",
+                    &decltype(plan->plan)::dense_buffer_size);
 }
 
 SpfftError spfft_plan_r2c_double_sparse_buffer_size(SpfftConstPlanR2CDouble plan,
                                                     size_t* sparse_buffer_size) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(sparse_buffer_size, "sparse_buffer_size");
-    *sparse_buffer_size = plan->plan.sparse_buffer_size();
-  });
+  return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
+                    &decltype(plan->plan)::sparse_buffer_size);
 }
 
 SpfftError spfft_plan_r2c_double_processing_unit(SpfftConstPlanR2CDouble plan,
                                                  SpfftProcessingUnit* pu) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(pu, "pu");
-    *pu = static_cast<SpfftProcessingUnit>(plan->plan.processing_unit());
-  });
+  return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
 SpfftError spfft_plan_r2c_double_num_threads(SpfftConstPlanR2CDouble plan, int32_t* num_threads) {
-  return run_c_api([&] {
-    require_non_null(plan, "plan");
-    require_non_null(num_threads, "num_threads");
-    *num_threads = plan->plan.num_threads();
-  });
+  return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
 SpfftError spfft_plan_r2c_double_communicator(SpfftConstPlanR2CDouble plan, SpfftComm* comm,

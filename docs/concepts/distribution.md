@@ -70,6 +70,11 @@ MPI therefore fail at compile time.
 
 ## Errors on one rank
 
+Distributed C++ plans require an explicit `spfft::Options` argument. Prepare it and the local
+indices before calling the constructor. If preparation fails on any rank, the application must
+coordinate that failure so that no rank enters the constructor alone. SpFFT's collective error
+handling begins when all ranks enter the constructor.
+
 If plan creation or a transform fails on one rank, it fails on **all** ranks, so no rank is left
 waiting in a collective call. The failing rank throws its own error; the other ranks throw an
 error of the same type that names the failing rank. In the C API all ranks return the same error

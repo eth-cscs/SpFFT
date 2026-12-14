@@ -37,6 +37,9 @@ FFT grid, and a sparse transform skips the work on the columns that are all zero
 
 ## Example
 
+Both local and distributed C++ plans require an explicit `spfft::Options` argument.
+A default-constructed object selects the execution backend automatically.
+
 ```cpp
 #include <spfft/spfft.hpp>
 
@@ -55,8 +58,7 @@ int main() {
         if (x * x + y * y + z * z <= radius * radius) indices.insert(indices.end(), {x, y, z});
 
   // Runs on the GPU if the build supports it and one is available, otherwise on the host.
-  spfft::Options opts;
-  opts.set_processing_unit(spfft::ProcessingUnit::Auto);
+  const spfft::Options opts;
 
   spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
 
@@ -148,12 +150,15 @@ A distributed plan takes a communicator and the local part of both domains:
 #include <spfft/spfft.hpp>
 
 auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);  // duplicates the communicator
-spfft::PlanC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_indices);
+const spfft::Options opts;
+spfft::PlanC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_indices, opts);
 plan.backward(freq.data(), slab.data());  // collective
 ```
 
-SpFFT does not redistribute data: you choose both splits. Plan creation and transforms are
-collective. All SpFFT objects holding a communicator must be destroyed before `MPI_Finalize()`.
+Prepare the options and local indices on every rank before entering the collective constructor.
+
+You choose both data splits. Plan creation and transforms are collective. Destroy all SpFFT
+objects holding a communicator before `MPI_Finalize()`.
 
 ## Requirements
 

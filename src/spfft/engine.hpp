@@ -17,6 +17,7 @@
 #include "spfft/gpu/engine.hpp"
 #endif
 
+#include <memory>
 #include <new>
 #include <utility>
 #include <variant>
@@ -89,25 +90,29 @@ template <SupportedFloat T, bool R2C, typename... Args>
   return make_selected_engine<T, R2C>(gpu, opts, std::forward<Args>(args)...);
 }
 
-// Distributed plans: the selection fails on all ranks if it fails on any, or if the ranks select
-// incompatible plans (their exchanges differ), before the collective calls of the engine
-// construction.
-template <SupportedFloat T, bool R2C, typename... Args>
-[[nodiscard]] Engine<T, R2C> make_engine(const Options& opts, const Communicator& comm,
-                                         Args&&... args) {
-  bool gpu = false;
+// Complete collective setup before allocating the plan and constructing either backend.
+// The final agreement covers all remaining local allocations, including the outer Impl.
+template <typename Impl, SupportedFloat T, bool R2C, typename... Args>
+[[nodiscard]] std::unique_ptr<Impl> make_distributed_impl(const Options& opts,
+                                                          const Communicator& comm,
+                                                          Args&&... args) {
 #ifdef SPFFT_MPI
   RankAgreement agreement(Access::impl(comm)->comm, "Distributed plan creation");
+#else
+  RankAgreement agreement;
+#endif
+  bool gpu = false;
   agreement.run([&] { gpu = select_gpu(opts); });
   // Compare all three properties in the existing collective, before interpreting stick keys.
   const int plan_type = (gpu ? 1 : 0) | (R2C ? 2 : 0) | (std::same_as<T, double> ? 4 : 0);
   agreement.expect_equal(
       plan_type, "SpFFT: Processing unit, transform type or precision differs between MPI ranks");
   agreement.agree();
-#else
-  gpu = select_gpu(opts);
-#endif
-  return make_selected_engine<T, R2C>(gpu, opts, comm, std::forward<Args>(args)...);
+  auto setup = PlanSetup::make_distributed(R2C, comm, std::forward<Args>(args)...);
+  std::unique_ptr<Impl> impl;
+  agreement.run([&] { impl = std::make_unique<Impl>(gpu, opts, std::move(setup)); });
+  agreement.agree();
+  return impl;
 }
 
 }  // namespace detail
@@ -118,6 +123,9 @@ struct PlanC2C<T>::Impl {
   explicit Impl(const Options& opts, Args&&... args)
       : engine(detail::make_engine<T, false>(opts, std::forward<Args>(args)...)) {}
 
+  Impl(bool gpu, const Options& opts, detail::PlanSetup setup)
+      : engine(detail::make_selected_engine<T, false>(gpu, opts, std::move(setup))) {}
+
   detail::Engine<T, false> engine;
 };
 
@@ -126,6 +134,9 @@ struct PlanR2C<T>::Impl {
   template <typename... Args>
   explicit Impl(const Options& opts, Args&&... args)
       : engine(detail::make_engine<T, true>(opts, std::forward<Args>(args)...)) {}
+
+  Impl(bool gpu, const Options& opts, detail::PlanSetup setup)
+      : engine(detail::make_selected_engine<T, true>(gpu, opts, std::move(setup))) {}
 
   detail::Engine<T, true> engine;
 };

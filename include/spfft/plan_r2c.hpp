@@ -129,7 +129,8 @@ public:
    * @param indices    Sparse frequency-domain indices as contiguous `(x, y, z)` triplets (may be
    *                   empty), with `x in [0, dim_x / 2]`. The number of elements is
    *                   `indices.size() / 3`.
-   * @param opts       Execution options.
+   * @param opts       Required execution options. Pass a default-constructed @c Options object
+   *                   to use the standard settings.
    * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
    *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, or
    *                             if duplicate triplets are provided.
@@ -140,7 +141,7 @@ public:
    * @throws GPUFFTError         If GPU FFT plan creation fails.
    */
   PlanR2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          std::span<const IntType> indices, const Options& opts = Options());
+          std::span<const IntType> indices, const Options& opts);
 
   /**
    * @brief Create a distributed (MPI) real-to-complex plan.
@@ -164,7 +165,8 @@ public:
    * @param indices     Sparse frequency-domain indices on this rank as contiguous `(x, y, z)`
    *                    triplets (may be empty), with `x in [0, dim_x / 2]`. The number of local
    *                    elements is `indices.size() / 3`.
-   * @param opts        Execution options.
+   * @param opts        Required execution options. Prepare them on each rank before entering
+   *                    the collective constructor. The caller handles argument preparation errors.
    * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
    *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, if
    *                             duplicate triplets are provided, or if an `(x, y)` column is split
@@ -177,7 +179,7 @@ public:
    * @throws GPUFFTError         If GPU FFT plan creation fails.
    */
   PlanR2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          IntType dim_z_local, std::span<const IntType> indices, const Options& opts = Options());
+          IntType dim_z_local, std::span<const IntType> indices, const Options& opts);
 
   ~PlanR2C();
 

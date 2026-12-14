@@ -83,8 +83,9 @@ Each plan type has two constructors:
 - **Distributed plans** take a `spfft::Communicator` and split the grid over MPI ranks. See
   [MPI distribution](distribution.md).
 
-Both execute on the host or on a GPU, depending on the `spfft::Options` they are created with. See
-[GPU execution](gpu.md).
+Both constructors require a `spfft::Options` argument. Pass a default-constructed object to
+select a GPU when the build supports it and one is available, or the host otherwise.
+See [GPU execution](gpu.md).
 
 ## Rules for executing transforms
 

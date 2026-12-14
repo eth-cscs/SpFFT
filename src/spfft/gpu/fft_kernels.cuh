@@ -217,7 +217,7 @@ struct Line {
   __device__ long long frequency_index(int i) {
     if constexpr (Axis == 2) {
       if (ranges) {
-        const int* r = map + 3 * line;
+        const int* r = map + 3LL * line;
         if (i >= r[0] && i < r[1]) {
           return -1;
         }
@@ -226,17 +226,17 @@ struct Line {
       return map[(long long)line * N + i];
     } else if constexpr (Axis == 1) {
       if (ranges) {
-        const int* r = map + 3 * line;
+        const int* r = map + 3LL * line;
         if (i >= r[0] && i < r[1]) {
           return -1;
         }
         return ((long long)plane_index * ny + i) * dim_x + r[2];
       }
-      const int m = map[i * nx + line];
+      const int m = map[(long long)i * nx + line];
       if (!pitch && m >= 0) {
         // MPI blocks are plane-major, with a different stride per sender. A negative stride marks
         // the conjugate of the mirrored y frequency (R2C).
-        const int step = map[(ny + 1 + i) * nx + line];
+        const int step = map[y_step_offset(nx, ny, i, line)];
         if (step < 0) {
           return -2LL - m + (long long)plane_index * step;
         }
@@ -258,7 +258,7 @@ struct Line {
       }
       return (long long)i * ns + line;
     } else if constexpr (Axis == 1) {
-      const int x = ranges ? map[3 * line + 2] : map[ny * nx + line];
+      const int x = ranges ? map[3LL * line + 2] : map[(long long)ny * nx + line];
       return ((long long)plane_index * ny + i) * dim_x + x;
     } else {
       return (long long)line * N + i;

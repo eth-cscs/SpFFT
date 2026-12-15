@@ -20,8 +20,12 @@ struct SimdFftExec {
     if (!plan.is_bluestein()) {
       return Stockham<T>::template execute_stockham_packed<Sign>(plan, buf0, buf1);
     }
+    if (plan.is_split_bluestein()) {
+      Bluestein<T>::template stage0_packed<Sign>(plan, buf0, buf1);
+      return Stockham<T>::template execute_stages_packed<Sign>(plan.outer_stages(), buf1, buf0);
+    }
     const std::size_t n = static_cast<std::size_t>(plan.length());
-    const std::size_t m = static_cast<std::size_t>(plan.scratch_length());
+    const std::size_t m = static_cast<std::size_t>(plan.bluestein_padded_length());
     const T* cr = plan.chirp_r().data();
     const T* ci = plan.chirp_i().data();
     for (std::size_t j = 0; j < n; ++j) {
@@ -53,8 +57,14 @@ struct SimdFftExec {
       return;
     }
     if (plan.is_bluestein()) {
+      if (plan.is_split_bluestein()) {
+        Bluestein<T>::template stage0_strided<Sign, PrefetchIn>(plan, in, in_stride, buf0, buf1);
+        Stockham<T>::template execute_stages_to_strided<Sign, StreamOut>(plan.outer_stages(), buf1,
+                                                                         buf0, out, out_stride);
+        return;
+      }
       const std::size_t n = static_cast<std::size_t>(plan.length());
-      const std::size_t m = static_cast<std::size_t>(plan.scratch_length());
+      const std::size_t m = static_cast<std::size_t>(plan.bluestein_padded_length());
       const T* cr = plan.chirp_r().data();
       const T* ci = plan.chirp_i().data();
       for (std::size_t j = 0; j < n; ++j) {
@@ -111,8 +121,14 @@ struct SimdFftExec {
       return;
     }
     if (plan.is_bluestein()) {
+      if (plan.is_split_bluestein()) {
+        Bluestein<T>::template stage0_packed<Sign>(plan, buf0, buf1);
+        Stockham<T>::template execute_stages_to_strided<Sign, StreamOut>(plan.outer_stages(), buf1,
+                                                                         buf0, out, out_stride);
+        return;
+      }
       const std::size_t n = static_cast<std::size_t>(plan.length());
-      const std::size_t m = static_cast<std::size_t>(plan.scratch_length());
+      const std::size_t m = static_cast<std::size_t>(plan.bluestein_padded_length());
       const T* cr = plan.chirp_r().data();
       const T* ci = plan.chirp_i().data();
       for (std::size_t j = 0; j < n; ++j) {
@@ -164,8 +180,12 @@ struct SimdFftExec {
       return buf0;
     }
     if (plan.is_bluestein()) {
+      if (plan.is_split_bluestein()) {
+        Bluestein<T>::template stage0_strided<Sign, PrefetchIn>(plan, in, in_stride, buf0, buf1);
+        return Stockham<T>::template execute_stages_packed<Sign>(plan.outer_stages(), buf1, buf0);
+      }
       const std::size_t n = static_cast<std::size_t>(plan.length());
-      const std::size_t m = static_cast<std::size_t>(plan.scratch_length());
+      const std::size_t m = static_cast<std::size_t>(plan.bluestein_padded_length());
       const T* cr = plan.chirp_r().data();
       const T* ci = plan.chirp_i().data();
       for (std::size_t j = 0; j < n; ++j) {

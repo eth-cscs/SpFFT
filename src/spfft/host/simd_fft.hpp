@@ -131,21 +131,28 @@ inline void next_smooth_rec(std::int64_t value, int prime_idx, std::int64_t mini
   return static_cast<IntType>(best);
 }
 
-[[nodiscard]] inline bool is_smooth_2357(IntType n) noexcept {
-  if (n < 1) return false;
+[[nodiscard]] inline IntType extract_smooth_factor(IntType n) noexcept {
+  if (n < 1) return 1;
   IntType rem = n;
-  for (int p : {2, 3, 5, 7}) {
+  for (int p : {2, 3, 5, 7, 11, 13, 17, 19}) {
     while (rem % p == 0) rem /= p;
   }
-  return rem == 1;
+  return n / rem;
 }
 
 template <SupportedFloat T>
-inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType n, bool allow_radix16) {
+inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType factor_n, bool allow_radix16,
+                                                          int initial_s = 1) {
   std::vector<SimdFftStage<T>> stages;
-  if (n <= 1) return stages;
-  IntType rem = n;
+  if (factor_n <= 1) return stages;
+  IntType rem = factor_n;
   std::vector<int> radices;
+  for (int p : {19, 17, 13, 11}) {
+    while (rem % p == 0) {
+      radices.push_back(p);
+      rem /= p;
+    }
+  }
   if (allow_radix16) {
     while (rem % 16 == 0) {
       radices.push_back(16);
@@ -230,9 +237,10 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType n, bool allow_
   // Largest radix first: stage 0 has s = 1 (twiddle-free), saving the most twiddle multiplies.
   std::sort(radices.begin(), radices.end(), std::greater<int>());
 
-  int s = 1;
+  int s = initial_s;
+  const IntType total_n = factor_n * static_cast<IntType>(initial_s);
   for (int r : radices) {
-    const int m = static_cast<int>(n) / (r * s);
+    const int m = static_cast<int>(total_n) / (r * s);
     SimdFftStage<T> st{r, s, m, {}, {}};
     if (s > 1) {
       const std::size_t count = static_cast<std::size_t>((r - 1) * s);
@@ -319,8 +327,9 @@ inline void execute_stockham_setup_fwd(const std::vector<SimdFftStage<double>>& 
 }  // namespace fft_plan_detail
 
 // Target-independent factorization and twiddle tables for any 1D complex FFT length (n >= 1):
-// direct mixed-radix Stockham for 2-3-5-7 smooth lengths, and Bluestein's chirp-z algorithm
-// backed by a smooth Stockham transform of length M >= 2n - 1 for all other lengths.
+// direct mixed-radix Stockham for lengths with prime factors up to 19, and Bluestein's chirp-z
+// algorithm for any remaining non-smooth cofactor (split via Cooley-Tukey when smooth factors are
+// present).
 template <SupportedFloat T>
 class SimdFftPlanData {
 public:
@@ -328,29 +337,36 @@ public:
 
   explicit SimdFftPlanData(IntType n) : n_(n) {
     if (n_ <= 1) return;
-    if (fft_plan_detail::is_smooth_2357(n_)) {
+    const IntType smooth = fft_plan_detail::extract_smooth_factor(n_);
+    if (smooth == n_) {
       stages_ = fft_plan_detail::build_stockham_stages<T>(n_, simd_allow_radix16());
       return;
     }
 
-    // Bluestein's algorithm for lengths with prime factors > 7.
-    m_ = fft_plan_detail::next_smooth_length(2LL * static_cast<std::int64_t>(n_) - 1);
+    // Bluestein's algorithm for the non-smooth cofactor p_ = n_ / smooth. When smooth > 1,
+    // p_-point Bluesteins form stage 0 and standard Stockham stages complete the remaining factor.
+    p_ = n_ / smooth;
+    m_ = fft_plan_detail::next_smooth_length(2LL * static_cast<std::int64_t>(p_) - 1);
     stages_ = fft_plan_detail::build_stockham_stages<T>(m_, simd_allow_radix16());
+    if (smooth > 1) {
+      outer_stages_ = fft_plan_detail::build_stockham_stages<T>(smooth, simd_allow_radix16(),
+                                                                static_cast<int>(p_));
+    }
 
-    const std::size_t nu = static_cast<std::size_t>(n_);
+    const std::size_t pu = static_cast<std::size_t>(p_);
     const std::size_t mu = static_cast<std::size_t>(m_);
-    chirp_r_.resize(nu);
-    chirp_i_.resize(nu);
+    chirp_r_.resize(pu);
+    chirp_i_.resize(pu);
     spec_r_.resize(mu);
     spec_i_.resize(mu);
 
-    // Compute chirp b[j] = exp(+i * pi * j^2 / n) and kernel h[j] = conj(b[j]) in double precision.
+    // Compute chirp b[j] = exp(+i * pi * j^2 / p) and kernel h[j] = conj(b[j]) in double precision.
     std::vector<std::complex<double>> h(mu, std::complex<double>{0.0, 0.0});
-    const std::uint64_t two_n = 2ULL * static_cast<std::uint64_t>(n_);
-    for (std::size_t j = 0; j < nu; ++j) {
+    const std::uint64_t two_p = 2ULL * static_cast<std::uint64_t>(p_);
+    for (std::size_t j = 0; j < pu; ++j) {
       const std::uint64_t j2 =
-          (static_cast<std::uint64_t>(j) * static_cast<std::uint64_t>(j)) % two_n;
-      const double ang = std::numbers::pi * static_cast<double>(j2) / static_cast<double>(n_);
+          (static_cast<std::uint64_t>(j) * static_cast<std::uint64_t>(j)) % two_p;
+      const double ang = std::numbers::pi * static_cast<double>(j2) / static_cast<double>(p_);
       const double cr = std::cos(ang);
       const double ci = std::sin(ang);
       chirp_r_[j] = static_cast<T>(cr);
@@ -374,9 +390,18 @@ public:
 
   [[nodiscard]] bool valid() const noexcept { return n_ >= 1; }
   [[nodiscard]] bool is_bluestein() const noexcept { return m_ > 0; }
+  [[nodiscard]] bool is_split_bluestein() const noexcept { return !outer_stages_.empty(); }
   [[nodiscard]] IntType length() const noexcept { return n_; }
-  [[nodiscard]] IntType scratch_length() const noexcept { return m_ > 0 ? m_ : n_; }
+  [[nodiscard]] IntType bluestein_length() const noexcept { return p_; }
+  [[nodiscard]] IntType bluestein_padded_length() const noexcept { return m_; }
+  [[nodiscard]] IntType scratch_length() const noexcept {
+    if (!outer_stages_.empty()) return n_ + m_;
+    return m_ > 0 ? m_ : n_;
+  }
   [[nodiscard]] std::span<const SimdFftStage<T>> stages() const noexcept { return stages_; }
+  [[nodiscard]] std::span<const SimdFftStage<T>> outer_stages() const noexcept {
+    return outer_stages_;
+  }
   [[nodiscard]] std::span<const T> chirp_r() const noexcept { return chirp_r_; }
   [[nodiscard]] std::span<const T> chirp_i() const noexcept { return chirp_i_; }
   [[nodiscard]] std::span<const T> spec_r() const noexcept { return spec_r_; }
@@ -384,8 +409,10 @@ public:
 
 private:
   IntType n_ = 0;
-  IntType m_ = 0;  // 0 for direct Stockham; padded smooth length M >= 2n - 1 for Bluestein.
+  IntType p_ = 0;  // 0 for direct Stockham; non-smooth Bluestein core length otherwise.
+  IntType m_ = 0;  // 0 for direct Stockham; padded smooth length M >= 2p - 1 for Bluestein.
   std::vector<SimdFftStage<T>> stages_;
+  std::vector<SimdFftStage<T>> outer_stages_;
   std::vector<T> chirp_r_;
   std::vector<T> chirp_i_;
   std::vector<T> spec_r_;

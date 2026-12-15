@@ -249,6 +249,115 @@ HWY_INLINE void r16(Vec x[16]) noexcept {
   x[15] = d3;
 }
 
+template <int R>
+struct OddDftCoeffs;
+
+template <>
+struct OddDftCoeffs<11> {
+  static constexpr double kCos[5] = {
+      0.84125353283118121,  0.41541501300188644,  -0.142314838273285,
+      -0.65486073394528499, -0.95949297361449737,
+  };
+  static constexpr double kSin[5] = {
+      0.54064081745559756, 0.90963199535451833, 0.9898214418809328,
+      0.75574957435425827, 0.28173255684142967,
+  };
+};
+
+template <>
+struct OddDftCoeffs<13> {
+  static constexpr double kCos[6] = {
+      0.88545602565320991,  0.56806474673115592,  0.12053668025532301,
+      -0.35460488704253545, -0.74851074817110119, -0.97094181742605201,
+  };
+  static constexpr double kSin[6] = {
+      0.46472317204376851, 0.82298386589365635, 0.99270887409805397,
+      0.93501624268541483, 0.66312265824079519, 0.23931566428755768,
+  };
+};
+
+template <>
+struct OddDftCoeffs<17> {
+  static constexpr double kCos[8] = {
+      0.93247222940435581,  0.73900891722065909,  0.44573835577653831,  0.092268359463302016,
+      -0.27366299007208289, -0.60263463637925629, -0.85021713572961399, -0.98297309968390179,
+  };
+  static constexpr double kSin[8] = {
+      0.36124166618715292, 0.67369564364655721, 0.89516329135506234, 0.99573417629503447,
+      0.96182564317281904, 0.7980172272802396,  0.52643216287735606, 0.18374951781657037,
+  };
+};
+
+template <>
+struct OddDftCoeffs<19> {
+  static constexpr double kCos[9] = {
+      0.94581724170063464,  0.78914050939639357,   0.54694815812242692,
+      0.24548548714079924,  -0.082579345472332269, -0.40169542465296942,
+      -0.67728157162574087, -0.87947375120648896,  -0.98636130340272232,
+  };
+  static constexpr double kSin[9] = {
+      0.32469946920468346, 0.61421271268966782, 0.83716647826252855,
+      0.96940026593933037, 0.99658449300666985, 0.9157733266550574,
+      0.73572391067313181, 0.47594739303707367, 0.16459459028073403,
+  };
+};
+
+// Conjugate-symmetric odd prime DFT butterfly. Pairing j with R - j halves the matrix dimension,
+// and subtracting the last cosine weight eliminates one FMA per output pair.
+template <typename Vec, int R, int Sign>
+HWY_INLINE void r_odd(Vec x[R]) noexcept {
+  using T = typename Vec::Scalar;
+  constexpr int H = R / 2;
+  Vec s[H];
+  Vec d[H];
+  s[0] = x[1] + x[R - 1];
+  d[0] = (x[1] - x[R - 1]).swap_ri();
+  Vec sum = s[0];
+  for (int j = 1; j < H; ++j) {
+    s[j] = x[j + 1] + x[R - 1 - j];
+    d[j] = (x[j + 1] - x[R - 1 - j]).swap_ri();
+    sum = sum + s[j];
+  }
+  constexpr double base = OddDftCoeffs<R>::kCos[H - 1];
+  const Vec common = Vec::fmadd(Vec::set1(static_cast<T>(base)), sum, x[0]);
+  x[0] = x[0] + sum;
+
+  Vec vs[H];
+  for (int h = 0; h < H; ++h) {
+    vs[h] = Vec::set_alt(static_cast<T>(Sign * OddDftCoeffs<R>::kSin[h]));
+  }
+
+  [&]<std::size_t... Ks>(std::index_sequence<Ks...>) {
+    (([&] {
+       constexpr int k = static_cast<int>(Ks) + 1;
+       Vec p = common;
+       Vec q = d[0] * vs[k - 1];
+       [&]<std::size_t... Js>(std::index_sequence<Js...>) {
+         (([&] {
+            constexpr int j = static_cast<int>(Js) + 1;
+            constexpr int u = (j * k) % R;
+            constexpr int h = (u > H) ? (R - u) : u;
+            if constexpr (h != H) {
+              constexpr T cw = static_cast<T>(OddDftCoeffs<R>::kCos[h - 1] - base);
+              p = Vec::fmadd(Vec::set1(cw), s[j - 1], p);
+            }
+            if constexpr (j > 1) {
+              if constexpr (u > H) {
+                q = Vec::fnmadd(d[j - 1], vs[h - 1], q);
+              } else {
+                q = Vec::fmadd(d[j - 1], vs[h - 1], q);
+              }
+            }
+          }()),
+          ...);
+       }(std::make_index_sequence<H>{});
+       x[k] = p + q;
+       x[R - k] = p - q;
+     }()),
+     ...);
+  }(std::make_index_sequence<H>{});
+}
+
 template <typename Vec, int R, int Sign>
 HWY_INLINE void apply(Vec x[R]) noexcept {
   if constexpr (R == 2) {
@@ -269,6 +378,8 @@ HWY_INLINE void apply(Vec x[R]) noexcept {
     r9<Vec, Sign>(x);
   } else if constexpr (R == 10) {
     r10<Vec, Sign>(x);
+  } else if constexpr (R == 11 || R == 13 || R == 17 || R == 19) {
+    r_odd<Vec, R, Sign>(x);
   } else if constexpr (R == 16) {
     r16<Vec, Sign>(x);
   }

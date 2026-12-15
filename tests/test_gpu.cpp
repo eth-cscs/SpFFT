@@ -774,6 +774,8 @@ TYPED_TEST(GpuTransformTest, R2CPairedConvolutionRows) {
   // Odd row counts leave one row unpaired. Cover a full spectrum including Nyquist,
   // a sparse in-place inverse, and an odd prime length.
   verify_gpu_r2c_case<TypeParam>(1, 194, 3, 3, 1.5, true, true, false, true, false, true, true);
+  // FP64 CUDA uses different convolution lengths in the two directions at 314.
+  verify_gpu_r2c_case<TypeParam>(1, 314, 3, 5, 0.5, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 526, 3, 5, 0.5, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 131, 3, 3, 0.5, true, true, false, true, false, true, true);
 }

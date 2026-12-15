@@ -146,9 +146,14 @@ struct Geometry {
     return first >= 11 ? n / first : radix * threads_per_line(n / radix);
   }
 
-  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix = 1,
-                                  bool rader = false)
+  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes)
+      : Geometry(axis, n, complex_bytes, 1, n) {}
+
+  // The FFT tile is shorter than the transform for Rader and longer for Bluestein.
+  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix,
+                                  int transform_length)
       : threads(convolution_threads(n, radix)), batch(1) {
+    const bool rader = n < transform_length;
     // With n / 11 threads, a radix-8 stage would leave its second group of lanes
     // three-eighths full. With a radix-5 stage, both counts leave partial groups,
     // and n / 11 was faster backward on a GH200 (880 = 11 x 8 x 5 x 2).
@@ -158,7 +163,7 @@ struct Geometry {
 #ifndef __HIP_PLATFORM_AMD__
     // For 31 x 16 and 31 x 32, one thread per radix-31 butterfly keeps the
     // expensive first stage full and avoids register spills in large FP64 blocks.
-    if (complex_bytes == 16 && radix == 1 && !rader && (n == 31 * 16 || n == 31 * 32)) {
+    if (radix == 1 && !rader && (n == 31 * 16 || n == 31 * 32)) {
       threads = n / 31;
     }
 #endif
@@ -203,6 +208,12 @@ struct Geometry {
     // AMD GPUs (128-byte cache lines): 128 bytes for y, eight values for z.
     const int min_row_bytes = axis == 1 ? 128 : 8 * complex_bytes;
 #else
+    // Two 81-thread lines improve occupancy for length-729 Bluestein tiles
+    // on GH200. Direct FP32 inverse transforms benefit from the wider batch.
+    if (axis != 0 && n == 729 && (complex_bytes == 16 || n > transform_length)) {
+      batch = 2;
+      return;
+    }
     constexpr int min_row_bytes = 64;
 #endif
     // Each Rader subtransform saves x[0] and the DC value alongside the tile.

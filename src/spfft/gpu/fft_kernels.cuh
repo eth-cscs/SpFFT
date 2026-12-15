@@ -597,10 +597,10 @@ __global__ void __launch_bounds__(
 template <class C, int Axis, int N, int M, int D, bool Forward = false, bool IsReal = false,
           bool Multiply = false, bool PairRows = false>
 __global__ void __launch_bounds__(
-    Geometry(Axis, M, sizeof(C), D, M < N).threads* Geometry(Axis, M, sizeof(C), D, M < N).batch)
+    Geometry(Axis, M, sizeof(C), D, N).threads* Geometry(Axis, M, sizeof(C), D, N).batch)
     convolution(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(Axis, M, sizeof(C), D, M < N);
+  constexpr Geometry geometry(Axis, M, sizeof(C), D, N);
   constexpr int Threads = geometry.threads, Batch = geometry.batch;
   constexpr bool Rader = M < N;
   constexpr int P = N / D, L = M / D;

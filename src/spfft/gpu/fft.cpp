@@ -139,7 +139,8 @@ struct FftLength {
   int generator = 0;  // Primitive root modulo N / radix for Rader, zero otherwise.
 };
 
-FftLength plan_length(int n, bool multi, int padded) {
+FftLength plan_length(int n, bool multi, int padded, [[maybe_unused]] bool fp64,
+                      [[maybe_unused]] bool forward) {
   // Keep the original padding for short lines and for the multi-block kernels.
   if (padded == n || multi || n < 64) return {padded};
   if (padded > gpu_fft::max_convolution_tile) {
@@ -154,6 +155,15 @@ FftLength plan_length(int n, bool multi, int padded) {
   // At 2 x 47, split Rader has just four threads per line doing radix-23
   // butterflies. Three radix-6 stages keep 36 threads busy on the GH200.
   if (n == 2 * 47) return {6 * 6 * 6};
+
+#ifdef SPFFT_CUDA
+  // On GH200, uniform Bluestein stages avoid two radix-13 Rader convolutions.
+  // At 314, keep Rader backward where sparse loads make it faster.
+  if (fp64 && n == 2 * 131) return {625};
+  if (fp64 && forward && n == 2 * 157) return {729};
+  // A single power-of-two convolution avoids merging six length-336 transforms.
+  if (n == 6 * 167) return {2048};
+#endif
 
   // Take the entire smooth cofactor, including factors larger than a single
   // butterfly. The remaining P must be prime and P-1 directly transformable.
@@ -665,7 +675,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     for (int a = 0; a < 3; ++a) {
       const int n = dims[a];
       const bool multi = needs_multi_block(lengths[a]);
-      const auto plan = plan_length(n, multi, lengths[a]);
+      const auto plan = plan_length(n, multi, lengths[a], fp64, forward);
       const int length = plan.length;
       const int radix = plan.radix;
       const bool rader = plan.generator != 0;
@@ -740,7 +750,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                                           static_cast<int>(budget / complex_bytes / per_line)));
         scratch_size = std::max(scratch_size, per_line * static_cast<std::size_t>(pass.batch));
       } else {
-        const Geometry geometry(a, length, bytes, radix, rader);
+        const Geometry geometry(a, length, bytes, radix, n);
         if (plane_grid) {
           pass.planes = planes;
         }

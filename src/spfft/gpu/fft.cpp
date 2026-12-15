@@ -151,6 +151,10 @@ FftLength plan_length(int n, bool multi, int padded) {
     return {padded};
   }
 
+  // At 2 x 47, split Rader has just four threads per line doing radix-23
+  // butterflies. Three radix-6 stages keep 36 threads busy on the GH200.
+  if (n == 2 * 47) return {6 * 6 * 6};
+
   // Take the entire smooth cofactor, including factors larger than a single
   // butterfly. The remaining P must be prime and P-1 directly transformable.
   const int p = Factors(n).remainder;
@@ -740,7 +744,6 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         if (plane_grid) {
           pass.planes = planes;
         }
-        pass.blocks = (pass.transforms(num_lines) + geometry.batch - 1) / geometry.batch;
         pass.threads = geometry.threads * geometry.batch;
         // The y pass, and the Stockham kernels of the forward z pass, interleave their lines in
         // shared memory; the others store them one after the other, padded (line_stride()).
@@ -749,6 +752,17 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                          : interleaved ? length
                                        : gpu_fft::line_stride(length, bytes);
         pass.shared = tile * geometry.batch * bytes;
+        // Pair real rows across a complex convolution. Forward needs room to separate
+        // the two spectra, backward can write both output rows directly.
+        const int pair_bytes = forward ? n * geometry.batch * bytes : 0;
+        const bool pair_rows =
+            a == 0 && R2C && convolved &&
+            static_cast<std::size_t>(pass.shared + pair_bytes) <= limits.shared_optin;
+        if (pair_rows) {
+          pass.paired = true;
+          pass.shared += pair_bytes;
+        }
+        pass.blocks = (pass.transforms(num_lines) + geometry.batch - 1) / geometry.batch;
         auto select_kernel = [&](KernelPart& part, bool multiply) {
           if (!convolved) {
             const int size = real_packed ? dim_x : n;
@@ -770,7 +784,11 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                                          : std::to_string(band)) +
                               suffix;
           }
-          part.expression += multiply ? ",true>" : ">";
+          if (pair_rows) {
+            part.expression += multiply ? ",true,true>" : ",false,true>";
+          } else {
+            part.expression += multiply ? ",true>" : ">";
+          }
         };
         select_kernel(pass, false);
         if (forward && a == 0) {

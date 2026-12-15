@@ -157,7 +157,7 @@ struct NoChirp {
 // instead of global memory (convolutions, multi-block and packed real transforms).
 template <class C, int Axis, int N, int Threads, int Batch, bool SharedInput = false,
           bool Forward = false, bool IsReal = false, bool SharedOutput = SharedInput,
-          bool Multiply = false, class ChirpIO = NoChirp>
+          bool Multiply = false, class ChirpIO = NoChirp, bool PairRows = false>
 struct Line {
   static constexpr int length = N;
   using T = Real<C>;
@@ -205,7 +205,7 @@ struct Line {
 
   // Two Hermitian spectra A and B give two real rows from one complex inverse FFT of A + iB. An
   // unpaired final row uses B = 0.
-  static constexpr bool paired = IsReal && Axis == 0 && !Forward && N % 2 == 1;
+  static constexpr bool paired = PairRows || (IsReal && Axis == 0 && !Forward && N % 2 == 1);
   __device__ void select_rows(int rows) {
     if constexpr (paired) {
       line *= 2;
@@ -309,7 +309,14 @@ struct Line {
         const long long m = (long long)line * N + i;
         T v = reinterpret_cast<const T*>(input)[m];
         if constexpr (Multiply) v *= multiplier[m];
-        return C{v, T(0)};
+        T w = 0;
+        if constexpr (paired) {
+          if (second_row) {
+            w = reinterpret_cast<const T*>(input)[m + N];
+            if constexpr (Multiply) w *= multiplier[m + N];
+          }
+        }
+        return C{v, w};
       }
       // Only x >= 0 is stored. After the y and z transforms the omitted negative x frequencies
       // are conjugates in the same row.
@@ -323,7 +330,9 @@ struct Line {
         v.y = -v.y;
       }
       if constexpr (paired) {
-        const C b = second_row ? input[index + dim_x] : C{};
+        C b = second_row ? input[index + dim_x] : C{};
+        // A self-conjugate bin must not leak an imaginary component into the other row.
+        if (k == 0 || (N % 2 == 0 && k == N / 2)) v.y = b.y = 0;
         v.x += k == i ? -b.y : b.y;
         v.y += b.x;
       }
@@ -370,13 +379,29 @@ struct Line {
     }
   }
 
+  // For Z = FFT(a + i b), recover FFT(a) and FFT(b) from Z[k] and conj(Z[-k]).
+  __device__ void split_rows() {
+    __syncthreads();
+    if (!valid) return;
+    for (int k = t; k < dim_x; k += Threads) {
+      if (gap ? (k >= lo && k < hi) : map[k] < 0) continue;
+      const C z = sm[lane * N + k];
+      const C w = sm[lane * N + (k ? N - k : 0)];
+      const long long index = (long long)line * dim_x + k;
+      output[index] = C{T(0.5) * (z.x + w.x), T(0.5) * (z.y - w.y)};
+      if (second_row) output[index + dim_x] = C{T(0.5) * (z.y + w.y), T(0.5) * (w.x - z.x)};
+    }
+  }
+
   __device__ void store(int i, C v) {
     if (!valid) {
       return;
     }
     if constexpr (IsReal && Axis == 0) {
       if constexpr (Forward) {
-        if (i <= N / 2 && (gap ? (i < lo || i >= hi) : map[i] >= 0)) {
+        if constexpr (paired) {
+          sm[lane * N + i] = v;
+        } else if (i <= N / 2 && (gap ? (i < lo || i >= hi) : map[i] >= 0)) {
           output[(long long)line * dim_x + i] = v;
         }
       } else {
@@ -570,7 +595,7 @@ __global__ void __launch_bounds__(
 // L = M / D, either P - 1 (Rader) or at least 2P - 1 (Bluestein). The D transforms
 // share their twiddles, kernel and spectrum, followed by the final stage twiddles.
 template <class C, int Axis, int N, int M, int D, bool Forward = false, bool IsReal = false,
-          bool Multiply = false>
+          bool Multiply = false, bool PairRows = false>
 __global__ void __launch_bounds__(
     Geometry(Axis, M, sizeof(C), D, M < N).threads* Geometry(Axis, M, sizeof(C), D, M < N).batch)
     convolution(const C* in, C* out, const int* map, const C* roots, Shape s) {
@@ -592,11 +617,13 @@ __global__ void __launch_bounds__(
   const int lane = interleave ? id % Batch : id / Threads;
   const int l = blockIdx.x * Batch + lane;
   // Sparse addressing and output strides use N. Only the FFT tile uses M.
-  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal, false, Multiply> io{
+  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal, false, Multiply, NoChirp, PairRows> io{
       in, out, map, roots, sm, t, lane, l, l < s.lines};
   io.set_shape(s);
   io.plane_index = s.first_plane + blockIdx.y;
   io.select_rows(s.lines);
+  // Forward pairs retain both halves of the spectrum until the rows are separated.
+  if constexpr (PairRows && Forward) sm += Batch * N;
   // Fusing the first load and last store avoids two trips through shared memory.
   if constexpr (!Rader && D == 1) {
     Line<C, Axis, L, Threads, Batch, false, false, false, true, false, decltype(io)> first{
@@ -619,6 +646,7 @@ __global__ void __launch_bounds__(
     second.chirp = kernel;
     second.spectrum = spectrum;
     stages<L>(second);
+    if constexpr (PairRows && Forward) io.split_rows();
     return;
   }
   const int sub = t % D;
@@ -732,6 +760,7 @@ __global__ void __launch_bounds__(
       }
     }
   }
+  if constexpr (PairRows && Forward) io.split_rows();
 }
 
 // A length-2H real transform along x through a length-H complex FFT. The real and imaginary

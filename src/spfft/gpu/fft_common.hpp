@@ -155,6 +155,13 @@ struct Geometry {
     if (rader && radix == 1 && Factors(n).radix[0] == 11 && (n % 8 != 0 || n % 5 == 0)) {
       threads = n / Factors(n).radix[0];
     }
+#ifndef __HIP_PLATFORM_AMD__
+    // For 31 x 16 and 31 x 32, one thread per radix-31 butterfly keeps the
+    // expensive first stage full and avoids register spills in large FP64 blocks.
+    if (complex_bytes == 16 && radix == 1 && !rader && (n == 31 * 16 || n == 31 * 32)) {
+      threads = n / 31;
+    }
+#endif
     const int target = axis == 0 || n <= 128 ? 128 : 256;
     if (threads < target) {
       batch = target / threads;
@@ -178,7 +185,8 @@ struct Geometry {
     // adjacent columns for aligned transfers.
 #ifndef __HIP_PLATFORM_AMD__
     // (AMD GPUs: one row would leave half of a 64-wide wavefront idle.)
-    if (axis == 0 && threads >= 28 && threads <= 32) {
+    // Two radix-23 stages also benefit from a single row per warp in FP64.
+    if (axis == 0 && ((threads >= 28 && threads <= 32) || (complex_bytes == 16 && n == 23 * 23))) {
       batch = 1;
     }
 #endif

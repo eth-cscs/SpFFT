@@ -770,6 +770,14 @@ TYPED_TEST(GpuTransformTest, R2CSmallAndUnitDimensions) {
   verify_gpu_r2c_case<TypeParam>(2, 5, 6, 1, 1.5, false, true, false, true, false, false, false);
 }
 
+TYPED_TEST(GpuTransformTest, R2CPairedConvolutionRows) {
+  // Odd row counts leave one row unpaired. Cover a full spectrum including Nyquist,
+  // a sparse in-place inverse, and an odd prime length.
+  verify_gpu_r2c_case<TypeParam>(1, 194, 3, 3, 1.5, true, true, false, true, false, true, true);
+  verify_gpu_r2c_case<TypeParam>(1, 526, 3, 5, 0.5, true, true, false, true, false, true, true);
+  verify_gpu_r2c_case<TypeParam>(1, 131, 3, 3, 0.5, true, true, false, true, false, true, true);
+}
+
 TYPED_TEST(GpuTransformTest, R2CSpheresSymmetryAndPointers) {
   verify_gpu_r2c_case<TypeParam>(1, 16, 16, 16, 0.5, true, true, false, true, false, true, true);
   verify_gpu_r2c_case<TypeParam>(1, 16, 16, 16, 0.5, true, true, true, true, true, true,

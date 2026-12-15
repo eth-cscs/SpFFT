@@ -149,7 +149,10 @@ struct Geometry {
   SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix = 1,
                                   bool rader = false)
       : threads(convolution_threads(n, radix)), batch(1) {
-    if (rader && radix == 1 && Factors(n).radix[0] == 11) {
+    // With n / 11 threads, a radix-8 stage would leave its second group of lanes
+    // three-eighths full. With a radix-5 stage, both counts leave partial groups,
+    // and n / 11 was faster backward on a GH200 (880 = 11 x 8 x 5 x 2).
+    if (rader && radix == 1 && Factors(n).radix[0] == 11 && (n % 8 != 0 || n % 5 == 0)) {
       threads = n / Factors(n).radix[0];
     }
     const int target = axis == 0 || n <= 128 ? 128 : 256;

@@ -166,7 +166,11 @@ FftLength plan_length(int n, bool multi, int padded) {
     const bool paired = p > 512 && ((p - 1) % 8 == 0 || (p - 1) % (13 * 13) == 0);
     max_radix = compact ? 17 : paired ? 13 : 11;
   }
-  if (inner.remainder == 1 && inner.radix[0] <= max_radix) {
+  // A radix-23 outer stage holds 23 values per lane. Beyond 128 threads per line,
+  // y and z blocks of four lines exceed 512 threads, and their registers spill.
+  const bool spills =
+      Factors(outer).radix[0] >= 23 && Geometry::convolution_threads(outer * (p - 1), outer) > 128;
+  if (inner.remainder == 1 && inner.radix[0] <= max_radix && !spills) {
     if (const int g = primitive_root(p)) return {outer * (p - 1), outer, g};
   }
 

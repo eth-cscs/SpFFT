@@ -74,12 +74,16 @@ struct Stockham {
         point_packed<R, Sign, true>(in, out, ms, 1, static_cast<std::size_t>(j),
                                     static_cast<std::size_t>(j) * R, 0, nullptr);
       }
-    } else if (m == 1) {
-      for (int k = 0; k < s; ++k) {
-        point_packed<R, Sign, false>(in, out, ms, su, static_cast<std::size_t>(k),
-                                     static_cast<std::size_t>(k), k, tw);
-      }
     } else {
+      if constexpr (R <= 10 || R == 16) {
+        if (m == 1) {
+          for (int k = 0; k < s; ++k) {
+            point_packed<R, Sign, false>(in, out, ms, su, static_cast<std::size_t>(k),
+                                         static_cast<std::size_t>(k), k, tw);
+          }
+          return;
+        }
+      }
       for (int j = 0; j < m; ++j) {
         const std::size_t in0 = static_cast<std::size_t>(j) * su;
         const std::size_t out0 = static_cast<std::size_t>(j) * R * su;
@@ -122,13 +126,17 @@ struct Stockham {
                                                 static_cast<std::size_t>(j),
                                                 static_cast<std::size_t>(j) * R, 0, nullptr);
       }
-    } else if (m == 1) {
-      for (int k = 0; k < s; ++k) {
-        point_strided<R, Sign, false, StreamOut>(in, in_stride, out, out_stride, ms, su,
-                                                 static_cast<std::size_t>(k),
-                                                 static_cast<std::size_t>(k), k, tw);
-      }
     } else {
+      if constexpr (R <= 10 || R == 16) {
+        if (m == 1) {
+          for (int k = 0; k < s; ++k) {
+            point_strided<R, Sign, false, StreamOut>(in, in_stride, out, out_stride, ms, su,
+                                                     static_cast<std::size_t>(k),
+                                                     static_cast<std::size_t>(k), k, tw);
+          }
+          return;
+        }
+      }
       for (int j = 0; j < m; ++j) {
         const std::size_t in0 = static_cast<std::size_t>(j) * su;
         const std::size_t out0 = static_cast<std::size_t>(j) * R * su;
@@ -173,8 +181,20 @@ struct Stockham {
       case 10:
         stage_packed_impl<10, Sign, First>(in, out, st.s, st.m, tw);
         break;
+      case 11:
+        stage_packed_impl<11, Sign, First>(in, out, st.s, st.m, tw);
+        break;
+      case 13:
+        stage_packed_impl<13, Sign, First>(in, out, st.s, st.m, tw);
+        break;
       case 16:
         stage_packed_impl<16, Sign, First>(in, out, st.s, st.m, tw);
+        break;
+      case 17:
+        stage_packed_impl<17, Sign, First>(in, out, st.s, st.m, tw);
+        break;
+      case 19:
+        stage_packed_impl<19, Sign, First>(in, out, st.s, st.m, tw);
         break;
     }
   }
@@ -220,8 +240,24 @@ struct Stockham {
         stage_strided_impl<10, Sign, First, StreamOut, PrefetchIn>(in, in_stride, out, out_stride,
                                                                    st.s, st.m, tw);
         break;
+      case 11:
+        stage_strided_impl<11, Sign, First, StreamOut, PrefetchIn>(in, in_stride, out, out_stride,
+                                                                   st.s, st.m, tw);
+        break;
+      case 13:
+        stage_strided_impl<13, Sign, First, StreamOut, PrefetchIn>(in, in_stride, out, out_stride,
+                                                                   st.s, st.m, tw);
+        break;
       case 16:
         stage_strided_impl<16, Sign, First, StreamOut, PrefetchIn>(in, in_stride, out, out_stride,
+                                                                   st.s, st.m, tw);
+        break;
+      case 17:
+        stage_strided_impl<17, Sign, First, StreamOut, PrefetchIn>(in, in_stride, out, out_stride,
+                                                                   st.s, st.m, tw);
+        break;
+      case 19:
+        stage_strided_impl<19, Sign, First, StreamOut, PrefetchIn>(in, in_stride, out, out_stride,
                                                                    st.s, st.m, tw);
         break;
     }
@@ -243,6 +279,28 @@ struct Stockham {
       std::swap(cur, nxt);
     }
     return cur;
+  }
+
+  template <int Sign>
+  static Complex* execute_stages_packed(std::span<const SimdFftStage<T>> stages, Complex* cur,
+                                        Complex* nxt) noexcept {
+    for (const auto& st : stages) {
+      run_stage_packed<Sign, false>(st, cur, nxt);
+      std::swap(cur, nxt);
+    }
+    return cur;
+  }
+
+  template <int Sign, bool StreamOut>
+  static void execute_stages_to_strided(std::span<const SimdFftStage<T>> stages, Complex* cur,
+                                        Complex* nxt, Complex* out,
+                                        std::size_t out_stride) noexcept {
+    const std::size_t ns = stages.size();
+    for (std::size_t i = 0; i + 1 < ns; ++i) {
+      run_stage_packed<Sign, false>(stages[i], cur, nxt);
+      std::swap(cur, nxt);
+    }
+    run_stage_strided<Sign, false, StreamOut, false>(stages[ns - 1], cur, kLanes, out, out_stride);
   }
 };
 

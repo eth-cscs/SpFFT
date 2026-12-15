@@ -535,7 +535,7 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
   const std::vector<spfft::IntType> idx{0, 0, 0, 1, 1, 1, 3, 0, 1, 1, 1, 2};
   // Precompiled even and odd rows, runtime-compiled direct and Bluestein rows,
   // and multi-block transforms with and without a chirp.
-  for (int x : {128, 125, 16, 9, 17, 118, 32768, 16381}) {
+  for (int x : {128, 125, 16, 9, 17, 118, 129, 32768, 16381}) {
     spfft::PlanC2C<T> complex_plan(2, x, 3, 3, idx, opts);
     spfft::PlanR2C<T> real_plan(2, x, 3, 3, idx, opts);
     for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
@@ -669,9 +669,18 @@ TYPED_TEST(GpuTransformTest, LargePrimeRadices) {
 }
 
 TYPED_TEST(GpuTransformTest, MixedBluestein) {
-  // The padded lengths 240 and 270 admit radix-2 and radix-3 splits.
-  verify_gpu_c2c_case<TypeParam>(1, 118, 129, 5,
-                                 test_util::make_c2c_sphere_indices(118, 129, 5, 0.6, true, true),
+  // Two interleaved length-59 transforms padded to 125, and a prime padded to 343.
+  verify_gpu_c2c_case<TypeParam>(1, 118, 167, 5,
+                                 test_util::make_c2c_sphere_indices(118, 167, 5, 0.6, true, true),
+                                 true, true, true);
+  // Three radix-10 stages in the convolution of each length-389 transform.
+  verify_gpu_r2c_case<TypeParam>(1, 5, 3, 778, 0.6, true, true, false, true, true, true, true);
+}
+
+TYPED_TEST(GpuTransformTest, Rader) {
+  // Standalone prime, and a radix-16 outer butterfly with a length-46 convolution.
+  verify_gpu_c2c_case<TypeParam>(1, 67, 752, 3,
+                                 test_util::make_c2c_sphere_indices(67, 752, 3, 0.5, true, true),
                                  true, true, true);
   // Paired real rows and a split along z.
   verify_gpu_r2c_case<TypeParam>(1, 129, 3, 185, 0.6, true, true, false, true, true, true, true);

@@ -51,6 +51,14 @@ struct Factors {
         remainder /= r;
       }
     }
+    // Three full radix-10 stages avoid idle lanes in padded convolutions.
+    if (n == 1000) {
+      radix[count++] = 10;
+      radix[count++] = 10;
+      radix[count++] = 10;
+      remainder = 1;
+      return;
+    }
     // 250 = 10 x 5 x 5: fuse the radix-2 stage with a radix-5 stage.
     if (n == 250) {
       radix[count++] = 10;
@@ -95,6 +103,9 @@ SPFFT_FFT_HD constexpr int line_stride(int n, int complex_bytes) {
   return n + n / 8;
 }
 
+// Bound the search for alternative decompositions to tiles of at most 32 KiB in FP64.
+inline constexpr int max_convolution_tile = 2048;
+
 // Launch geometry of a single-block transform of length n along axis (0: x, 1: y, 2: z) of
 // complex values of complex_bytes bytes: threads per line and lines per block. Identical for
 // precompiled and runtime-compiled kernels.
@@ -126,8 +137,16 @@ struct Geometry {
     return threads > 1024 ? 1024 : threads;
   }
 
-  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes)
-      : threads(threads_per_line(n)), batch(1) {
+  // Split convolutions schedule independent subtransforms. For a wide prime stage,
+  // using one thread per butterfly keeps all lanes busy in both convolution FFTs.
+  SPFFT_FFT_HD static constexpr int convolution_threads(int n, int radix) {
+    if (radix == 1 || n > max_convolution_tile) return threads_per_line(n);
+    const int first = Factors(n / radix).radix[0];
+    return first >= 11 ? n / first : radix * threads_per_line(n / radix);
+  }
+
+  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix = 1)
+      : threads(convolution_threads(n, radix)), batch(1) {
     const int target = axis == 0 || n <= 128 ? 128 : 256;
     if (threads < target) {
       batch = target / threads;
@@ -179,18 +198,6 @@ struct Geometry {
     }
   }
 };
-
-// Split N = D * P into D interleaved length-P Bluestein transforms and one
-// radix-D stage when both the padded tile and the thread group divide evenly.
-SPFFT_FFT_HD constexpr int bluestein_radix(int n, int length) {
-  const int threads = Geometry::threads_per_line(length);
-  for (int d = 8; d >= 2; --d) {
-    if (n % d == 0 && length % d == 0 && threads % d == 0) {
-      return d;
-    }
-  }
-  return 1;
-}
 
 // Kernel parameters of one pass (see gpu/fft_kernels.cuh).
 struct Shape {

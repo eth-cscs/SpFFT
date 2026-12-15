@@ -11,8 +11,8 @@
 // transform runs the passes in reverse: the x pass stores only the occupied x frequencies, the y
 // pass only the occupied sticks, and the z pass scatters the scaled values to the output.
 //
-// Each pass uses a direct Stockham FFT for lengths with prime factors up to 31 and Bluestein's
-// algorithm otherwise, in one block per line (or a few lines) where the line fits in shared memory,
+// Each pass uses a direct Stockham FFT for lengths with prime factors up to 31 and Rader or
+// Bluestein otherwise, in one block per line (or a few lines) where the line fits in shared memory,
 // and in a sequence of multi-block Cooley-Tukey stages through a scratch buffer otherwise. Kernels
 // of common lengths are precompiled (gpu/fft_aot.cuh); the others are compiled at plan creation.
 
@@ -70,6 +70,110 @@ int fft_length(int n) {
                               " exceeds 32-bit indexing");
   }
   return static_cast<int>(best);
+}
+
+// A primitive root enumerates all nonzero residues of a prime. Composite
+// moduli cannot have a cycle of length p-1.
+int primitive_root(int p) {
+  for (int k = 2; k * k <= p; ++k) {
+    if (p % k == 0) return 0;
+  }
+  for (int g = 2; g < p; ++g) {
+    int power = g;
+    int order = 1;
+    while (power != 1) {
+      power = power * g % p;
+      ++order;
+    }
+    if (order == p - 1) return g;
+  }
+  return 0;
+}
+
+// Estimate work including inactive lanes in each unrolled butterfly group.
+// A slightly longer transform with full groups can cost less than the shortest one.
+int stage_work(int n) {
+  const int threads = Geometry::threads_per_line(n);
+  const Factors factors(n);
+  int work = 0;
+  for (int i = 0; i < factors.count; ++i) {
+    const int r = factors.radix[i];
+    const int groups = (n / r + threads - 1) / threads;
+    work += groups * threads * r;
+  }
+  return work;
+}
+
+// Search up to 30% beyond the minimum, enough to consider a full three-stage
+// radix-10 transform when the shortest padded length has partially active groups.
+int padded_length(int p, int radix) {
+  int best = fft_length(p);
+  int work = stage_work(best);
+  const int limit = std::min(best * 13 / 10, gpu_fft::max_convolution_tile / radix);
+  for (int m = best + 1; m <= limit; ++m) {
+    // Only consider 7-smooth padding. Wide butterflies are more expensive per lane.
+    const Factors factors(m);
+    if (factors.remainder != 1 || factors.radix[0] > 10) continue;
+    const int candidate = stage_work(m);
+    if (candidate < work) {
+      best = m;
+      work = candidate;
+    }
+  }
+  return best;
+}
+
+struct FftLength {
+  int length;
+  int radix = 1;
+  int generator = 0;  // Primitive root modulo N / radix for Rader, zero otherwise.
+};
+
+FftLength plan_length(int n, bool multi, int padded) {
+  // Keep the original padding for short lines and for the multi-block kernels.
+  if (padded == n || multi || n < 64) return {padded};
+  if (padded > gpu_fft::max_convolution_tile) {
+    // Larger tiles retain their original thread count and shared memory footprint.
+    const int threads = Geometry::threads_per_line(padded);
+    for (int d = 8; d >= 2; --d) {
+      if (n % d == 0 && padded % d == 0 && threads % d == 0) return {padded, d};
+    }
+    return {padded};
+  }
+
+  // N = D * P. Choose the outer butterfly before padding the P-point transforms.
+  // Rader needs a direct FFT of length P-1. Avoid the widest, register-heavy
+  // radices in the convolution and reserve D > 8 for the smaller Rader tile.
+  for (int d : {16, 12, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}) {
+    if (n % d) continue;
+    const int p = n / d;
+    const Factors factors(p - 1);
+    if (factors.remainder == 1 && factors.radix[0] <= 23) {
+      if (const int g = primitive_root(p)) return {d * (p - 1), d, g};
+    }
+    if (d <= 8) {
+      const int length = d * padded_length(p, d);
+      if (length <= gpu_fft::max_convolution_tile) return {length, d};
+    }
+  }
+  return {padded};
+}
+
+// Rader's convolution stores x[g^j] at j, and reads output g^(-j) at j.
+// Store both permutations in a complex pair after the convolution kernel.
+template <typename T>
+void append_rader(int p, int generator, std::vector<std::complex<T>>& roots) {
+  const int l = p - 1;
+  const auto base = roots.size();
+  roots.resize(base + 2 * l);
+  int power = 1;
+  for (int j = 0; j < l; ++j) {
+    const int inverse = j ? l - j : 0;
+    const double angle = -6.2831853071795864769 * power / p;
+    roots[base + inverse] = {static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle))};
+    roots[base + l + power - 1] = {static_cast<T>(j), static_cast<T>(inverse)};
+    power = power * generator % p;
+  }
 }
 
 // Subtransform lengths of a multi-block FFT: two balanced factors when possible. Larger lengths
@@ -199,7 +303,7 @@ struct Pass : KernelPart {
   MapBuffer map;
   int planes = 1;  // y pass: planes of the launch grid
   bool paired = false;
-  // Bluestein: chirp and spectrum in the roots table.
+  // Convolution kernel and spectrum in the roots table.
   std::size_t chirp_offset = 0;
   std::size_t spectrum_offset = 0;
   // Multi-block passes.
@@ -244,7 +348,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     GpuStreamSyncGuard uploads(ctx.stream);
     roots = ctx.alloc_gpu<Complex>(roots_host.size());
     gpu_memcpy_async(roots.data(), roots_host.data(), roots.bytes(), kMemcpyH2D, ctx.stream);
-    // The normalized chirp spectra of the Bluestein passes.
+    // Normalized spectra for the Rader and Bluestein convolutions.
     GpuBuffer<Complex> scratch = ctx.alloc_gpu<Complex>(scratch_size);
     for (Direction* d : {&bwd, &fwd}) {
       for (const Pass& pass : d->pass) {
@@ -315,7 +419,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     constexpr std::size_t complex_bytes = sizeof(Complex);
 
     // An even x of a direct half-length FFT packs adjacent real samples into the two lanes.
-    // Odd, Bluestein and multi-block x use real I/O on a full complex FFT.
+    // Odd, convolution and multi-block x use real I/O on a full complex FFT.
     // Packing requires the single-block real_x kernel. Include its shared-memory padding
     // in both the packing decision and the kernel selection below.
     const auto needs_multi_block = [&](int length) {
@@ -531,13 +635,16 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     const int lines[] = {dim_y * planes, nx, static_cast<int>(ns)};
     for (int a = 0; a < 3; ++a) {
       const int n = dims[a];
-      const int length = lengths[a];
+      const bool multi = needs_multi_block(lengths[a]);
+      const auto plan = plan_length(n, multi, lengths[a]);
+      const int length = plan.length;
+      const int radix = plan.radix;
+      const bool rader = plan.generator != 0;
       const bool real_axis = R2C && (a == 0 || (a == 2 && !forward));
       const bool real_packed = a == 0 && packed;
-      const bool blue = length != n;
+      const bool convolved = length != n;
       const int bytes = static_cast<int>(complex_bytes);
-      const bool multi = needs_multi_block(length);
-      const int radix = blue && !multi ? gpu_fft::bluestein_radix(n, length) : 1;
+
       Pass& pass = d.pass[a];
       pass.paired = R2C && !forward && a == 0 && dim_x % 2 == 1;
       pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);
@@ -596,7 +703,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         }
         // Bound the scratch independently of the grid volume. A two-stage direct transform needs
         // one intermediate, longer chains ping-pong.
-        const int buffers = blue || pass.parts.size() > 2 ? 2 : 1;
+        const int buffers = convolved || pass.parts.size() > 2 ? 2 : 1;
         constexpr std::size_t budget = 4 * 1024 * 1024;
         const std::size_t per_line = static_cast<std::size_t>(buffers) * length;
         // A rank with no lines still needs one FFT for the Bluestein setup.
@@ -604,7 +711,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                                           static_cast<int>(budget / complex_bytes / per_line)));
         scratch_size = std::max(scratch_size, per_line * static_cast<std::size_t>(pass.batch));
       } else {
-        const Geometry geometry(a, length, bytes);
+        const Geometry geometry(a, length, bytes, radix);
         if (plane_grid) {
           pass.planes = planes;
         }
@@ -612,11 +719,13 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         pass.threads = geometry.threads * geometry.batch;
         // The y pass, and the Stockham kernels of the forward z pass, interleave their lines in
         // shared memory; the others store them one after the other, padded (line_stride()).
-        const bool interleaved = a == 1 || (forward && a == 2 && !blue && !real_packed);
-        const int tile = interleaved ? length : gpu_fft::line_stride(length, bytes);
+        const bool interleaved = a == 1 || (forward && a == 2 && !convolved && !real_packed);
+        const int tile = rader         ? length + 2 * radix
+                         : interleaved ? length
+                                       : gpu_fft::line_stride(length, bytes);
         pass.shared = tile * geometry.batch * bytes;
         auto select_kernel = [&](KernelPart& part, bool multiply) {
-          if (!blue) {
+          if (!convolved) {
             const int size = real_packed ? dim_x : n;
             const void* fn = multiply
                                  ? gpu_fft::precompiled_multiply_x(size, fp64, real_axis)
@@ -631,8 +740,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                               std::to_string(n) + "," + direction;
           } else {
             part.expression = std::string("&spfft::detail::gpu_fft::") +
-                              (blue ? "bluestein<" : "stockham<") + args +
-                              std::to_string(blue ? length : band) + suffix;
+                              (convolved ? "convolution<" : "stockham<") + args +
+                              (convolved ? std::to_string(length) + "," + std::to_string(radix)
+                                         : std::to_string(band)) +
+                              suffix;
           }
           part.expression += multiply ? ",true>" : ">";
         };
@@ -657,14 +768,19 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         pass.chirp_offset = d.pass[prev].chirp_offset;
         continue;
       }
-      if (blue) {
+      if (convolved) {
         pass.chirp_offset = roots_host.size();
         const int p = n / radix;
-        // exp(i pi k^2 / p), with exact phase reduction before the conversion.
-        for (int k = 0; k < p; ++k) {
-          const double angle =
-              3.14159265358979323846 * static_cast<double>((1LL * k * k) % (2LL * p)) / p;
-          roots_host.emplace_back(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
+        if (rader) {
+          append_rader(p, plan.generator, roots_host);
+        } else {
+          // exp(i pi k^2 / p), with exact phase reduction before the conversion.
+          for (int k = 0; k < p; ++k) {
+            const double angle =
+                3.14159265358979323846 * static_cast<double>((1LL * k * k) % (2LL * p)) / p;
+            roots_host.emplace_back(static_cast<T>(std::cos(angle)),
+                                    static_cast<T>(std::sin(angle)));
+          }
         }
         pass.spectrum_offset = roots_host.size();
         roots_host.resize(roots_host.size() + static_cast<std::size_t>(length / radix));
@@ -768,7 +884,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
   }
 
-  // Run a pass from in to out (setup: in == nullptr computes the Bluestein spectrum into out).
+  // Run a pass from in to out (setup: in == nullptr computes the convolution spectrum into out).
   void run_pass(const Pass& pass, const void* in, void* out, Complex* scratch, double scale,
                 const T* multiplier = nullptr) const {
     if (in && (pass.shape.lines == 0 || pass.planes == 0)) {

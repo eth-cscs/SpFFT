@@ -150,7 +150,7 @@ __device__ __forceinline__ void butterfly(C* a) {
 // axis 0 (x) lines the rows of the grid.
 //
 // SharedInput / SharedOutput: the first stage reads, the last stage writes the shared tile
-// instead of global memory (Bluestein, multi-block and packed real transforms).
+// instead of global memory (convolutions, multi-block and packed real transforms).
 template <class C, int Axis, int N, int Threads, int Batch, bool SharedInput = false,
           bool Forward = false, bool IsReal = false, bool SharedOutput = SharedInput,
           bool Multiply = false>
@@ -174,7 +174,7 @@ struct Line {
   const T* multiplier = nullptr;
   int self_conjugate[4] = {-1, -1, -1, -1};
 
-  const C* spectrum = nullptr;  // only for the second Bluestein FFT
+  const C* spectrum = nullptr;  // only for the second FFT of a convolution
   bool second_row = false;
   int plane_index = 0;
 
@@ -545,21 +545,24 @@ __global__ void __launch_bounds__(
   }
 }
 
-// Bluestein FFT of length N through two positive-sign Stockham FFTs of the smooth length M >=
-// 2N - 1 in one shared tile. Conjugating the inputs implements the negative-sign transform without
-// a second butterfly family. The table holds the stage twiddles, N chirps and M spectral
-// coefficients.
-template <class C, int Axis, int N, int M, bool Forward = false, bool IsReal = false,
+// N = D * P. Each interleaved length-P transform uses two Stockham FFTs of length
+// L = M / D, either P - 1 (Rader) or at least 2P - 1 (Bluestein). The D transforms
+// share their twiddles, kernel and spectrum, followed by the final stage twiddles.
+template <class C, int Axis, int N, int M, int D, bool Forward = false, bool IsReal = false,
           bool Multiply = false>
 __global__ void __launch_bounds__(
-    Geometry(Axis, M, sizeof(C)).threads* Geometry(Axis, M, sizeof(C)).batch)
-    bluestein(const C* in, C* out, const int* map, const C* roots, Shape s) {
+    Geometry(Axis, M, sizeof(C), D).threads* Geometry(Axis, M, sizeof(C), D).batch)
+    convolution(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(Axis, M, sizeof(C));
+  constexpr Geometry geometry(Axis, M, sizeof(C), D);
   constexpr int Threads = geometry.threads, Batch = geometry.batch;
-  constexpr int twiddles = M - Factors(M).radix[0];
-  const C* chirp = roots + twiddles;
-  const C* spectrum = chirp + N;
+  constexpr bool Rader = M < N;
+  constexpr int P = N / D, L = M / D;
+  constexpr int twiddles = L - Factors(L).radix[0];
+  static_assert(N % D == 0 && M % D == 0 && Threads % D == 0);
+  static_assert(Rader ? L == P - 1 : L >= 2 * P - 1);
+  const C* kernel = roots + twiddles;
+  const C* spectrum = kernel + (Rader ? 2 * L : P);
   extern __shared__ double2 tile[];
   auto sm = reinterpret_cast<C*>(tile);
   const int id = threadIdx.x;
@@ -573,42 +576,91 @@ __global__ void __launch_bounds__(
   io.set_shape(s);
   io.plane_index = s.first_plane + blockIdx.y;
   io.select_rows(s.lines);
-  Line<C, Axis, M, Threads, Batch, true> fft{nullptr, nullptr, nullptr, roots, sm,
-                                             t,       lane,    0,       true};
+  const int sub = t % D;
+  const int u = t / D;
+  constexpr int Step = Threads / D;
+  // Interleave subtransforms for coalesced reads of the decimated input.
+  Line<C, D == 1 && !Rader ? Axis : 1, L, Step, Batch * D, true> fft{
+      nullptr, nullptr, nullptr, roots, sm, u, interleave ? sub * Batch + lane : lane * D + sub,
+      0,       true};
 
-  // Let P be the unnormalized positive-sign FFT and c[k] = exp(i pi k^2 / N). The result is
-  // c * P(conj(P(conj(input * c)) * P(mirror(c)) / M)). A null input builds P(mirror(c)) / M once
-  // per distinct fallback length.
-  for (int i = t; i < M; i += Threads) {
-    C a = {};
-    if (!in) {
-      const int k = i <= M / 2 ? i : M - i;
-      if (k < N) {
-        a = chirp[k];
-      }
-    } else if (i < N) {
-      a = mul(io.load(i), chirp[i]);
-      a.y = -a.y;
+  // Rader reserves two extra entries per subtransform for x[0] and the DC sum.
+  C* zero = Rader ? sm + Batch * M : nullptr;
+  C* dc = Rader ? zero + Batch * D : nullptr;
+  const C* permutation = Rader ? kernel + L : nullptr;
+  if constexpr (Rader) {
+    // For a primitive root g, the nonzero outputs at g^(-k) are x[0] plus
+    // the cyclic convolution of x[g^j] and exp(2 pi i g^(-j) / P).
+    if (in && u == 0) {
+      zero[fft.lane] = io.load(sub);
     }
-    sm[fft.slot(i)] = a;
+    for (int i = u; i < L; i += Step) {
+      if (!in) {
+        sm[fft.slot(i)] = kernel[i];
+      } else {
+        C a = io.load((i + 1) * D + sub);
+        a.y = -a.y;
+        sm[fft.slot(static_cast<int>(permutation[i].x))] = a;
+      }
+    }
+  } else {
+    // For positive-sign FFT F and c[k] = exp(i pi k^2 / P), compute
+    // c * F(conj(F(conj(input * c)) * F(mirror(c)) / L)). A null input builds the spectrum.
+    for (int i = u; i < L; i += Step) {
+      C a = {};
+      if (!in) {
+        const int k = i <= L / 2 ? i : L - i;
+        if (k < P) {
+          a = kernel[k];
+        }
+      } else if (i < P) {
+        a = mul(io.load(i * D + sub), kernel[i]);
+        a.y = -a.y;
+      }
+      sm[fft.slot(i)] = a;
+    }
   }
   __syncthreads();
-  stages<M>(fft);
+  stages<L>(fft);
   if (!in) {
-    if (lane == 0) {
-      for (int i = t; i < M; i += Threads) {
+    if (lane == 0 && sub == 0) {
+      for (int i = u; i < L; i += Step) {
         const C a = sm[fft.slot(i)];
-        out[i] = C{a.x / T(M), a.y / T(M)};
+        out[i] = C{a.x / T(L), a.y / T(L)};
       }
     }
     return;
   }
-
-  // Fold the pointwise product into the second FFT's first butterfly.
+  if constexpr (Rader) {
+    if (u == 0) {
+      const C sum = sm[fft.slot(0)];
+      dc[fft.lane] = add(zero[fft.lane], C{sum.x, -sum.y});
+    }
+  }
   fft.spectrum = spectrum;
-  stages<M>(fft);
-  for (int i = t; i < N; i += Threads) {
-    io.store(i, mul(sm[fft.slot(i)], chirp[i]));
+  stages<L>(fft);
+  for (int i = t; i < P; i += Threads) {
+    C v[D];
+#pragma unroll
+    for (int j = 0; j < D; ++j) {
+      fft.lane = interleave ? j * Batch + lane : lane * D + j;
+      if constexpr (Rader) {
+        v[j] = i == 0 ? dc[fft.lane]
+                      : add(zero[fft.lane], sm[fft.slot(static_cast<int>(permutation[i - 1].y))]);
+      } else {
+        v[j] = sm[fft.slot(i)];
+      }
+      if (j > 0) {
+        v[j] = mul(v[j], spectrum[L + (j - 1) * P + i]);
+      }
+    }
+    if constexpr (D > 1) {
+      butterfly<D>(v);
+    }
+#pragma unroll
+    for (int j = 0; j < D; ++j) {
+      io.store(i + j * P, Rader ? v[j] : mul(v[j], kernel[i]));
+    }
   }
 }
 

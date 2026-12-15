@@ -21,7 +21,7 @@ SPFFT_FFT_HD constexpr long long y_step_offset(int nx, int ny, int row, int colu
 }
 
 // Radices of a Stockham FFT of length n, in stage order. The same order drives the host twiddle
-// table and both compilers. remainder != 1 if n has a prime factor greater than 7.
+// table and both compilers. remainder != 1 if n has a prime factor greater than 31.
 struct Factors {
   int radix[32]{};
   int count = 0;
@@ -42,6 +42,23 @@ struct Factors {
       }
     }
 #endif
+    // The odd butterfly pairs conjugate coefficients for any odd radix. Take the
+    // largest prime first so the widest butterfly needs no stage twiddles.
+    constexpr int primes[] = {31, 29, 23, 19, 17, 13, 11};
+    for (int r : primes) {
+      while (remainder % r == 0) {
+        radix[count++] = r;
+        remainder /= r;
+      }
+    }
+    // Three full radix-10 stages avoid idle lanes in padded convolutions.
+    if (n == 1000) {
+      radix[count++] = 10;
+      radix[count++] = 10;
+      radix[count++] = 10;
+      remainder = 1;
+      return;
+    }
     // 250 = 10 x 5 x 5: fuse the radix-2 stage with a radix-5 stage.
     if (n == 250) {
       radix[count++] = 10;
@@ -86,26 +103,60 @@ SPFFT_FFT_HD constexpr int line_stride(int n, int complex_bytes) {
   return n + n / 8;
 }
 
+// Bound the search for alternative decompositions to tiles of at most 32 KiB in FP64.
+inline constexpr int max_convolution_tile = 2048;
+
 // Launch geometry of a single-block transform of length n along axis (0: x, 1: y, 2: z) of
 // complex values of complex_bytes bytes: threads per line and lines per block. Identical for
 // precompiled and runtime-compiled kernels.
 struct Geometry {
   int threads, batch;
 
-  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes) : threads(1), batch(1) {
-    const int first = Factors(n).radix[0];
+  // All axes and precisions share the same thread count and Bluestein split.
+  SPFFT_FFT_HD static constexpr int threads_per_line(int n) {
+    int threads = 1;
+    const Factors factors(n);
+    const int first = factors.radix[0];
     // With a leading radix 7, n / 7 threads leave a partial second group for radix 6 and a
     // partial third for radix 3. n / 6 covers them exactly.
     const bool mix76 = first == 7 && n % 6 == 0;
     if (n > 1) {
       threads = n / (mix76 ? 6 : first);
     }
-    if (threads > 1024) {
-      threads = 1024;
+    if (first >= 11) {
+      // A wide first butterfly needs few threads. Allow enough for the smaller
+      // stages without leaving idle lanes on prime lengths and prime squares.
+      for (int i = 1; i < factors.count; ++i) {
+        const int r = factors.radix[i];
+        const int needed = n / (r < 8 ? 8 : r);
+        if (threads < needed) {
+          threads = needed;
+        }
+      }
     }
+    return threads > 1024 ? 1024 : threads;
+  }
+
+  // Split convolutions schedule independent subtransforms. For a wide prime stage,
+  // using one thread per butterfly keeps all lanes busy in both convolution FFTs.
+  SPFFT_FFT_HD static constexpr int convolution_threads(int n, int radix) {
+    if (radix == 1 || n > max_convolution_tile) return threads_per_line(n);
+    const int first = Factors(n / radix).radix[0];
+    return first >= 11 ? n / first : radix * threads_per_line(n / radix);
+  }
+
+  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix = 1)
+      : threads(convolution_threads(n, radix)), batch(1) {
     const int target = axis == 0 || n <= 128 ? 128 : 256;
     if (threads < target) {
       batch = target / threads;
+    }
+    // Wide butterflies use more registers and shared memory per thread.
+    if (Factors(n).radix[0] >= 11) {
+      const int max_batch = 32 * 1024 / (n * complex_bytes);
+      if (batch > max_batch) {
+        batch = max_batch > 0 ? max_batch : 1;
+      }
     }
     // Keep x close to a whole number of warps (63 or 108 threads) and group eight adjacent
     // columns in the strided passes.

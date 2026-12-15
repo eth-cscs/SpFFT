@@ -535,7 +535,7 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
   const std::vector<spfft::IntType> idx{0, 0, 0, 1, 1, 1, 3, 0, 1, 1, 1, 2};
   // Precompiled even and odd rows, runtime-compiled direct and Bluestein rows,
   // and multi-block transforms with and without a chirp.
-  for (int x : {128, 125, 16, 9, 17, 118, 129, 32768, 16381}) {
+  for (int x : {128, 125, 16, 9, 17, 118, 129, 131, 32768, 16381}) {
     spfft::PlanC2C<T> complex_plan(2, x, 3, 3, idx, opts);
     spfft::PlanR2C<T> real_plan(2, x, 3, 3, idx, opts);
     for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
@@ -684,6 +684,22 @@ TYPED_TEST(GpuTransformTest, Rader) {
                                  true, true, true);
   // Paired real rows and a split along z.
   verify_gpu_r2c_case<TypeParam>(1, 129, 3, 185, 0.6, true, true, false, true, true, true, true);
+}
+
+TYPED_TEST(GpuTransformTest, PrimeConvolutionStages) {
+  // N = 18 * 37 needs two outer Stockham stages after Rader. Cover single
+  // outer butterflies of orders 11 and 13 on different axes as well.
+  verify_gpu_c2c_case<TypeParam>(1, 666, 3, 5,
+                                 test_util::make_c2c_sphere_indices(666, 3, 5, 0.7, true, true),
+                                 true, true, true);
+  verify_gpu_r2c_case<TypeParam>(1, 5, 517, 3, 0.7, true, true, false, true, true, true, true);
+  verify_gpu_c2c_case<TypeParam>(1, 4, 3, 533,
+                                 test_util::make_c2c_sphere_indices(4, 3, 533, 0.5, true, true),
+                                 true, true, true);
+  // Fused Bluestein I/O with uniform radices 9, 11 and 12.
+  for (int x : {347, 599, 773}) {
+    verify_gpu_r2c_case<TypeParam>(1, x, 3, 4, 0.6, true, true, false, true, true, true, true);
+  }
 }
 
 // GPU FFT paths the other cases do not reach. Wave-function spheres on a precompiled length, in

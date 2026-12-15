@@ -142,6 +142,10 @@ __device__ __forceinline__ void butterfly(C* a) {
   }
 }
 
+struct NoChirp {
+  static constexpr int length = 0;
+};
+
 // One line of a pass: its sparse or dense input and output, and its slots in the shared tile.
 //
 // Axis 2 (z) lines are the sticks. Backward, they gather the sparse values (through the z map) and
@@ -153,8 +157,9 @@ __device__ __forceinline__ void butterfly(C* a) {
 // instead of global memory (convolutions, multi-block and packed real transforms).
 template <class C, int Axis, int N, int Threads, int Batch, bool SharedInput = false,
           bool Forward = false, bool IsReal = false, bool SharedOutput = SharedInput,
-          bool Multiply = false>
+          bool Multiply = false, class ChirpIO = NoChirp>
 struct Line {
+  static constexpr int length = N;
   using T = Real<C>;
 
   const C* input;
@@ -175,6 +180,8 @@ struct Line {
   int self_conjugate[4] = {-1, -1, -1, -1};
 
   const C* spectrum = nullptr;  // only for the second FFT of a convolution
+  ChirpIO* chirp_io = nullptr;
+  const C* chirp = nullptr;
   bool second_row = false;
   int plane_index = 0;
 
@@ -431,7 +438,8 @@ struct Line {
   // are read into registers before the same shared tile is reused.
   template <int R, int M, int Offset>
   __device__ __forceinline__ void stage() {
-    constexpr bool transpose_z = Axis == 2 && !Forward;
+    constexpr bool fused = ChirpIO::length != 0;
+    constexpr bool transpose_z = Axis == 2 && !Forward && !fused;
     constexpr int groups = (N / R + Threads - 1) / Threads;
     C v[groups][R];
 #pragma unroll
@@ -441,7 +449,18 @@ struct Line {
 #pragma unroll
         for (int j = 0; j < R; ++j) {
           const int i = b + j * (N / R);
-          C a = M == 1 && !SharedInput ? load(i) : sm[slot(i)];
+          C a = {};
+          if constexpr (fused && M == 1 && !SharedInput) {
+            if (!chirp_io->input) {
+              const int k = i <= N / 2 ? i : N - i;
+              if (k < ChirpIO::length) a = chirp[k];
+            } else if (i < ChirpIO::length) {
+              a = mul(chirp_io->load(i), chirp[i]);
+              a.y = -a.y;
+            }
+          } else {
+            a = M == 1 && !SharedInput ? load(i) : sm[slot(i)];
+          }
           if constexpr (SharedInput && M == 1) {
             if (spectrum) {
               a = mul(a, spectrum[i]);
@@ -467,7 +486,9 @@ struct Line {
 #pragma unroll
         for (int j = 0; j < R; ++j) {
           const int i = (b / M) * M * R + b % M + j * M;
-          if constexpr (SharedOutput) {
+          if constexpr (fused && !SharedOutput && M * R == N) {
+            if (i < ChirpIO::length) chirp_io->store(i, mul(v[g][j], chirp[i]));
+          } else if constexpr (SharedOutput) {
             sm[slot(i)] = v[g][j];
           } else if constexpr (M * R == N && !transpose_z) {
             store(i, v[g][j]);
@@ -551,10 +572,10 @@ __global__ void __launch_bounds__(
 template <class C, int Axis, int N, int M, int D, bool Forward = false, bool IsReal = false,
           bool Multiply = false>
 __global__ void __launch_bounds__(
-    Geometry(Axis, M, sizeof(C), D).threads* Geometry(Axis, M, sizeof(C), D).batch)
+    Geometry(Axis, M, sizeof(C), D, M < N).threads* Geometry(Axis, M, sizeof(C), D, M < N).batch)
     convolution(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(Axis, M, sizeof(C), D);
+  constexpr Geometry geometry(Axis, M, sizeof(C), D, M < N);
   constexpr int Threads = geometry.threads, Batch = geometry.batch;
   constexpr bool Rader = M < N;
   constexpr int P = N / D, L = M / D;
@@ -576,6 +597,30 @@ __global__ void __launch_bounds__(
   io.set_shape(s);
   io.plane_index = s.first_plane + blockIdx.y;
   io.select_rows(s.lines);
+  // Fusing the first load and last store avoids two trips through shared memory.
+  if constexpr (!Rader && D == 1) {
+    Line<C, Axis, L, Threads, Batch, false, false, false, true, false, decltype(io)> first{
+        nullptr, nullptr, nullptr, roots, sm, t, lane, 0, true};
+    first.chirp_io = &io;
+    first.chirp = kernel;
+    stages<L>(first);
+    if (!in) {
+      if (lane == 0) {
+        for (int i = t; i < L; i += Threads) {
+          const C a = sm[first.slot(i)];
+          out[i] = C{a.x / T(L), a.y / T(L)};
+        }
+      }
+      return;
+    }
+    Line<C, Axis, L, Threads, Batch, true, false, false, false, false, decltype(io)> second{
+        nullptr, nullptr, nullptr, roots, sm, t, lane, 0, true};
+    second.chirp_io = &io;
+    second.chirp = kernel;
+    second.spectrum = spectrum;
+    stages<L>(second);
+    return;
+  }
   const int sub = t % D;
   const int u = t / D;
   constexpr int Step = Threads / D;
@@ -639,27 +684,52 @@ __global__ void __launch_bounds__(
   }
   fft.spectrum = spectrum;
   stages<L>(fft);
-  for (int i = t; i < P; i += Threads) {
-    C v[D];
+  if constexpr (D > max_outer_butterfly) {
+    // Each lane owns one subtransform. Undo Rader's permutation before reusing
+    // the tile for the remaining Stockham stages, with P already transformed.
+    static_assert(Rader && Factors(N).remainder == P);
+    C values[(P + Step - 1) / Step];
 #pragma unroll
-    for (int j = 0; j < D; ++j) {
-      fft.lane = interleave ? j * Batch + lane : lane * D + j;
-      if constexpr (Rader) {
-        v[j] = i == 0 ? dc[fft.lane]
-                      : add(zero[fft.lane], sm[fft.slot(static_cast<int>(permutation[i - 1].y))]);
-      } else {
-        v[j] = sm[fft.slot(i)];
-      }
-      if (j > 0) {
-        v[j] = mul(v[j], spectrum[L + (j - 1) * P + i]);
-      }
+    for (int i = u; i < P; i += Step) {
+      values[i / Step] =
+          i == 0 ? dc[fft.lane]
+                 : add(zero[fft.lane], sm[fft.slot(static_cast<int>(permutation[i - 1].y))]);
     }
-    if constexpr (D > 1) {
-      butterfly<D>(v);
-    }
+    __syncthreads();
+    Line<C, 1, N, Threads, Batch, true> outer{nullptr, nullptr, nullptr, spectrum + L, sm,
+                                              t,       lane,    0,       true};
 #pragma unroll
-    for (int j = 0; j < D; ++j) {
-      io.store(i + j * P, Rader ? v[j] : mul(v[j], kernel[i]));
+    for (int i = u; i < P; i += Step) {
+      sm[outer.slot(sub * P + i)] = values[i / Step];
+    }
+    __syncthreads();
+    stages<N, P>(outer);
+    for (int i = t; i < N; i += Threads) {
+      io.store(i, sm[outer.slot(i)]);
+    }
+  } else {
+    for (int i = t; i < P; i += Threads) {
+      C v[D];
+#pragma unroll
+      for (int j = 0; j < D; ++j) {
+        fft.lane = interleave ? j * Batch + lane : lane * D + j;
+        if constexpr (Rader) {
+          v[j] = i == 0 ? dc[fft.lane]
+                        : add(zero[fft.lane], sm[fft.slot(static_cast<int>(permutation[i - 1].y))]);
+        } else {
+          v[j] = sm[fft.slot(i)];
+        }
+        if (j > 0) {
+          v[j] = mul(v[j], spectrum[L + (j - 1) * P + i]);
+        }
+      }
+      if constexpr (D > 1) {
+        butterfly<D>(v);
+      }
+#pragma unroll
+      for (int j = 0; j < D; ++j) {
+        io.store(i + j * P, Rader ? v[j] : mul(v[j], kernel[i]));
+      }
     }
   }
 }

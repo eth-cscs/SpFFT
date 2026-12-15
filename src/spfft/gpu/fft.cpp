@@ -99,13 +99,23 @@ int stage_work(int n) {
   for (int i = 0; i < factors.count; ++i) {
     const int r = factors.radix[i];
     const int groups = (n / r + threads - 1) / threads;
-    work += groups * threads * r;
+    // The generic odd butterfly has quadratic work. Count its extra pairs
+    // above radix 7 when weighing a split against a shorter padded transform.
+    const int cost = r > 7 && r % 2 ? 2 * r - 7 : r;
+    work += groups * threads * cost;
   }
   return work;
 }
 
-// Search up to 30% beyond the minimum, enough to consider a full three-stage
-// radix-10 transform when the shortest padded length has partially active groups.
+// Standalone Bluestein fuses both ends of the convolution. Equal radices
+// avoid partial groups, even with up to 30% more padding.
+int uniform_padding(int minimum) {
+  for (int m : {216, 343, 512, 625, 729, 1000, 1331, 1728}) {
+    if (m >= minimum && m <= minimum * 13 / 10) return m;
+  }
+  return 0;
+}
+
 int padded_length(int p, int radix) {
   int best = fft_length(p);
   int work = stage_work(best);
@@ -141,22 +151,34 @@ FftLength plan_length(int n, bool multi, int padded) {
     return {padded};
   }
 
-  // N = D * P. Choose the outer butterfly before padding the P-point transforms.
-  // Rader needs a direct FFT of length P-1. Avoid the widest, register-heavy
-  // radices in the convolution and reserve D > 8 for the smaller Rader tile.
-  for (int d : {16, 12, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}) {
-    if (n % d) continue;
-    const int p = n / d;
-    const Factors factors(p - 1);
-    if (factors.remainder == 1 && factors.radix[0] <= 23) {
-      if (const int g = primitive_root(p)) return {d * (p - 1), d, g};
-    }
-    if (d <= 8) {
-      const int length = d * padded_length(p, d);
-      if (length <= gpu_fft::max_convolution_tile) return {length, d};
-    }
+  // Take the entire smooth cofactor, including factors larger than a single
+  // butterfly. The remaining P must be prime and P-1 directly transformable.
+  const int p = Factors(n).remainder;
+  const int outer = n / p;
+  const Factors inner(p - 1);
+  // Wide prime butterflies are expensive twice per convolution. On standalone
+  // primes a regular padded FFT is faster, while split lines amortize their cost.
+  int max_radix = outer >= 11 ? 29 : 23;
+  if (outer == 1) {
+    // Keep Rader for compact two-stage transforms ending in radix 8, or
+    // when radix 13 pairs with another wide stage in a long convolution.
+    const bool compact = inner.count == 2 && inner.radix[1] == 8;
+    const bool paired = p > 512 && ((p - 1) % 8 == 0 || (p - 1) % (13 * 13) == 0);
+    max_radix = compact ? 17 : paired ? 13 : 11;
   }
-  return {padded};
+  if (inner.remainder == 1 && inner.radix[0] <= max_radix) {
+    if (const int g = primitive_root(p)) return {outer * (p - 1), outer, g};
+  }
+
+  const int uniform = uniform_padding(padded);
+  for (int d = 8; d >= 2; --d) {
+    if (n % d) continue;
+    const int sub = padded_length(n / d, d);
+    const int length = d * sub;
+    if (uniform && uniform <= length && stage_work(sub) > 3 * sub) return {uniform};
+    if (length <= gpu_fft::max_convolution_tile) return {length, d};
+  }
+  return {uniform ? uniform : padded_length(n, 1)};
 }
 
 // Rader's convolution stores x[g^j] at j, and reads output g^(-j) at j.
@@ -205,9 +227,8 @@ void append_stage_twiddles(int m, int r, std::vector<std::complex<T>>& roots) {
 
 // Stage twiddles of the Stockham FFT of length n, in the order the kernels read them.
 template <typename T>
-void append_twiddles(int n, std::vector<std::complex<T>>& roots) {
+void append_twiddles(int n, std::vector<std::complex<T>>& roots, int m = 1) {
   const Factors factors(n);
-  int m = 1;
   for (int stage = 0; stage < factors.count; ++stage) {
     const int r = factors.radix[stage];
     if (m > 1) {
@@ -711,7 +732,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
                                           static_cast<int>(budget / complex_bytes / per_line)));
         scratch_size = std::max(scratch_size, per_line * static_cast<std::size_t>(pass.batch));
       } else {
-        const Geometry geometry(a, length, bytes, radix);
+        const Geometry geometry(a, length, bytes, radix, rader);
         if (plane_grid) {
           pass.planes = planes;
         }
@@ -784,7 +805,11 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         }
         pass.spectrum_offset = roots_host.size();
         roots_host.resize(roots_host.size() + static_cast<std::size_t>(length / radix));
-        append_stage_twiddles(p, radix, roots_host);
+        if (radix > gpu_fft::max_outer_butterfly) {
+          append_twiddles(radix, roots_host, p);
+        } else {
+          append_stage_twiddles(p, radix, roots_host);
+        }
       }
     }
   }

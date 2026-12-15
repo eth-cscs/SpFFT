@@ -51,11 +51,12 @@ struct Factors {
         remainder /= r;
       }
     }
-    // Three full radix-10 stages avoid idle lanes in padded convolutions.
-    if (n == 1000) {
-      radix[count++] = 10;
-      radix[count++] = 10;
-      radix[count++] = 10;
+    // Equal radices keep every lane busy in all three convolution stages.
+    if (n == 729 || n == 1000 || n == 1728) {
+      const int r = n == 729 ? 9 : n == 1000 ? 10 : 12;
+      radix[count++] = r;
+      radix[count++] = r;
+      radix[count++] = r;
       remainder = 1;
       return;
     }
@@ -145,8 +146,12 @@ struct Geometry {
     return first >= 11 ? n / first : radix * threads_per_line(n / radix);
   }
 
-  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix = 1)
+  SPFFT_FFT_HD constexpr Geometry(int axis, int n, int complex_bytes, int radix = 1,
+                                  bool rader = false)
       : threads(convolution_threads(n, radix)), batch(1) {
+    if (rader && radix == 1 && Factors(n).radix[0] == 11) {
+      threads = n / Factors(n).radix[0];
+    }
     const int target = axis == 0 || n <= 128 ? 128 : 256;
     if (threads < target) {
       batch = target / threads;
@@ -189,15 +194,19 @@ struct Geometry {
 #else
     constexpr int min_row_bytes = 64;
 #endif
+    // Each Rader subtransform saves x[0] and the DC value alongside the tile.
+    const int tile = rader ? n + 2 * radix : line_stride(n, complex_bytes);
     if (axis != 0 && batch * complex_bytes < min_row_bytes) {
       const int wide = min_row_bytes / complex_bytes;
-      if (wide * threads <= 1024 &&
-          line_stride(n, complex_bytes) * wide * complex_bytes <= 64 * 1024) {
+      if (wide * threads <= 1024 && tile * wide * complex_bytes <= 64 * 1024) {
         batch = wide;
       }
     }
   }
 };
+
+// Beyond a single register butterfly, finish the outer transform in shared memory.
+inline constexpr int max_outer_butterfly = 16;
 
 // Kernel parameters of one pass (see gpu/fft_kernels.cuh).
 struct Shape {

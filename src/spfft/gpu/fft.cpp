@@ -11,7 +11,7 @@
 // transform runs the passes in reverse: the x pass stores only the occupied x frequencies, the y
 // pass only the occupied sticks, and the z pass scatters the scaled values to the output.
 //
-// Each pass uses a direct Stockham FFT for lengths with prime factors up to 7 and Bluestein's
+// Each pass uses a direct Stockham FFT for lengths with prime factors up to 31 and Bluestein's
 // algorithm otherwise, in one block per line (or a few lines) where the line fits in shared memory,
 // and in a sequence of multi-block Cooley-Tukey stages through a scratch buffer otherwise. Kernels
 // of common lengths are precompiled (gpu/fft_aot.cuh); the others are compiled at plan creation.
@@ -89,6 +89,16 @@ std::vector<int> split_length(int length) {
   return result;
 }
 
+template <typename T>
+void append_stage_twiddles(int m, int r, std::vector<std::complex<T>>& roots) {
+  for (int j = 1; j < r; ++j) {
+    for (int k = 0; k < m; ++k) {
+      const double angle = 6.2831853071795864769 * j * k / (m * r);
+      roots.emplace_back(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
+    }
+  }
+}
+
 // Stage twiddles of the Stockham FFT of length n, in the order the kernels read them.
 template <typename T>
 void append_twiddles(int n, std::vector<std::complex<T>>& roots) {
@@ -97,12 +107,7 @@ void append_twiddles(int n, std::vector<std::complex<T>>& roots) {
   for (int stage = 0; stage < factors.count; ++stage) {
     const int r = factors.radix[stage];
     if (m > 1) {
-      for (int j = 1; j < r; ++j) {
-        for (int k = 0; k < m; ++k) {
-          const double angle = 6.2831853071795864769 * j * k / (m * r);
-          roots.emplace_back(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
-        }
-      }
+      append_stage_twiddles(m, r, roots);
     }
     m *= r;
   }
@@ -532,6 +537,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       const bool blue = length != n;
       const int bytes = static_cast<int>(complex_bytes);
       const bool multi = needs_multi_block(length);
+      const int radix = blue && !multi ? gpu_fft::bluestein_radix(n, length) : 1;
       Pass& pass = d.pass[a];
       pass.paired = R2C && !forward && a == 0 && dim_x % 2 == 1;
       pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);
@@ -637,7 +643,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         }
         pass.root_offset = reuse ? d.pass[prev].root_offset : roots_host.size();
         if (!reuse) {
-          append_twiddles<T>(length, roots_host);
+          append_twiddles<T>(length / radix, roots_host);
         }
         if (real_packed) {
           for (int k = 0; k < n; ++k) {
@@ -653,14 +659,16 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       }
       if (blue) {
         pass.chirp_offset = roots_host.size();
-        // exp(i pi k^2 / n), with exact phase reduction before the conversion.
-        for (int k = 0; k < n; ++k) {
+        const int p = n / radix;
+        // exp(i pi k^2 / p), with exact phase reduction before the conversion.
+        for (int k = 0; k < p; ++k) {
           const double angle =
-              3.14159265358979323846 * static_cast<double>((1LL * k * k) % (2LL * n)) / n;
+              3.14159265358979323846 * static_cast<double>((1LL * k * k) % (2LL * p)) / p;
           roots_host.emplace_back(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
         }
         pass.spectrum_offset = roots_host.size();
-        roots_host.resize(roots_host.size() + static_cast<std::size_t>(length));
+        roots_host.resize(roots_host.size() + static_cast<std::size_t>(length / radix));
+        append_stage_twiddles(p, radix, roots_host);
       }
     }
   }

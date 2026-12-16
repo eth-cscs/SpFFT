@@ -80,13 +80,23 @@ to the output. No pass reads a part of the grid that was not written before, so 
 cleared, and backward transforms need no grid buffer besides the output (except R2C with an odd
 `dim_x` or values on the Nyquist plane, whose half spectrum is wider than the real output).
 
-Lengths with prime factors up to 7 use a mixed-radix Stockham FFT, other lengths Bluestein's
-algorithm. A line is transformed by one block where it fits in the block's shared memory, and by a
-sequence of multi-block Cooley–Tukey stages through a scratch buffer of a few MiB otherwise.
-Kernels of common lengths (a selection of the 2, 3, 5-smooth lengths from 32 to 1024 that
-plane-wave codes use) are compiled ahead of time; the others are compiled with NVRTC or hipRTC when a plan is created, and
-cached for the lifetime of the process, so later plans with the same lengths do not compile
-again.
+The 1D FFT of a line depends on the prime factors of its length:
+
+- **Prime factors up to 31**: a mixed-radix Stockham FFT, with the butterflies of each stage in
+  registers.
+- **A larger prime factor P whose P − 1 has only small factors**: Rader's algorithm, which turns
+  the P-point DFT into a cyclic convolution of length P − 1, computed with two Stockham FFTs.
+- **Other lengths**: Bluestein's algorithm, a convolution through Stockham FFTs of a padded length
+  of at least 2P − 1 with prime factors up to 7.
+
+A length with both small factors and a large prime is split into interleaved Rader or Bluestein
+transforms of the prime length, followed by a Stockham stage over the small factors. A line is
+transformed by one block where it fits in the block's shared memory, and by a sequence of
+multi-block Cooley–Tukey stages through a scratch buffer of a few MiB otherwise (Stockham or
+Bluestein, never Rader). Kernels of common lengths (a selection of the 2, 3, 5-smooth lengths from
+32 to 1024 that plane-wave codes use) are compiled ahead of time; the others are compiled with
+NVRTC or hipRTC when a plan is created, and cached for the lifetime of the process, so later plans
+with the same lengths do not compile again.
 
 The index maps that drive the gathers are compact where the input allows it: when the values of
 each z-column are consecutive in the input, z ascending in storage order (`0, 1, …, -2, -1`), a
@@ -94,7 +104,9 @@ z-column is described by its zero gap instead of a map entry per z. Inputs in an
 as well, with a larger map.
 
 R2C plans compute an even x length through a complex FFT of half the length where that is a
-single-block Stockham FFT, and transform two rows of an odd x length with one complex FFT.
+single-block Stockham FFT. Other x lengths use a complex FFT of the full length, which transforms
+two real rows at once for Rader and Bluestein lengths (where shared memory allows), and for odd
+Stockham lengths in backward transforms.
 
 ## Memory
 

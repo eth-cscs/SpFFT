@@ -192,6 +192,9 @@ struct BenchConfig {
   bool gpu_direct = true;
   std::string exchange = "default";
   bool json_output = false;
+  // GPU tuning sweep: SPFFT_BENCH_TUNE strings, one per line, timed in one process.
+  std::string tune_list;
+  int rounds = 1;
 };
 
 inline std::vector<std::string> split_csv(std::string_view s) {
@@ -236,7 +239,11 @@ inline void print_usage(const char* prog) {
       << "  --gpu                (GPU builds) Execute on GPU with device buffers\n"
       << "  --no-gpu-direct      (GPU+MPI builds) Stage MPI exchanges through host memory\n"
       << "  --exchange <type>    (v1 MPI only) default | buffered | compact | unbuffered\n"
-      << "  --json               Emit compact JSON output line\n";
+      << "  --json               Emit compact JSON output line\n"
+      << "  --tune-list <file>   (v2 GPU only) Time each SPFFT_BENCH_TUNE string in the file\n"
+      << "                       (one per line, empty for the default; - for stdin) and\n"
+      << "                       print one JSON line per string\n"
+      << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n";
 }
 
 inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false) {
@@ -367,6 +374,10 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
       cfg.exchange = std::string(need_val(i, arg));
     } else if (arg == "--json") {
       cfg.json_output = true;
+    } else if (arg == "--tune-list" && allow_product) {
+      cfg.tune_list = std::string(need_val(i, arg));
+    } else if (arg == "--rounds") {
+      cfg.rounds = std::stoi(std::string(need_val(i, arg)));
     } else {
       throw std::runtime_error("Unknown option: " + std::string(arg));
     }
@@ -376,6 +387,12 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
   }
   if (cfg.iters < 1) {
     throw std::runtime_error("-n must be at least 1");
+  }
+  if (cfg.rounds < 1) {
+    throw std::runtime_error("--rounds must be at least 1");
+  }
+  if (!cfg.tune_list.empty() && (!cfg.use_gpu || cfg.compare_product)) {
+    throw std::runtime_error("--tune-list requires --gpu and excludes --compare-product");
   }
   if (cfg.warmup < 0) {
     throw std::runtime_error("-w must not be negative");

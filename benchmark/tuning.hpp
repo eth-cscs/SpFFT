@@ -18,10 +18,10 @@ namespace spfft_bench {
 // Example: axis=x,forward,rader,batch=4 pins a decomposition and a launch parameter.
 // The default scope is x in both directions. The rtc switch applies to the entire plan.
 // See docs/concepts/gpu-tuning.md for the full syntax, constraints and JSON fields.
-inline void tune(spfft::Options& options) {
+// Install the overrides of one SPFFT_BENCH_TUNE string. Plan creation writes one JSON trace
+// record per stage to trace, which must outlive it.
+inline void tune(spfft::Options& options, const std::string& input, std::ostream& trace) {
   using namespace spfft::detail::gpu_fft;
-  const char* input = std::getenv("SPFFT_BENCH_TUNE");
-  if (!input) return;
   auto tuning = std::make_shared<Tuning>();
   ParameterRule params;
   AlgorithmRule algo;
@@ -102,8 +102,8 @@ inline void tune(spfft::Options& options) {
     tuning->parameters = [=](const auto& dev, const auto& q, const auto& s, int r) {
       return matches(q) ? params : parameter_rule(dev, q, s, r);
     };
-  tuning->trace = [matches, algo, modified](const DeviceLimits& dev, const PassRequest& q,
-                                            const Selection& s, bool aot) {
+  tuning->trace = [matches, algo, modified, out = &trace](
+                      const DeviceLimits& dev, const PassRequest& q, const Selection& s, bool aot) {
     const auto* profile = find_profile(dev);
     const auto name = [](RuleSource source) {
       return source == RuleSource::Architecture ? "architecture"
@@ -139,9 +139,13 @@ inline void tune(spfft::Options& options) {
              << ",\"multiprocessors\":" << dev.multiprocessors << ",\"compiler\":\"" << __VERSION__
              << "\""
              << ",\"aot\":" << aot << "}\n";
-      std::cerr << record.str();
+      *out << record.str();
     }
   };
   spfft::detail::Access::impl(options).gpu.tuning = std::move(tuning);
+}
+
+inline void tune(spfft::Options& options) {
+  if (const char* input = std::getenv("SPFFT_BENCH_TUNE")) tune(options, input, std::cerr);
 }
 }  // namespace spfft_bench

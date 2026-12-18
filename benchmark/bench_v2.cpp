@@ -18,10 +18,14 @@
 #include <complex>
 #include <cstddef>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <random>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -98,8 +102,15 @@ public:
   using Space = std::conditional_t<R2C, T, Complex>;
   using PlanT = std::conditional_t<R2C, spfft::PlanR2C<T>, spfft::PlanC2C<T>>;
 
-  V2PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg)
-      : plan_(create_plan(p, cfg)) {}
+  // tune: SPFFT_BENCH_TUNE string with its trace stream, instead of the environment.
+  struct Tune {
+    const std::string& spec;
+    std::ostream& trace;
+  };
+
+  V2PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
+               const Tune* tune = nullptr)
+      : plan_(create_plan(p, cfg, tune)) {}
 
   // The harness (shared with the v1 benchmark) calls frequency -> space "backward" and
   // space -> frequency "forward".
@@ -112,15 +123,20 @@ public:
   }
 
 private:
-  static PlanT create_plan(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg) {
+  static PlanT create_plan(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
+                           const Tune* tune) {
     spfft::Options opts;
     if (cfg.use_gpu) {
 #ifdef SPFFT_BENCH_GPU
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
       spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
-      spfft_bench::tune(opts);
+      if (tune) {
+        spfft_bench::tune(opts, tune->spec, tune->trace);
+      } else {
+        spfft_bench::tune(opts);
+      }
       // Order both transforms and the separate multiply on stream 0, with one final wait.
-      if (cfg.compare_product || cfg.gpu_events) spfft::gpu::set_stream(opts, nullptr);
+      if (cfg.compare_product || cfg.gpu_events || tune) spfft::gpu::set_stream(opts, nullptr);
 #else
       throw std::runtime_error("GPU benchmark requires GPU build");
 #endif
@@ -260,6 +276,155 @@ spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
   return res;
 }
 
+#ifdef SPFFT_BENCH_GPU
+std::string json_string(std::string_view s) {
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out + "\"";
+}
+
+// Time every SPFFT_BENCH_TUNE string of cfg.tune_list in this process, so that the GPU context is
+// initialized once. Each round creates the plans in a new random order and times them on stream
+// zero with GPU events. One plan exists at a time; the first creation of a runtime-compiled
+// kernel is cached for later rounds. Prints one JSON line per string, with the median time of
+// every round and the trace records of the plan.
+template <typename T, bool R2C>
+void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p,
+               const std::vector<std::string>& specs) {
+  using namespace spfft_bench;
+  using Clock = std::chrono::steady_clock;
+  using Runner = V2PlanRunner<T, R2C>;
+  using Complex = std::complex<T>;
+  using Space = typename Runner::Space;
+  if (p.num_ranks > 1) throw std::runtime_error("--tune-list supports a single rank");
+
+  const auto n = static_cast<std::size_t>(p.num_values());
+  const std::size_t plane = static_cast<std::size_t>(p.dim_x) * p.dim_y;
+  const std::size_t points = plane * p.num_local_xy_planes;
+  AlignedBuffer<Complex> freq(n), freq_out(n);
+  AlignedBuffer<Space> space(points);
+  for (std::size_t i = 0; i < n; ++i) freq[i] = static_cast<Complex>(p.values[i]);
+  for (std::size_t i = 0; i < points; ++i) {
+    if constexpr (R2C) {
+      space[i] = static_cast<T>(det_unit_val(i));
+    } else {
+      space[i] =
+          Complex(static_cast<T>(det_unit_val(2 * i)), static_cast<T>(det_unit_val(2 * i + 1)));
+    }
+  }
+  BenchDeviceBuffer<Complex> d_freq(n), d_freq_out(n);
+  BenchDeviceBuffer<Space> d_space(points), d_space_out(points);
+  d_freq.upload(freq.data());
+  d_space.upload(space.data());
+
+  struct Candidate {
+    std::string error, trace;
+    double setup_ms = 0, roundtrip_err = 0;
+    std::vector<double> bwd, fwd;
+  };
+  std::vector<Candidate> results(specs.size());
+  const bool time_bwd = cfg.direction != Direction::Forward;
+  const bool time_fwd = cfg.direction != Direction::Backward;
+  BenchEvent start, stop;
+  auto median = [&](auto&& run) {
+    for (int w = 0; w < cfg.warmup; ++w) run();
+    std::vector<double> samples;
+    for (int it = 0; it < cfg.iters; ++it) {
+      start.record();
+      run();
+      samples.push_back(stop.elapsed_since(start));
+    }
+    return median_ms(std::move(samples));
+  };
+
+  std::mt19937 rng(0);
+  std::vector<std::size_t> order(specs.size());
+  std::iota(order.begin(), order.end(), std::size_t(0));
+  for (int round = 0; round < cfg.rounds; ++round) {
+    std::shuffle(order.begin(), order.end(), rng);
+    for (std::size_t i : order) {
+      auto& c = results[i];
+      if (!c.error.empty()) continue;
+      try {
+        std::ostringstream trace;
+        const typename Runner::Tune tune{specs[i], trace};
+        const auto t0 = Clock::now();
+        Runner plan(p, cfg, &tune);
+        if (round == 0) {
+          c.setup_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+          c.trace = trace.str();
+          plan.backward(d_freq.data(), d_space_out.data());
+          plan.forward(d_space_out.data(), d_freq_out.data());
+          d_freq_out.download(freq_out.data());
+          c.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq.data(), p);
+        }
+        if (time_bwd)
+          c.bwd.push_back(median([&] { plan.backward(d_freq.data(), d_space_out.data()); }));
+        if (time_fwd)
+          c.fwd.push_back(median([&] { plan.forward(d_space.data(), d_freq_out.data()); }));
+      } catch (const std::exception& e) {
+        c.error = e.what();
+      }
+    }
+  }
+
+  const auto header = make_result(cfg, p, "spfft_v2_gpu");
+  const std::string grid =
+      std::to_string(p.dim_x) + "x" + std::to_string(p.dim_y) + "x" + std::to_string(p.dim_z);
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    const auto& c = results[i];
+    std::ostringstream line;
+    line.precision(9);
+    auto list = [&](const char* key, const std::vector<double>& values) {
+      line << ",\"" << key << "\":[";
+      for (std::size_t k = 0; k < values.size(); ++k) line << (k ? "," : "") << values[k];
+      line << "]";
+    };
+    line << "{\"tune\":" << json_string(specs[i]) << ",\"grid\":\"" << grid << "\",\"type\":\""
+         << (header.r2c ? "r2c" : "c2c") << "\",\"precision\":\""
+         << (std::is_same_v<T, double> ? "double" : "float") << "\",\"ok\":" << c.error.empty();
+    if (!c.error.empty()) {
+      line << ",\"error\":" << json_string(c.error);
+    } else {
+      line << ",\"setup_ms\":" << c.setup_ms << ",\"roundtrip_err\":" << c.roundtrip_err;
+      list("bwd_median_ms", c.bwd);
+      list("fwd_median_ms", c.fwd);
+      line << ",\"stages\":[";
+      std::istringstream records(c.trace);
+      bool first = true;
+      for (std::string record; std::getline(records, record);) {
+        line << (first ? "" : ",") << record;
+        first = false;
+      }
+      line << "]";
+    }
+    std::cout << line.str() << "}\n";
+  }
+}
+
+std::vector<std::string> read_tune_list(const std::string& path) {
+  std::ifstream file;
+  if (path != "-") {
+    file.open(path);
+    if (!file) throw std::runtime_error("Cannot open " + path);
+  }
+  std::istream& in = path == "-" ? std::cin : file;
+  std::vector<std::string> specs;
+  for (std::string line; std::getline(in, line);) specs.push_back(line);
+  if (specs.empty()) throw std::runtime_error("Empty --tune-list");
+  return specs;
+}
+#endif
+
 template <typename T, bool R2C>
 spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
                                    const spfft_bench::Problem& p) {
@@ -283,6 +448,20 @@ int main(int argc, char** argv) {
     }
     const auto global_prob = spfft_bench::make_problem(cfg.problem);
     const auto prob = spfft_bench::distribute(global_prob, mpi.rank(), mpi.size());
+
+#ifdef SPFFT_BENCH_GPU
+    if (!cfg.tune_list.empty()) {
+      const auto specs = read_tune_list(cfg.tune_list);
+      if (cfg.precision == spfft_bench::Precision::Double) {
+        cfg.problem.r2c ? run_sweep<double, true>(cfg, prob, specs)
+                        : run_sweep<double, false>(cfg, prob, specs);
+      } else {
+        cfg.problem.r2c ? run_sweep<float, true>(cfg, prob, specs)
+                        : run_sweep<float, false>(cfg, prob, specs);
+      }
+      return 0;
+    }
+#endif
 
     spfft_bench::BenchResult res;
     if (cfg.precision == spfft_bench::Precision::Double) {

@@ -107,6 +107,24 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
   interleaved runs. Evaluate `setup_ms` separately because it includes tracing and any
   runtime compilation. Check adjacent sizes and representative sparse inputs before adopting a rule.
 
+### Time several configurations in one process
+
+Starting the benchmark initializes the GPU, which can take longer than timing the transforms.
+To compare many configurations, list one `SPFFT_BENCH_TUNE` string per line in a file and
+pass it with `--tune-list`. An empty line stands for the default policies. With `--rounds`,
+the benchmark runs every configuration once per round, in a new random order each round.
+
+```sh
+printf '%s\n' '' 'axis=x,forward,order=9x5x6' 'axis=x,forward,order=5x6x3x3' >list.txt
+"$bench" --gpu -d 270,64,64 -D forward -w 10 -n 100 --rounds 5 --tune-list list.txt
+```
+
+Stdout then contains one JSON line per configuration, in the order of the file: `tune`,
+`ok` and, for a failed configuration, `error`. Otherwise it reports `setup_ms` and
+`roundtrip_err` from the first round, the median time of every round in `fwd_median_ms` and
+`bwd_median_ms`, and the trace records of the plan in `stages`. Only one plan exists at a
+time. A runtime-compiled kernel is compiled in the first round and reused afterwards.
+
 ## Search automatically
 
 `benchmark/tune_sweep.py` runs these experiments for one pass and prints the result as table
@@ -147,10 +165,10 @@ The entries match the measured length, axis, precision, direction and transform 
 The script reports the number of lines it measured with. Add a line range if the gain
 depends on it, and check adjacent sizes before adopting an entry. Use `--dry-run` to list
 the candidates without timing them, `--phases` to select phases, `--candidates` to time
-your own tuning strings as well, and `--output` to keep all timings as JSON. Each candidate
-runs as a separate benchmark process, so a sweep with the default five rounds takes a few
-minutes per phase. Multi-block passes only get the algorithm phase, because a parameter
-override applies to every stage.
+your own tuning strings as well, and `--output` to keep all timings as JSON. Each phase is
+one benchmark process with `--tune-list`, so the example above takes about ten seconds on a
+GH200. Multi-block passes only get the algorithm phase, because a parameter override applies
+to every stage.
 
 ## Add a persistent architecture rule
 

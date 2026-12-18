@@ -11,8 +11,9 @@ trace and sweeps in up to three phases, each starting from the winner of the pre
   2. order:      permutations and regroupings of the radix order
   3. geometry:   threads per line and lines per block
 
-Every phase runs all its candidates once per round in shuffled order, and ranks them by the
-median over rounds of the benchmark's median time. A final confirmation compares the best
+Every phase is one benchmark process (--tune-list), which initializes the GPU once and runs
+all candidates once per round in shuffled order. Candidates are ranked by the median over
+rounds of the benchmark's median time. A final confirmation compares the best
 configuration with the baseline. If it is faster by more than --min-gain, the script prints
 table entries for src/spfft/gpu/tuning/profiles.hpp.
 
@@ -27,10 +28,11 @@ import itertools
 import json
 import math
 import os
-import random
 import statistics
 import subprocess
 import sys
+import tempfile
+import time
 
 AXES = "xyz"
 MAX_RADIX = 31
@@ -42,40 +44,41 @@ MAX_TILE = 2048  # max_convolution_tile
 
 
 class Run:
-    def __init__(self, ok, time_ms=None, error=None, stages=None, summary=None):
-        self.ok = ok
-        self.time_ms = time_ms
-        self.error = error
-        self.stages = stages or []
-        self.summary = summary or {}
+    def __init__(self, record, args):
+        self.ok = record["ok"]
+        self.error = record.get("error")
+        self.summary = record
+        key = "fwd_median_ms" if args.direction == "forward" else "bwd_median_ms"
+        self.times = record.get(key, [])
+        forward = args.direction == "forward"
+        self.stages = [r for r in record.get("stages", [])
+                       if r["axis"] == AXES.index(args.axis) and bool(r["forward"]) == forward]
+
+
+def spec(args, tune):
+    """The SPFFT_BENCH_TUNE string of a candidate; empty for the default policies."""
+    return f"axis={args.axis},{args.direction},{tune}" if tune else ""
+
+
+def run_list(args, tunes, rounds):
+    """Time all candidates in one benchmark process (--tune-list), interleaved over rounds."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
+        f.write("".join(spec(args, t) + "\n" for t in tunes))
+        f.flush()
+        cmd = [args.binary, "--gpu", "-D", args.direction, "-w", str(args.warmup),
+               "-n", str(args.iters), "--rounds", str(rounds), "--tune-list", f.name]
+        proc = subprocess.run(cmd + args.bench_args, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.exit(f"Benchmark failed: {proc.stderr.strip()}")
+    records = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+    if len(records) != len(tunes):
+        sys.exit(f"Expected {len(tunes)} results, got {len(records)}")
+    return [Run(r, args) for r in records]
 
 
 def run_bench(args, tune):
-    """Run the benchmark once with SPFFT_BENCH_TUNE=tune (empty for the baseline)."""
-    direction = args.direction
-    spec = f"axis={args.axis},{direction}" + (f",{tune}" if tune else "")
-    env = dict(os.environ, SPFFT_BENCH_TUNE=spec if tune else "")
-    cmd = [args.binary, "--gpu", "--json", "-D", direction, "-w", str(args.warmup),
-           "-n", str(args.iters)] + args.bench_args
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
-    records = []
-    errors = []
-    for line in proc.stderr.splitlines():
-        if line.startswith("{"):
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                errors.append(line)
-        elif line.strip():
-            errors.append(line.strip())
-    if proc.returncode != 0:
-        return Run(False, error="; ".join(errors) or f"exit code {proc.returncode}")
-    summary = json.loads(proc.stdout.strip().splitlines()[-1])
-    forward = direction == "forward"
-    stages = [r for r in records
-              if r["axis"] == AXES.index(args.axis) and bool(r["forward"]) == forward]
-    key = "fwd_median_ms" if forward else "bwd_median_ms"
-    return Run(True, summary[key], stages=stages, summary=summary)
+    """Run one candidate for one round, for its trace."""
+    return run_list(args, [tune], 1)[0]
 
 
 def accuracy_limit(summary, baseline_err):
@@ -88,29 +91,21 @@ def accuracy_limit(summary, baseline_err):
 def sweep(args, name, candidates, baseline_err, rounds):
     """Time candidates (tuning strings) interleaved over rounds. Returns ranked results."""
     candidates = list(dict.fromkeys(candidates))
-    times = {c: [] for c in candidates}
-    failed = {}
     print(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds", flush=True)
-    for r in range(rounds):
-        order = [c for c in candidates if c not in failed]
-        random.shuffle(order)
-        for c in order:
-            run = run_bench(args, c)
-            if not run.ok:
-                failed[c] = run.error
-                continue
-            if run.summary["roundtrip_err"] > accuracy_limit(run.summary, baseline_err):
-                failed[c] = f"roundtrip error {run.summary['roundtrip_err']:.3g}"
-                continue
-            times[c].append(run.time_ms)
-        print(f"   round {r + 1}/{rounds} done", flush=True)
+    start = time.perf_counter()
+    runs = run_list(args, candidates, rounds)
+    failed = {}
     results = []
-    for c in candidates:
-        if c in failed:
-            continue
-        t = times[c]
-        results.append({"tune": c, "median_ms": statistics.median(t), "min_ms": min(t),
-                        "max_ms": max(t)})
+    for c, run in zip(candidates, runs):
+        if not run.ok:
+            failed[c] = run.error
+        elif run.summary["roundtrip_err"] > accuracy_limit(run.summary, baseline_err):
+            failed[c] = f"roundtrip error {run.summary['roundtrip_err']:.3g}"
+        else:
+            t = run.times
+            results.append({"tune": c, "median_ms": statistics.median(t), "min_ms": min(t),
+                            "max_ms": max(t), "rounds_ms": t, "stages": run.stages})
+    print(f"   {time.perf_counter() - start:.1f} s")
     results.sort(key=lambda x: x["median_ms"])
     base = next((x["median_ms"] for x in results if x["tune"] == candidates[0]), None)
     for x in results[: args.show]:
@@ -294,7 +289,6 @@ def main():
     parser.add_argument("--dry-run", action="store_true",
                         help="print the baseline and the candidates without timing them")
     parser.add_argument("--show", type=int, default=8, help="results shown per phase")
-    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output", help="write all results as JSON to this file")
     parser.epilog = "Arguments after -- go to the benchmark, e.g. -- -d 270,64,64 -P double."
     argv = sys.argv[1:]
@@ -302,7 +296,6 @@ def main():
     args = parser.parse_args(argv[:split])
     args.bench_args = argv[split + 1:]
     phases = args.phases.split(",")
-    random.seed(args.seed)
 
     base = run_bench(args, "")
     if not base.ok:
@@ -330,16 +323,21 @@ def main():
             return start
         results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds)
         report["phases"][name] = {"results": results, "rejected": failed}
-        return results[0]["tune"] if results else start
+        if not results:
+            sys.exit(f"Every candidate of the {name} phase failed, including {start or 'the baseline'!r}")
+        return results[0]["tune"]
+
+    def traced(name, tune):
+        return next(x for x in report["phases"][name]["results"] if x["tune"] == tune)["stages"]
 
     # Only a convolution (Rader or Bluestein) has an algorithm to choose.
     if "algorithm" in phases and stage["length"] != stage["fft"]:
         rader = stage["length"] < stage["fft"]
         algorithm = phase("algorithm", algorithm_candidates(stage["fft"], rader))
         if algorithm and not args.dry_run:
-            run = run_bench(args, algorithm)
-            stage = run.stages[0]
-            multi = len(run.stages) > 1
+            stages = traced("algorithm", algorithm)
+            stage = stages[0]
+            multi = len(stages) > 1
             print("  selected:", describe(stage))
     params = ""
     if multi and ("order" in phases or "geometry" in phases):
@@ -383,9 +381,8 @@ def main():
     if gain < args.min_gain:
         print(f"Below --min-gain {args.min_gain:.0%}: keep the baseline.")
         return
-    final = run_bench(args, best)
     algorithm, params = split_tune(best)
-    entries(args, base_stage, final.stages[0], algorithm, params)
+    entries(args, base_stage, traced("confirmation", best)[0], algorithm, params)
 
 
 if __name__ == "__main__":

@@ -144,6 +144,174 @@ inline constexpr AlgorithmEntry sm90_algorithms[] = {
 };
 
 inline constexpr ParameterEntry sm90_parameters[] = {
+    // 5-smooth lengths 135-1024 from benchmark/tune_sweep.py, one entry per length and pass
+    // kind where the confirmed gain of the forward FP64 pass (backward for R2C z) was at least
+    // 3%, on n x 192 x 192 sphere grids rotated to the axis. The best radix order differs
+    // between axes, so these are parameter entries rather than radix orders. Odd R2C x
+    // lengths only forward: the backward pass pairs rows and was up to 23% slower.
+    {{.n = 225, .axis = 2, .forward = 0, .real = 1},
+     {.stage = 225, .multi = 0},
+     {.order = {3, 3, 5, 5}}},  // 3%
+    {{.n = 240, .axis = 2, .forward = 0, .real = 1},
+     {.stage = 240, .multi = 0},
+     {.threads = 30, .batch = 4}},  // 6%
+    {{.n = 256, .axis = 2, .forward = 0, .real = 1},
+     {.stage = 256, .multi = 0},
+     {.order = {8, 8, 4}}},  // 4%
+    {{.n = 405, .axis = 2, .forward = 0, .real = 1},
+     {.stage = 405, .multi = 0},
+     {.threads = 135, .batch = 2, .order = {3, 5, 3, 3, 3}}},  // 3%
+    {{.n = 135, .axis = 0, .real = 0},
+     {.stage = 135, .multi = 0},
+     {.threads = 45, .batch = 1, .order = {3, 5, 3, 3}}},  // 11%
+    {{.n = 135, .axis = 0, .forward = 1, .real = 1},
+     {.stage = 135, .multi = 0},
+     {.threads = 15, .batch = 8, .order = {9, 3, 5}}},  // 10%
+    {{.n = 144, .axis = 0, .real = 0},
+     {.stage = 144, .multi = 0},
+     {.threads = 24, .batch = 4}},                                                     // 15%
+    {{.n = 144, .axis = 1}, {.stage = 144, .multi = 0}, {.threads = 24, .batch = 8}},  // 6%
+    {{.n = 150, .axis = 0, .real = 0},
+     {.stage = 150, .multi = 0},
+     {.threads = 30, .batch = 2}},                                                     // 6%
+    {{.n = 150, .axis = 1}, {.stage = 150, .multi = 0}, {.threads = 30, .batch = 8}},  // 5%
+    {{.n = 160, .axis = 0, .real = 0},
+     {.stage = 160, .multi = 0},
+     {.threads = 32, .batch = 1, .order = {8, 5, 4}}},                                     // 7%
+    {{.n = 160, .axis = 0, .real = 1}, {.stage = 80, .multi = 0}, {.order = {2, 4, 10}}},  // 4%
+    {{.n = 192, .axis = 0, .real = 1}, {.stage = 96, .multi = 0}, {.order = {8, 12}}},     // 6%
+    {{.n = 192, .axis = 1},
+     {.stage = 192, .multi = 0},
+     {.threads = 24, .batch = 8, .order = {8, 2, 4, 3}}},  // 5%
+    {{.n = 200, .axis = 0, .real = 0},
+     {.stage = 200, .multi = 0},
+     {.threads = 40, .batch = 8}},                                                         // 5%
+    {{.n = 225, .axis = 0, .real = 0}, {.stage = 225, .multi = 0}, {.order = {5, 9, 5}}},  // 8%
+    {{.n = 225, .axis = 0, .bytes = 16, .forward = 1, .real = 1},
+     {.stage = 225, .multi = 0},
+     {.order = {9, 5, 5}}},  // 6%
+    {{.n = 240, .axis = 0, .real = 0},
+     {.stage = 240, .multi = 0},
+     {.threads = 48, .batch = 4, .order = {8, 6, 5}}},  // 9%
+    {{.n = 240, .axis = 0, .real = 1},
+     {.stage = 120, .multi = 0},
+     {.threads = 24, .batch = 4}},  // 8%
+    {{.n = 243, .axis = 0, .forward = 1, .real = 1},
+     {.stage = 243, .multi = 0},
+     {.threads = 27, .batch = 2, .order = {9, 3, 3, 3}}},                                     // 16%
+    {{.n = 256, .axis = 1}, {.stage = 256, .multi = 0}, {.order = {8, 2, 4, 4}}},             // 4%
+    {{.n = 270, .axis = 0, .real = 0}, {.stage = 270, .multi = 0}, {.order = {3, 5, 6, 3}}},  // 4%
+    {{.n = 270, .axis = 1}, {.stage = 270, .multi = 0}, {.order = {6, 5, 3, 3}}},             // 3%
+    {{.n = 288, .axis = 0, .real = 0},
+     {.stage = 288, .multi = 0},
+     {.threads = 48, .batch = 2}},  // 14%
+    {{.n = 288, .axis = 0, .real = 1},
+     {.stage = 144, .multi = 0},
+     {.threads = 24, .batch = 4}},                                                          // 7%
+    {{.n = 300, .axis = 0, .real = 0}, {.stage = 300, .multi = 0}, {.order = {10, 5, 6}}},  // 9%
+    {{.n = 300, .axis = 0, .real = 1},
+     {.stage = 150, .multi = 0},
+     {.threads = 30, .batch = 2}},  // 8%
+    {{.n = 300, .axis = 1},
+     {.stage = 300, .multi = 0},
+     {.threads = 30, .batch = 8, .order = {10, 5, 6}}},                                       // 6%
+    {{.n = 320, .axis = 0, .real = 0}, {.stage = 320, .multi = 0}, {.order = {8, 4, 5, 2}}},  // 7%
+    {{.n = 320, .axis = 0, .real = 1},
+     {.stage = 160, .multi = 0},
+     {.threads = 32, .batch = 1}},  // 5%
+    {{.n = 320, .axis = 1},
+     {.stage = 320, .multi = 0},
+     {.threads = 40, .batch = 8, .order = {8, 8, 5}}},                                     // 7%
+    {{.n = 360, .axis = 0, .real = 0}, {.stage = 360, .multi = 0}, {.order = {9, 8, 5}}},  // 9%
+    {{.n = 360, .axis = 1}, {.stage = 360, .multi = 0}, {.order = {5, 9, 8}}},             // 5%
+    {{.n = 400, .axis = 0, .real = 0},
+     {.stage = 400, .multi = 0},
+     {.threads = 80, .batch = 1, .order = {10, 8, 5}}},  // 8%
+    {{.n = 400, .axis = 0, .real = 1},
+     {.stage = 200, .multi = 0},
+     {.threads = 40, .batch = 4}},  // 5%
+    {{.n = 405, .axis = 0, .forward = 1, .real = 1},
+     {.stage = 405, .multi = 0},
+     {.threads = 45, .batch = 2, .order = {9, 3, 3, 5}}},  // 9%
+    {{.n = 432, .axis = 0, .real = 0},
+     {.stage = 432, .multi = 0},
+     {.threads = 54, .batch = 1, .order = {9, 6, 8}}},                                        // 13%
+    {{.n = 432, .axis = 1}, {.stage = 432, .multi = 0}, {.order = {8, 6, 3, 3}}},             // 5%
+    {{.n = 450, .axis = 0, .real = 0}, {.stage = 450, .multi = 0}, {.order = {6, 5, 5, 3}}},  // 4%
+    {{.n = 450, .axis = 1}, {.stage = 450, .multi = 0}, {.order = {6, 5, 5, 3}}},             // 9%
+    {{.n = 480, .axis = 0, .real = 0},
+     {.stage = 480, .multi = 0},
+     {.threads = 60, .batch = 1, .order = {10, 6, 8}}},  // 16%
+    {{.n = 480, .axis = 0, .real = 1},
+     {.stage = 240, .multi = 0},
+     {.threads = 48, .batch = 2, .order = {8, 6, 5}}},                           // 7%
+    {{.n = 480, .axis = 1}, {.stage = 480, .multi = 0}, {.order = {10, 6, 8}}},  // 4%
+    {{.n = 486, .axis = 0, .real = 0},
+     {.stage = 486, .multi = 0},
+     {.order = {3, 6, 3, 3, 3}}},  // 3%
+    {{.n = 540, .axis = 0, .real = 1},
+     {.stage = 270, .multi = 0},
+     {.threads = 90, .batch = 1, .order = {6, 5, 3, 3}}},                          // 6%
+    {{.n = 540, .axis = 1}, {.stage = 540, .multi = 0}, {.order = {6, 6, 5, 3}}},  // 4%
+    {{.n = 576, .axis = 0, .real = 1},
+     {.stage = 288, .multi = 0},
+     {.threads = 48, .batch = 2}},                                                 // 5%
+    {{.n = 576, .axis = 1}, {.stage = 576, .multi = 0}, {.order = {8, 8, 3, 3}}},  // 3%
+    {{.n = 600, .axis = 0, .real = 0},
+     {.stage = 600, .multi = 0},
+     {.threads = 120, .batch = 1, .order = {8, 5, 5, 3}}},  // 15%
+    {{.n = 600, .axis = 0, .real = 1},
+     {.stage = 300, .multi = 0},
+     {.threads = 60, .batch = 1, .order = {10, 5, 6}}},                                       // 11%
+    {{.n = 600, .axis = 1}, {.stage = 600, .multi = 0}, {.order = {5, 5, 8, 3}}},             // 4%
+    {{.n = 640, .axis = 0, .real = 0}, {.stage = 640, .multi = 0}, {.order = {8, 8, 10}}},    // 7%
+    {{.n = 640, .axis = 2, .real = 0}, {.stage = 640, .multi = 0}, {.order = {10, 8, 8}}},    // 3%
+    {{.n = 648, .axis = 0, .real = 0}, {.stage = 648, .multi = 0}, {.order = {9, 8, 3, 3}}},  // 4%
+    {{.n = 675, .axis = 0, .real = 0},
+     {.stage = 675, .multi = 0},
+     {.order = {5, 3, 5, 3, 3}}},  // 4%
+    {{.n = 675, .axis = 0, .bytes = 16, .forward = 1, .real = 1},
+     {.stage = 675, .multi = 0},
+     {.order = {9, 5, 3, 5}}},                                                        // 4%
+    {{.n = 675, .axis = 1}, {.stage = 675, .multi = 0}, {.order = {5, 5, 3, 3, 3}}},  // 13%
+    {{.n = 720, .axis = 0, .real = 0},
+     {.stage = 720, .multi = 0},
+     {.threads = 120, .batch = 1, .order = {8, 5, 6, 3}}},  // 14%
+    {{.n = 720, .axis = 0, .real = 1},
+     {.stage = 360, .multi = 0},
+     {.threads = 72, .batch = 2}},  // 4%
+    {{.n = 750, .axis = 0, .real = 0},
+     {.stage = 750, .multi = 0},
+     {.threads = 150, .batch = 1}},                                                           // 4%
+    {{.n = 750, .axis = 1}, {.stage = 750, .multi = 0}, {.threads = 150, .batch = 4}},        // 4%
+    {{.n = 768, .axis = 0, .real = 0}, {.stage = 768, .multi = 0}, {.order = {8, 12, 8}}},    // 5%
+    {{.n = 768, .axis = 1}, {.stage = 768, .multi = 0}, {.order = {8, 8, 6, 2}}},             // 11%
+    {{.n = 768, .axis = 2, .real = 0}, {.stage = 768, .multi = 0}, {.order = {8, 8, 6, 2}}},  // 5%
+    {{.n = 800, .axis = 0, .real = 1}, {.stage = 400, .multi = 0}, {.order = {5, 8, 10}}},    // 5%
+    {{.n = 810, .axis = 0, .real = 0},
+     {.stage = 810, .multi = 0},
+     {.order = {6, 5, 3, 3, 3}}},                                                     // 5%
+    {{.n = 810, .axis = 1}, {.stage = 810, .multi = 0}, {.order = {6, 5, 3, 3, 3}}},  // 14%
+    {{.n = 864, .axis = 0, .real = 0},
+     {.stage = 864, .multi = 0},
+     {.threads = 144, .batch = 2, .order = {8, 6, 3, 6}}},  // 12%
+    {{.n = 864, .axis = 0, .real = 1},
+     {.stage = 432, .multi = 0},
+     {.threads = 54, .batch = 1, .order = {9, 6, 8}}},                             // 5%
+    {{.n = 864, .axis = 1}, {.stage = 864, .multi = 0}, {.order = {8, 6, 6, 3}}},  // 13%
+    {{.n = 900, .axis = 0, .real = 1},
+     {.stage = 450, .multi = 0},
+     {.threads = 90, .batch = 2}},                                                            // 3%
+    {{.n = 960, .axis = 0, .real = 1}, {.stage = 480, .multi = 0}, {.order = {10, 6, 8}}},    // 4%
+    {{.n = 960, .axis = 1}, {.stage = 960, .multi = 0}, {.order = {3, 5, 8, 8}}},             // 5%
+    {{.n = 960, .axis = 2, .real = 0}, {.stage = 960, .multi = 0}, {.order = {5, 8, 8, 3}}},  // 3%
+    {{.n = 972, .axis = 1},
+     {.stage = 972, .multi = 0},
+     {.threads = 108, .batch = 8, .order = {9, 6, 6, 3}}},                           // 9%
+    {{.n = 1024, .axis = 1}, {.stage = 1024, .multi = 0}, {.order = {8, 8, 8, 2}}},  // 10%
+    {{.n = 1024, .axis = 2, .real = 0},
+     {.stage = 1024, .multi = 0},
+     {.order = {8, 8, 8, 2}}},  // 5%
     // For 31 x 16 and 31 x 32, one thread per radix-31 butterfly keeps the expensive first
     // stage full and avoids register spills in large FP64 blocks.
     {{.bytes = 8}, {.split = 1, .stage = 496, .multi = 0}, {.threads = 16, .batch = 8}},

@@ -107,6 +107,51 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
   interleaved runs. Evaluate `setup_ms` separately because it includes tracing and any
   runtime compilation. Check adjacent sizes and representative sparse inputs before adopting a rule.
 
+## Search automatically
+
+`benchmark/tune_sweep.py` runs these experiments for one pass and prints the result as table
+entries for an architecture profile. It reads the baseline configuration from the trace,
+then sweeps in up to three phases, each starting from the winner of the previous one:
+
+1. **algorithm**: Rader and Bluestein lengths and splits, only for passes that are not
+   direct FFTs.
+2. **order**: every permutation of the baseline radices, then regroupings that merge two
+   radices into one butterfly or split one into two.
+3. **geometry**: thread counts from the stage radices, combined with lines per block.
+
+```sh
+benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --axis x --direction forward \
+  -- -d 270,64,64 -P double
+```
+
+Arguments after `--` go to the benchmark. Each phase runs all its candidates once per round,
+in a new random order every round, and ranks them by the median over rounds of the
+benchmark's median time. Candidates that the planner rejects or that lose accuracy are left
+out. A final run compares the best configuration with the baseline over twice as many rounds.
+If it is faster by more than `--min-gain` (3% by default), the script prints entries. For the
+example above on a GH200, the order phase found `9x5x6`, 6.8% faster than the baseline
+`6x3x3x5` in the confirmation, and the script printed:
+
+```cpp
+// parameters table
+{{.n = 270, .axis = 0, .bytes = 16, .forward = 1, .real = 0},
+ {.length = 270, .split = 1, .stage = 270, .multi = 0},
+ {.order = {9, 5, 6}}},
+```
+
+The script also notes when the baseline used a precompiled kernel and the new configuration
+did not. For a precompiled length, a parameter entry without a line range joins the catalog
+when the library is rebuilt (see [Precompiled kernels](#precompiled-kernels)).
+
+The entries match the measured length, axis, precision, direction and transform kind only.
+The script reports the number of lines it measured with. Add a line range if the gain
+depends on it, and check adjacent sizes before adopting an entry. Use `--dry-run` to list
+the candidates without timing them, `--phases` to select phases, `--candidates` to time
+your own tuning strings as well, and `--output` to keep all timings as JSON. Each candidate
+runs as a separate benchmark process, so a sweep with the default five rounds takes a few
+minutes per phase. Multi-block passes only get the algorithm phase, because a parameter
+override applies to every stage.
+
 ## Add a persistent architecture rule
 
 The planner combines two layers:

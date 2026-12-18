@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Search GPU FFT tuning overrides for one pass of bench_spfft_v2 and print a profile entry.
+
+The script times the benchmark with SPFFT_BENCH_TUNE overrides for one axis and direction
+(see docs/concepts/gpu-tuning.md). It reads the baseline configuration from the benchmark
+trace and sweeps in up to three phases, each starting from the winner of the previous one:
+
+  1. algorithm:  Rader and Bluestein lengths and splits, for passes that are not direct FFTs
+  2. order:      permutations and regroupings of the radix order
+  3. geometry:   threads per line and lines per block
+
+Every phase runs all its candidates once per round in shuffled order, and ranks them by the
+median over rounds of the benchmark's median time. A final confirmation compares the best
+configuration with the baseline. If it is faster by more than --min-gain, the script prints
+table entries for src/spfft/gpu/tuning/profiles.hpp.
+
+Example, forward x pass of a 270 x 64 x 64 FP64 grid:
+
+  benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --axis x --direction forward \\
+      -- -d 270,64,64 -P double
+"""
+
+import argparse
+import itertools
+import json
+import math
+import os
+import random
+import statistics
+import subprocess
+import sys
+
+AXES = "xyz"
+MAX_RADIX = 31
+MAX_SPLIT = 16  # max_outer_butterfly
+MAX_TILE = 2048  # max_convolution_tile
+
+
+# --- Benchmark runs ---------------------------------------------------------------------------
+
+
+class Run:
+    def __init__(self, ok, time_ms=None, error=None, stages=None, summary=None):
+        self.ok = ok
+        self.time_ms = time_ms
+        self.error = error
+        self.stages = stages or []
+        self.summary = summary or {}
+
+
+def run_bench(args, tune):
+    """Run the benchmark once with SPFFT_BENCH_TUNE=tune (empty for the baseline)."""
+    direction = args.direction
+    spec = f"axis={args.axis},{direction}" + (f",{tune}" if tune else "")
+    env = dict(os.environ, SPFFT_BENCH_TUNE=spec if tune else "")
+    cmd = [args.binary, "--gpu", "--json", "-D", direction, "-w", str(args.warmup),
+           "-n", str(args.iters)] + args.bench_args
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    records = []
+    errors = []
+    for line in proc.stderr.splitlines():
+        if line.startswith("{"):
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                errors.append(line)
+        elif line.strip():
+            errors.append(line.strip())
+    if proc.returncode != 0:
+        return Run(False, error="; ".join(errors) or f"exit code {proc.returncode}")
+    summary = json.loads(proc.stdout.strip().splitlines()[-1])
+    forward = direction == "forward"
+    stages = [r for r in records
+              if r["axis"] == AXES.index(args.axis) and bool(r["forward"]) == forward]
+    key = "fwd_median_ms" if forward else "bwd_median_ms"
+    return Run(True, summary[key], stages=stages, summary=summary)
+
+
+def accuracy_limit(summary, baseline_err):
+    # Reject configurations that lose accuracy: within a factor of the baseline, and at least
+    # a small multiple of the precision's rounding error.
+    eps = 1e-15 if summary["precision"] == "double" else 1e-6
+    return max(10 * baseline_err, 100 * eps)
+
+
+def sweep(args, name, candidates, baseline_err, rounds):
+    """Time candidates (tuning strings) interleaved over rounds. Returns ranked results."""
+    candidates = list(dict.fromkeys(candidates))
+    times = {c: [] for c in candidates}
+    failed = {}
+    print(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds", flush=True)
+    for r in range(rounds):
+        order = [c for c in candidates if c not in failed]
+        random.shuffle(order)
+        for c in order:
+            run = run_bench(args, c)
+            if not run.ok:
+                failed[c] = run.error
+                continue
+            if run.summary["roundtrip_err"] > accuracy_limit(run.summary, baseline_err):
+                failed[c] = f"roundtrip error {run.summary['roundtrip_err']:.3g}"
+                continue
+            times[c].append(run.time_ms)
+        print(f"   round {r + 1}/{rounds} done", flush=True)
+    results = []
+    for c in candidates:
+        if c in failed:
+            continue
+        t = times[c]
+        results.append({"tune": c, "median_ms": statistics.median(t), "min_ms": min(t),
+                        "max_ms": max(t)})
+    results.sort(key=lambda x: x["median_ms"])
+    base = next((x["median_ms"] for x in results if x["tune"] == candidates[0]), None)
+    for x in results[: args.show]:
+        rel = f"{x['median_ms'] / base - 1:+7.1%}" if base else ""
+        print(f"   {x['median_ms']:.5f} ms {rel}  [{x['min_ms']:.5f}, {x['max_ms']:.5f}]"
+              f"  {x['tune'] or '(start)'}")
+    if failed:
+        print(f"   {len(failed)} rejected, e.g. {next(iter(failed))!r}: "
+              f"{next(iter(failed.values()))}")
+    return results, failed
+
+
+# --- Candidates -------------------------------------------------------------------------------
+
+
+def factor(n):
+    result, p = [], 2
+    while p * p <= n:
+        while n % p == 0:
+            result.append(p)
+            n //= p
+        p += 1
+    if n > 1:
+        result.append(n)
+    return result
+
+
+def direct(n):
+    return n >= 1 and all(p <= MAX_RADIX for p in factor(n))
+
+
+def smooth7(n):
+    return all(p <= 7 for p in factor(n))
+
+
+def algorithm_candidates(fft, rader):
+    """Rader and Bluestein overrides for a transform of length fft (after real packing).
+    rader: the baseline already uses Rader."""
+    out = []
+    primes = [p for p in factor(fft) if p > MAX_RADIX]
+    if not rader and len(primes) == 1 and direct(primes[0] - 1) and fft <= MAX_TILE:
+        out.append("rader")
+    minimum = 2 * fft - 1
+    # Bluestein: the shortest few 7-smooth lengths, and lengths of three equal radices, which
+    # keep every lane busy, up to 30% longer.
+    lengths = [m for m in range(minimum, int(minimum * 1.3) + 1) if smooth7(m)][:4]
+    lengths += [r**3 for r in range(6, 13) if minimum <= r**3 <= minimum * 1.3]
+    out += [f"bluestein={m}" for m in sorted(set(lengths))]
+    # Split Bluestein: D interleaved subtransforms of the shortest direct length M/D.
+    for d in range(2, MAX_SPLIT + 1):
+        if fft % d:
+            continue
+        sub = next(m for m in itertools.count(2 * (fft // d) - 1) if smooth7(m))
+        if d * sub <= MAX_TILE:
+            out.append(f"bluestein={d * sub},split={d}")
+    return out
+
+
+def order_candidates(order, limit):
+    """Permutations and regroupings of a radix order, fewest stages first."""
+    base = tuple(order)
+    groups = {base}
+    # Merge two radices into one butterfly or split one into two.
+    for i, j in itertools.combinations(range(len(base)), 2):
+        if base[i] * base[j] <= 16:
+            rest = [r for k, r in enumerate(base) if k not in (i, j)]
+            groups.add(tuple(sorted(rest + [base[i] * base[j]], reverse=True)))
+    for i, r in enumerate(base):
+        for a in range(2, r):
+            if r % a == 0 and a <= r // a:
+                rest = [x for k, x in enumerate(base) if k != i]
+                groups.add(tuple(sorted(rest + [a, r // a], reverse=True)))
+    # Every permutation of the baseline radices, then a few orders of each regrouping with the
+    # largest radix first, which needs no stage twiddles for the widest butterfly.
+    out = sorted(set(itertools.permutations(base)))
+    for g in sorted(groups - {base}, key=lambda g: (len(g), g)):
+        perms = sorted(set(itertools.permutations(g)), key=lambda p: (p[0] != max(p), p))
+        out += perms[:4]
+    out = [p for p in dict.fromkeys(out) if p != base]
+    return ["order=" + "x".join(map(str, p)) for p in out[:limit]]
+
+
+def geometry_candidates(stage, split, order, threads, batch):
+    """Threads per line from the stage radices, combined with lines per block."""
+    inner = stage // split
+    counts = {threads} | {split * (inner // r) for r in order}
+    counts = sorted(t for t in counts if 0 < t <= 1024 and t % split == 0)
+    out = []
+    for t in counts:
+        for b in sorted({batch, 1, 2, 4, 8, 16, 32}):
+            if 32 <= t * b <= 1024 and (t, b) != (threads, batch):
+                out.append(f"threads={t},batch={b}")
+    return out
+
+
+# --- Main -------------------------------------------------------------------------------------
+
+
+def describe(stage):
+    return (f"fft={stage['fft']} length={stage['length']} split={stage['split']} "
+            f"stage={stage['stage']} threads={stage['threads']} batch={stage['batch']} "
+            f"order={stage['order']} stride={stage['stride']} aot={stage['aot']} "
+            f"algorithm_rule={stage['algorithm_rule']} parameter_rule={stage['parameter_rule']}")
+
+
+def join(*parts):
+    return ",".join(p for p in parts if p)
+
+
+ALGORITHM_KEYS = {"rader", "bluestein", "split", "full", "parts"}
+
+
+def split_tune(tune):
+    """Split a tuning string into its algorithm and parameter overrides."""
+    items = [i for i in tune.split(",") if i]
+    algorithm = [i for i in items if i.split("=")[0] in ALGORITHM_KEYS]
+    return join(*algorithm), join(*(i for i in items if i not in algorithm))
+
+
+def entries(args, base_stage, best_stage, algorithm, parameters):
+    s = best_stage
+    lines = s["lines"]
+    match = (f".n = {s['n']}, .axis = {s['axis']}, .bytes = {s['bytes']}, "
+             f".forward = {s['forward']}, .real = {s['real']}")
+    print("\nSuggested entries for the profile of "
+          f"{s['target']} in src/spfft/gpu/tuning/profiles.hpp")
+    print(f"(measured with {lines} lines; add .min_lines/.max_lines if the gain depends on it):")
+    unsupported = [i for i in algorithm.split(",") if i.split("=")[0] in {"full", "parts"}]
+    if unsupported:
+        print(f"  (translate {', '.join(unsupported)} by hand; see AlgorithmRule in "
+              "src/spfft/gpu/fft_planner.hpp)")
+    if algorithm and not unsupported:
+        fields = dict(item.partition("=")[::2] for item in algorithm.split(","))
+        if "rader" in fields:
+            rule = "{.method = Method::Rader}"
+        else:
+            rule = f"{{.method = Method::Bluestein, .padding = {fields['bluestein']}"
+            rule += f", .split = {fields['split']}}}" if "split" in fields else "}"
+        print(f"\n  // algorithms table\n  {{{{{match}}},\n   {rule}}},")
+    if parameters:
+        rule = []
+        for item in parameters.split(","):
+            key, _, value = item.partition("=")
+            if key in ("threads", "batch"):
+                rule.append(f".{key} = {value}")
+            elif key in ("pad", "unpad", "pair", "unpair"):
+                rule.append(f".{key.removeprefix('un')} = {'false' if key[:2] == 'un' else 'true'}")
+            elif key in ("order", "outer"):
+                rule.append(f".{key} = {{" + ", ".join(value.split("x")) + "}")
+        # Designated initializers follow the member order of ParameterRule.
+        members = [".threads", ".batch", ".pad", ".pair", ".order", ".outer"]
+        rule.sort(key=lambda f: members.index(f.split(" =")[0]))
+        stage = (f".length = {s['length']}, .split = {s['split']}, .stage = {s['stage']}, "
+                 f".multi = 0")
+        print(f"\n  // parameters table\n  {{{{{match}}},\n   {{{stage}}},\n"
+              f"   {{{', '.join(rule)}}}}},")
+    if s["aot"] == 0 and base_stage["aot"] == 1:
+        print("\nNote: the baseline used a precompiled kernel. The benchmark compiled this "
+              "configuration at plan creation. A parameter entry without a line range joins "
+              "the precompiled catalog when the library is rebuilt; with a line range, it "
+              "keeps compiling at plan creation.")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        usage="%(prog)s BINARY [options] -- [benchmark options]",
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("binary", help="path to bench_spfft_v2 built with a GPU backend")
+    parser.add_argument("--axis", choices=list(AXES), default="x")
+    parser.add_argument("--direction", choices=["forward", "backward"], default="forward")
+    parser.add_argument("--phases", default="algorithm,order,geometry",
+                        help="comma-separated subset of algorithm,order,geometry")
+    parser.add_argument("--rounds", type=int, default=5, help="interleaved rounds per phase")
+    parser.add_argument("-w", "--warmup", type=int, default=10, help="benchmark warmup iterations")
+    parser.add_argument("-n", "--iters", type=int, default=100, help="benchmark timed iterations")
+    parser.add_argument("--max-orders", type=int, default=32, help="radix order candidates")
+    parser.add_argument("--min-gain", type=float, default=0.03,
+                        help="relative gain required to suggest an entry (default 0.03)")
+    parser.add_argument("--candidates", nargs="*", default=[],
+                        help="extra tuning strings to time in a final phase, e.g. threads=54")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the baseline and the candidates without timing them")
+    parser.add_argument("--show", type=int, default=8, help="results shown per phase")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--output", help="write all results as JSON to this file")
+    parser.epilog = "Arguments after -- go to the benchmark, e.g. -- -d 270,64,64 -P double."
+    argv = sys.argv[1:]
+    split = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:split])
+    args.bench_args = argv[split + 1:]
+    phases = args.phases.split(",")
+    random.seed(args.seed)
+
+    base = run_bench(args, "")
+    if not base.ok:
+        sys.exit(f"Baseline run failed: {base.error}")
+    if not base.stages:
+        sys.exit("No trace records for the selected pass")
+    base_stage = base.stages[0]
+    baseline_err = base.summary["roundtrip_err"]
+    print(f"Target {base_stage['target']} (profile {base_stage['profile'] or 'none'}), "
+          f"{base.summary['grid']} {base.summary['type']} {base.summary['precision']}, "
+          f"{args.direction} {args.axis}, {base_stage['lines']} lines")
+    for s in base.stages:
+        print("  baseline:", describe(s))
+    multi = len(base.stages) > 1
+
+    algorithm = ""
+    stage = base_stage
+    report = {"baseline": base_stage, "phases": {}}
+
+    def phase(name, candidates, start=""):
+        if args.dry_run:
+            print(f"\n== {name}: {len(candidates)} candidates")
+            for c in candidates:
+                print("  ", c)
+            return start
+        results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds)
+        report["phases"][name] = {"results": results, "rejected": failed}
+        return results[0]["tune"] if results else start
+
+    # Only a convolution (Rader or Bluestein) has an algorithm to choose.
+    if "algorithm" in phases and stage["length"] != stage["fft"]:
+        rader = stage["length"] < stage["fft"]
+        algorithm = phase("algorithm", algorithm_candidates(stage["fft"], rader))
+        if algorithm and not args.dry_run:
+            run = run_bench(args, algorithm)
+            stage = run.stages[0]
+            multi = len(run.stages) > 1
+            print("  selected:", describe(stage))
+    params = ""
+    if multi and ("order" in phases or "geometry" in phases):
+        print("\nSkipping order and geometry: a parameter override applies to every stage of "
+              "a multi-block pass.")
+    else:
+        order = [int(r) for r in stage["order"].split("x")]
+        if "order" in phases:
+            choice = phase("order", [join(algorithm, c) for c in
+                                     order_candidates(order, args.max_orders)], algorithm)
+            params = choice[len(algorithm):].lstrip(",") if choice != algorithm else ""
+            if params:
+                order = [int(r) for r in params.split("=")[1].split("x")]
+        if "geometry" in phases:
+            start = join(algorithm, params)
+            candidates = geometry_candidates(stage["stage"], stage["split"], order,
+                                             stage["threads"], stage["batch"])
+            choice = phase("geometry", [join(start, c) for c in candidates], start)
+            params = choice[len(algorithm):].lstrip(",")
+    best = join(algorithm, params)
+    if args.candidates:
+        best = phase("extra candidates", args.candidates, best)
+    if args.dry_run:
+        return
+
+    # Confirm against the baseline with fresh, longer interleaved runs.
+    if not best:
+        print("\nThe baseline was fastest in every phase.")
+        return
+    results, failed = sweep(args, "confirmation", ["", best], baseline_err, 2 * args.rounds)
+    report["phases"]["confirmation"] = {"results": results, "rejected": failed}
+    if args.output:
+        with open(args.output, "w") as f:
+            json.dump(report, f, indent=1)
+    times = {x["tune"]: x["median_ms"] for x in results}
+    if best not in times or "" not in times:
+        sys.exit("Confirmation failed")
+    gain = 1 - times[best] / times[""]
+    print(f"\nBest: {best!r}, {gain:.1%} {'faster' if gain >= 0 else 'slower'} than the "
+          "baseline")
+    if gain < args.min_gain:
+        print(f"Below --min-gain {args.min_gain:.0%}: keep the baseline.")
+        return
+    final = run_bench(args, best)
+    algorithm, params = split_tune(best)
+    entries(args, base_stage, final.stages[0], algorithm, params)
+
+
+if __name__ == "__main__":
+    main()

@@ -172,8 +172,13 @@ depends on it, and check adjacent sizes before adopting an entry. Use `--dry-run
 the candidates without timing them, `--phases` to select phases, `--candidates` to time
 your own tuning strings as well, and `--output` to keep all timings as JSON. All phases of a
 pass run in one benchmark process with `--tune-serve`, so the example above takes about three
-seconds on a GH200. Multi-block passes only get the algorithm phase, because a parameter override applies
-to every stage.
+seconds on a GH200. Multi-block passes only get the algorithm phase, because a parameter
+override applies to every stage. Packed real x passes skip the algorithm phase, because an
+algorithm override disables the packing.
+
+A phase keeps its starting configuration unless the winner is faster by more than
+`--min-step` (1.5% by default). Without this threshold, later phases would add changes within
+the measurement noise to the suggested entries.
 
 To tune several passes, give one `--job` per pass, or list them in a file passed with
 `--jobs`, one per line. A job holds benchmark options, optionally preceded by `--axis` and
@@ -193,6 +198,34 @@ Every benchmark process sees only its GPU, through `CUDA_VISIBLE_DEVICES` and
 `--gpus`, the script uses the first visible GPU. On a node with four GH200 GPUs, the four jobs
 above take 6 s on four GPUs and 10 s on one. Much of the remaining time is GPU context
 creation, which the driver performs for one process at a time when persistence mode is off.
+
+### Combine many passes
+
+Tuning a range of sizes produces a winner for every pass. `benchmark/tune_aggregate.py`
+reads the `--output` files of such sweeps and condenses them into few entries. It compares
+every candidate with the start of its phase in the same pass, as a ratio of times, for three
+kinds of choices:
+
+- **order**: radix orders, grouped by the length they factor. A suggestion is an entry of a
+  profile's radix orders, which applies to every pass of that length.
+- **algorithm**: Rader and Bluestein overrides, grouped by physical length.
+- **geometry**: threads per line and lines per block, grouped by stage length.
+
+```sh
+benchmark/tune_aggregate.py sweep.json
+```
+
+First, the script shows which pass properties a choice depends on. One choice per group is
+slower than the best choice of each pass by some amount, the regret. The report lists the
+mean regret for groups by length alone and when the groups are also split by axis,
+direction, precision or transform kind. A dimension that removes most of the regret matters.
+Split the algorithm and geometry suggestions by such dimensions with `--algorithm-by` and
+`--geometry-by`, for example `--geometry-by axis`. The entries then match these fields.
+
+For each group, the script suggests the choice with the lowest mean time ratio among those
+that every pass of the group timed. It prints an entry if the choice gains at least
+`--min-gain` (2%) on average and slows no pass of the group by more than `--tolerance` (1%).
+`--verbose` lists every group, including the passes that a mixed choice slows down.
 
 ## Add a persistent architecture rule
 

@@ -349,7 +349,8 @@ def sweep_pass(args):
 
     algorithm = ""
     stage = base_stage
-    report = {"baseline": base_stage, "phases": {}}
+    report = {"baseline": base_stage, "summary": {k: base.summary[k] for k in
+                                                  ("grid", "type", "precision")}, "phases": {}}
 
     def phase(name, candidates, start=""):
         if args.dry_run:
@@ -358,17 +359,30 @@ def sweep_pass(args):
                 args.say(f"   {c}")
             return start
         results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds)
-        report["phases"][name] = {"results": results, "rejected": failed}
         if not results:
             raise JobError(f"Every candidate of the {name} phase failed, including "
                            f"{start or 'the baseline'!r}")
-        return results[0]["tune"]
+        choice = results[0]["tune"]
+        base = next((x["median_ms"] for x in results if x["tune"] == start), None)
+        # Keep the start unless the winner is clearly faster, so that later phases and the
+        # suggested entries do not accumulate changes within the noise.
+        if choice != start and base and results[0]["median_ms"] > base * (1 - args.min_step):
+            args.say(f"   within --min-step {args.min_step:.1%} of {start or 'the baseline'!r}: "
+                     "keeping it")
+            choice = start
+        report["phases"][name] = {"start": start, "chosen": choice, "results": results,
+                                  "rejected": failed}
+        return choice
 
     def traced(name, tune):
         return next(x for x in report["phases"][name]["results"] if x["tune"] == tune)["stages"]
 
-    # Only a convolution (Rader or Bluestein) has an algorithm to choose.
-    if "algorithm" in phases and stage["length"] != stage["fft"]:
+    # Only a convolution (Rader or Bluestein) has an algorithm to choose. An algorithm override
+    # disables real packing, so the candidates for a packed real x pass would not apply.
+    packed = stage["fft"] != stage["n"]
+    if "algorithm" in phases and stage["length"] != stage["fft"] and packed:
+        args.say("\nSkipping algorithm: an override would disable the packing of the real x pass.")
+    elif "algorithm" in phases and stage["length"] != stage["fft"]:
         rader = stage["length"] < stage["fft"]
         algorithm = phase("algorithm", algorithm_candidates(stage["fft"], rader))
         if algorithm and not args.dry_run:
@@ -473,6 +487,9 @@ def main():
     parser.add_argument("--max-orders", type=int, default=32, help="radix order candidates")
     parser.add_argument("--min-gain", type=float, default=0.03,
                         help="relative gain required to suggest an entry (default 0.03)")
+    parser.add_argument("--min-step", type=float, default=0.015,
+                        help="relative gain a phase's winner needs over the phase's start to be "
+                             "kept (default 0.015)")
     parser.add_argument("--candidates", nargs="*", default=[],
                         help="extra tuning strings to time in a final phase, e.g. threads=54")
     parser.add_argument("--dry-run", action="store_true",

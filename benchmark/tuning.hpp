@@ -102,13 +102,14 @@ inline void tune(spfft::Options& options) {
     };
   tuning->trace = [matches, algo, modified](const DeviceLimits& dev, const PassRequest& q,
                                             const Selection& s, bool aot) {
-    const auto* entry = find_profile(dev);
-    const auto rules = entry ? entry->profile : Profile{};
+    const auto* profile = find_profile(dev);
+    const auto name = [](RuleSource source) {
+      return source == RuleSource::Architecture ? "architecture"
+             : source == RuleSource::Backend    ? "backend"
+                                                : "default";
+    };
     const bool pinned = matches(q) && algo.method != Method::Automatic;
-    const auto source = pinned                                               ? "benchmark"
-                        : rules.algorithm && rules.algorithm(dev, q)         ? "architecture"
-                        : algorithm_rule(dev, q).method != Method::Automatic ? "backend"
-                                                                             : "default";
+    const auto source = pinned ? "benchmark" : name(find_algorithm_rule(dev, q).second);
     for (const auto& stage : s.stages) {
       const auto& p = stage.params;
       auto order = [](const Factors& f) {
@@ -118,13 +119,12 @@ inline void tune(spfft::Options& options) {
       };
       std::ostringstream record;
       record << "{\"target\":\"" << dev.target << "\",\"profile\":\""
-             << (entry ? entry->architecture : std::string_view{})
+             << (profile ? profile->architecture : std::string_view{})
              << "\",\"policy\":1,\"axis\":" << q.axis << ",\"algorithm_rule\":\"" << source << "\""
              << ",\"parameter_rule\":\""
-             << (matches(q) && modified ? "benchmark"
-                 : rules.parameters && rules.parameters(dev, q, s.algorithm, stage.length)
-                     ? "architecture"
-                     : "backend")
+             << (matches(q) && modified
+                     ? "benchmark"
+                     : name(find_parameter_rule(dev, q, s.algorithm, stage.length).second))
              << "\""
              << ",\"forward\":" << q.forward << ",\"bytes\":" << q.bytes << ",\"real\":" << q.real
              << ",\"n\":" << q.n << ",\"lines\":" << q.lines << ",\"band\":" << q.band

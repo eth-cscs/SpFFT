@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <climits>
+#include <span>
 #include <spfft/exceptions.hpp>
+#include <vector>
 #include "spfft/gpu/tuning/profiles.hpp"
 
 namespace {
@@ -51,6 +55,80 @@ TEST(GpuPlanner, ArchitectureFamily) {
     }
     EXPECT_EQ(select_pass(device, q).algorithm.length, profiled ? 312 : 729) << target;
   }
+}
+
+// Every table entry must be reachable and must plan successfully for each pass it matches.
+TEST(GpuPlanner, RuleTables) {
+  struct Table {
+    DeviceLimits device;
+    std::span<const AlgorithmEntry> algorithms;
+    std::span<const ParameterEntry> parameters;
+  };
+  std::vector<Table> tables{{cuda, backend_algorithms(cuda), {}},
+                            {amd, backend_algorithms(amd), {}}};
+  for (const auto& p : profiles) {
+    auto device = architecture_family(p.architecture).first.starts_with("gfx") ? amd : cuda;
+    device.target = p.architecture;
+    ASSERT_EQ(find_profile(device), &p);
+    tables.push_back({device, p.algorithms, p.parameters});
+  }
+
+  // Requests a match accepts, over all unconstrained fields and both ends of the line range.
+  const auto requests = [](const DeviceLimits& device, const PassMatch& m) {
+    std::vector<PassRequest> result;
+    const long long scale = m.per_multiprocessor ? device.multiprocessors : 1;
+    const int low = int(std::min<long long>(m.min_lines * scale, INT_MAX));
+    const int high = int(std::min<long long>(m.max_lines * scale, 1 << 16));
+    for (int axis : {0, 1, 2})
+      for (int bytes : {8, 16})
+        for (int forward : {0, 1})
+          for (int real : {0, 1})
+            for (int lines : {low, std::max(low, high)}) {
+              PassRequest q{axis, m.n, bytes, lines, 64, 0, bool(real), bool(forward)};
+              if (m(device, q)) result.push_back(q);
+            }
+    return result;
+  };
+
+  for (const auto& t : tables) {
+    for (const auto& entry : t.algorithms) {
+      EXPECT_GT(entry.match.n, 0);
+      bool reached = false;
+      for (const auto& q : requests(t.device, entry.match)) {
+        reached |= find_entry(t.algorithms, t.device, q) == &entry;
+        EXPECT_NO_THROW(select_pass(t.device, q)) << t.device.target << " n=" << q.n;
+      }
+      EXPECT_TRUE(reached) << t.device.target << " algorithm entry n=" << entry.match.n;
+    }
+    for (const auto& entry : t.parameters) {
+      EXPECT_GT(entry.match.n, 0);
+      bool reached = false;
+      for (const auto& q : requests(t.device, entry.match)) {
+        // The rule applies only where planning resolves the stage it names.
+        Selection s;
+        ASSERT_NO_THROW(s = select_pass(t.device, q)) << t.device.target << " n=" << q.n;
+        for (const auto& stage : s.stages)
+          reached |= find_entry(t.parameters, t.device, q, s.algorithm, stage.length) == &entry;
+      }
+      EXPECT_TRUE(reached) << t.device.target << " parameter entry n=" << entry.match.n;
+    }
+  }
+}
+
+// The parameter entry from docs/concepts/gpu-tuning.md.
+TEST(GpuPlanner, ParameterEntry) {
+  const ParameterEntry table[] = {{{.n = 270, .axis = 0, .bytes = 16, .forward = 1, .real = 0},
+                                   {.length = 270, .split = 1, .stage = 270},
+                                   {.order = {5, 6, 3, 3}}}};
+  Tuning tuning;
+  tuning.parameters = [&](const auto& dev, const auto& q, const auto& a, int stage) {
+    const auto* e = find_entry(table, dev, q, a, stage);
+    return e ? e->rule : parameter_rule(dev, q, a, stage);
+  };
+  PassRequest q{0, 270, 16, 200, 1, 0, false, true};
+  EXPECT_EQ(select_pass(cuda, q, &tuning).stages.front().params.order.radix[0], 5);
+  q.forward = false;
+  EXPECT_EQ(select_pass(cuda, q, &tuning), select_pass(cuda, q));
 }
 
 TEST(GpuPlanner, IndependentOverrides) {

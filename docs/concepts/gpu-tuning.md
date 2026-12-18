@@ -109,16 +109,27 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
 
 ## Add a persistent architecture rule
 
-In `src/spfft/gpu/tuning/profiles.hpp`, add a `Profile` to the `profiles` table under the
-device's base architecture. For example, `gfx942:sramecc+:xnack-` matches `gfx942`. The runtime
-compiler still receives the full target. The existing `sm90_algorithm` shows how to restrict
-an algorithm rule by direction, transform kind, precision, length and line count.
+Rules are data in `src/spfft/gpu/tuning/profiles.hpp`. A `Profile` holds an algorithm table and
+a parameter table for one base architecture. For example, `gfx942:sramecc+:xnack-` matches
+`gfx942`. The runtime compiler still receives the full target. Add an entry to the profile's
+table, or add a profile to `profiles` for a new architecture. The existing `sm_90` profile
+restricts an algorithm rule by direction, transform kind, precision, length and line count.
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
 :language: cpp
-:start-at: inline std::optional<AlgorithmRule> sm90_algorithm
+:start-after: // Backend policy for NVIDIA GPUs
 :end-before: // Split a base architecture
 ```
+
+Each table is searched in order and the first matching entry wins, so put narrow entries
+before broad ones. A `PassMatch` requires the physical length `n`. Its other fields accept any
+value unless set. An algorithm entry in a profile takes precedence over the backend table,
+and one with `Method::Automatic` explicitly disables the backend rule for its passes.
+A pass without a matching entry keeps the backend policy.
+
+A rule that depends on the number of lines usually depends on occupancy. Set
+`per_multiprocessor` to express `min_lines` and `max_lines` per SM or CU, so that the rule
+carries over to smaller or larger devices of the same family.
 
 A profile also serves later revisions of its family when they have no profile of their own.
 The last character of the architecture is the revision: `sm_90` covers `sm_92`, and `gfx942`
@@ -126,20 +137,19 @@ covers `gfx943`, but `sm_90` does not cover `sm_100` or `sm_89`. The trace field
 names the profile that ran. The planner still applies the device's own thread and
 shared-memory limits. Register a separate profile once a later revision behaves differently.
 
-Both callbacks receive the `DeviceLimits` of the device. A rule that depends on the number of
-lines usually depends on occupancy, so consider scaling its thresholds with
-`multiprocessors`, the number of SMs or CUs, so that it carries over to smaller or larger
-devices of the same family.
+A parameter entry adds a `StageMatch` on the resolved algorithm and stage, because the
+stage length can differ from both the physical length and the convolution length. For
+example, to keep the radix order from the length-270 benchmark for direct forward FP64 C2C
+x passes, add a parameter table to the profile with this entry:
 
-The two callbacks are independent. Leave either pointer null to inherit its backend policy.
-Within a callback, return `std::nullopt` for requests outside the measured range. The parameter
-callback receives the resolved algorithm and stage length. For example, to try the
-radix order from the length-270 benchmark, supply a function as the second member of
-`Profile`. In that function, check for forward FP64 C2C x with `q.n == 270`,
-`a.length == q.n` and `stage == q.n`. Return a `ParameterRule` with
-`order = {5, 6, 3, 3}` for that case and `std::nullopt` otherwise.
+```cpp
+{{.n = 270, .axis = 0, .bytes = 16, .forward = 1, .real = 0},
+ {.length = 270, .split = 1, .stage = 270},
+ {.order = {5, 6, 3, 3}}}
+```
 
-Unspecified fields inherit
-the baseline in `tuning/defaults.hpp`. A parameter change that differs from the precompiled
-configuration uses RTC. Rebuild the library, inspect the trace with an empty tuning value,
-and run `test_gpu_planner`, `test_gpu` and, for distributed builds, `test_mpi`.
+Unspecified fields of a parameter rule inherit the baseline in `tuning/defaults.hpp`. A
+parameter change that differs from the precompiled configuration uses RTC. Rebuild the
+library, inspect the trace with an empty tuning value, and run `test_gpu_planner`, `test_gpu`
+and, for distributed builds, `test_mpi`. `test_gpu_planner` plans every request each table
+entry matches and fails if an earlier entry hides it.

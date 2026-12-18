@@ -78,7 +78,7 @@ struct AlgorithmRule {
   int split = 1;
   // Multi-block stage lengths in execution order. Empty selects the default split.
   // At least two direct factors in [2, 1024] must multiply to Algorithm::length.
-  std::vector<int> parts;
+  std::vector<int> parts{};
 };
 
 // Override individual fields of the baseline for the resolved algorithm. Zero counts,
@@ -91,16 +91,16 @@ struct ParameterRule {
 
   // Reserve one extra slot per eight complex values for sequential shared-memory tiles.
   // This is independent of AlgorithmRule::padding, which changes the FFT length.
-  std::optional<bool> pad;
+  std::optional<bool> pad{};
   // Combine two real x rows in one single-block convolution. Forward needs additional
   // shared memory to separate spectra. Odd backward real rows require pairing.
-  std::optional<bool> pair;
+  std::optional<bool> pair{};
 
   // Radices in execution order, each in [2, 31]. Both the host twiddle generator and
   // the compiled kernel consume this order. The product must equal the inner FFT length.
-  std::vector<int> order;
+  std::vector<int> order{};
   // Only for a split larger than max_outer_butterfly. The product must equal the split.
-  std::vector<int> outer;
+  std::vector<int> outer{};
 };
 
 // Internal, plan-local benchmark hooks. No production environment or file lookup.

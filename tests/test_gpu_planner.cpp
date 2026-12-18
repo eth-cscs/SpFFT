@@ -58,6 +58,19 @@ TEST(GpuPlanner, WarpWidth) {
   EXPECT_EQ(select_pass(amd, q).stages.front().params.batch, 4);
 }
 
+// A z pass with few sticks gives butterflies of a smaller radix their own threads, within a
+// budget of threads in total that scales with the number of SMs.
+TEST(GpuPlanner, ZThreadsScaleWithDevice) {
+  const PassRequest q{2, 96, 16, 897, 64, 0, true, false};
+  auto device = cuda;
+  EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 48);
+  device.multiprocessors = 33;
+  EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 16);
+  device.multiprocessors = 8;
+  EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 12);
+  EXPECT_EQ(select_pass(amd, q).stages.front().params.threads, 12);
+}
+
 TEST(GpuPlanner, ArchitectureFamily) {
   EXPECT_EQ(architecture_family("sm_90"), std::make_pair(std::string_view("sm_9"), 0));
   EXPECT_EQ(architecture_family("sm_100"), std::make_pair(std::string_view("sm_10"), 0));
@@ -118,7 +131,9 @@ TEST(GpuPlanner, RuleTables) {
     device.target = p.architecture;
     ASSERT_EQ(find_profile(device), &p);
     const auto& name = device.target;
-    for (const auto& order : p.orders) {
+    std::vector<RadixOrder> orders(p.orders.begin(), p.orders.end());
+    orders.insert(orders.end(), p.direct_orders.begin(), p.direct_orders.end());
+    for (const auto& order : orders) {
       int product = 1;
       for (int r : order.radices) {
         EXPECT_TRUE(r >= 2 && r <= 31) << name << " order " << order.n;
@@ -150,7 +165,8 @@ TEST(GpuPlanner, RuleTables) {
 }
 
 // Every precompiled length resolves to a catalog configuration on the profiled architectures
-// and on devices without a profile, so these passes need no runtime compilation.
+// and on devices without a profile, with few or many lines, so these passes need no runtime
+// compilation.
 TEST(GpuPlanner, CatalogCoversPlans) {
   auto sm80 = cuda;
   sm80.target = "sm_80";
@@ -162,26 +178,28 @@ TEST(GpuPlanner, CatalogCoversPlans) {
       for (int axis : {0, 1, 2})
         for (int bytes : {8, 16})
           for (bool forward : {false, true})
-            for (bool real : {false, true}) {
-              const PassRequest q{axis, n, bytes, 1000, 64, 0, real, forward};
-              const auto s = select_pass(device, q);
-              const bool real_kernel = real && (axis == 0 || (axis == 2 && !forward));
-              if (s.multi || s.algorithm.length != s.n || (real_kernel && axis == 0 && !s.packed))
-                continue;
-              // A complex kernel serves the passes of both kinds of plan.
-              bool found = false;
-              for (bool plan_real : {false, true}) {
-                if (real_kernel && !plan_real) continue;
-                auto c = q;
-                c.real = plan_real;
-                for (int i = 0; i < catalog_size(device.amd); ++i)
-                  found |= catalog_parameters(catalog_profile(device.amd, i), backend, c, s.n) ==
-                           s.stages.front().params;
+            for (bool real : {false, true})
+              for (int lines : {10, 1000, 100000}) {
+                const PassRequest q{axis, n, bytes, lines, 64, 0, real, forward};
+                const auto s = select_pass(device, q);
+                const bool real_kernel = real && (axis == 0 || (axis == 2 && !forward));
+                if (s.multi || s.algorithm.length != s.n || (real_kernel && axis == 0 && !s.packed))
+                  continue;
+                // A complex kernel serves the passes of both kinds of plan.
+                bool found = false;
+                for (bool plan_real : {false, true}) {
+                  if (real_kernel && !plan_real) continue;
+                  auto c = q;
+                  c.real = plan_real;
+                  for (int i = 0; i < catalog_profiles(device.amd); ++i)
+                    for (int v = 0; v < catalog_variants; ++v)
+                      found |= catalog_parameters(catalog_profile(device.amd, i), backend, c, s.n,
+                                                  v) == s.stages.front().params;
+                }
+                EXPECT_TRUE(found)
+                    << device.target << " n=" << n << " axis=" << axis << " bytes=" << bytes
+                    << " forward=" << forward << " real=" << real << " lines=" << lines;
               }
-              EXPECT_TRUE(found) << device.target << " n=" << n << " axis=" << axis
-                                 << " bytes=" << bytes << " forward=" << forward
-                                 << " real=" << real;
-            }
   }
 }
 
@@ -239,9 +257,11 @@ TEST(GpuPlanner, ResourceLimits) {
       for (bool forward : {true, false})
         for (int axis : {0, 1, 2}) {
           for (int n : {1, 94, 262, 270, 314, 360, 400, 729, 1002, 4096, 16381, 32768}) {
-            auto s = select_pass(dev, {axis, n, bytes, 257, 1, 0, false, forward});
+            const PassRequest q{axis, n, bytes, 257, 1, 0, false, forward};
+            auto s = select_pass(dev, q);
             EXPECT_EQ(s.multi, s.stages.size() > 1);
-            if (n == 94) {
+            // The planner's own choice, where no profile rule overrides it.
+            if (n == 94 && algorithm_rule(dev, q).method == Method::Automatic) {
               EXPECT_EQ(s.algorithm.length, 216);
             }
             if (n == 262 && bytes == 16 && !dev.amd) {

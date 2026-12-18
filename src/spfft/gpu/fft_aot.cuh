@@ -23,17 +23,23 @@
 
 namespace spfft::detail::gpu_fft::aot {
 
-inline constexpr int catalog_entries = 2 * catalog_size(aot_backend.amd);
+// Only z kernels have variants.
+template <int Axis>
+inline constexpr int catalog_entries =
+    2 * catalog_profiles(aot_backend.amd) * (Axis == 2 ? catalog_variants : 1);
 
-// Configuration I of a pass of physical length N: catalog profile I / 2 (see
-// catalog_parameters) in a C2C (even I) or R2C plan (odd I). The y pass and forward z pass of
-// an R2C plan use complex kernels, so both kinds of plan can select them.
+// Configuration I of a pass of physical length N: in a C2C (even I) or R2C plan (odd I), of
+// catalog profile I / 2 % profiles and variant I / 2 / profiles (see catalog_parameters). The
+// y pass and forward z pass of an R2C plan use complex kernels, so both kinds of plan can select
+// them.
 template <class C, int Axis, int N, bool Forward, bool IsReal, int I>
 struct Catalog {
   static constexpr int tile = IsReal && Axis == 0 && N % 2 == 0 ? N / 2 : N;
+  static constexpr int profiles = catalog_profiles(aot_backend.amd);
   static constexpr Parameters p = catalog_parameters(
-      catalog_profile(aot_backend.amd, I / 2), aot_backend,
-      PassRequest{Axis, N, int(sizeof(C)), 0, 0, 0, IsReal || I % 2 == 1, Forward}, tile);
+      catalog_profile(aot_backend.amd, I / 2 % profiles), aot_backend,
+      PassRequest{Axis, N, int(sizeof(C)), 0, 0, 0, IsReal || I % 2 == 1, Forward}, tile,
+      I / 2 / profiles);
   template <int... J>
   static auto make(std::integer_sequence<int, J...>)
       -> Config<p.threads, p.batch, p.stride, Order<p.order.radix[J]...>>;
@@ -69,7 +75,7 @@ const void* kernel(int band) {
 // configurations instantiate the same kernel.
 template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply, int I = 0>
 const void* select_kernel(int band, const Parameters& params) {
-  if constexpr (I == catalog_entries) {
+  if constexpr (I == catalog_entries<Axis>) {
     return nullptr;
   } else {
     using Entry = Catalog<C, Axis, N, Forward, IsReal, I>;

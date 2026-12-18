@@ -170,13 +170,35 @@ void require(bool ok) {
   if (!ok) throw InputError("SpFFT: incompatible GPU FFT tuning parameters");
 }
 
+// A z pass has one line per stick, which can leave most of the GPU idle. While the pass has
+// few threads in total, give every butterfly of a smaller radix its own thread: the largest
+// option of z_thread_option that keeps lines x threads within the budget. Returns 0 to keep
+// the baseline. Measured on a GH200 for lengths 48-128: up to 10% for R2C backward z, which
+// has half the sticks of C2C, and slower beyond about 90k threads in total, about a third of
+// the 132 x 2048 resident threads. The budget scales with the number of SMs or CUs.
+int z_threads(const DeviceLimits& dev, const PassRequest& q, const Selection& s, int r,
+              const Parameters& p) {
+  if (q.axis != 2 || s.multi || s.algorithm.length != s.n || dev.amd) return 0;
+  // 90k threads as measured on the 132 SMs of a GH200, scaled to this device.
+  const long long budget = 90LL * 1024 * dev.multiprocessors / 132;
+  int best = 0;
+  for (int k = 0; k < max_z_thread_options; ++k) {
+    const int count = z_thread_option(p, r, k);
+    if (count && count <= dev.threads && 1LL * q.lines * count <= budget) best = count;
+  }
+  return best;
+}
+
 Stage configure(const DeviceLimits& dev, const PassRequest& q, Selection& s, int r,
                 const Tuning* tuning) {
   const auto& a = s.algorithm;
   const int d = s.multi ? 1 : a.radix;
   const auto t = traits(dev);
   auto p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, t.orders)}
-                   : defaults(q.axis, r, q.bytes, d, s.n, t);
+                   : defaults(q.axis, r, q.bytes, d, s.n, t, s.packed);
+  if (const int threads = z_threads(dev, q, s, r, p)) {
+    p = defaults(q.axis, r, q.bytes, d, s.n, t, s.packed, threads);
+  }
   const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, s, r)
                                                  : parameter_rule(dev, q, s, r);
   if (rule.pad) {

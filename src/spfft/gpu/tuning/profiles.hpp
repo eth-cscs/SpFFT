@@ -82,6 +82,7 @@ struct Profile {
   std::span<const AlgorithmEntry> algorithms;
   std::span<const ParameterEntry> parameters;
   std::span<const RadixOrder> orders;
+  std::span<const RadixOrder> direct_orders;  // see Traits::direct_orders
 };
 
 inline const AlgorithmEntry* find_entry(std::span<const AlgorithmEntry> table,
@@ -116,6 +117,30 @@ inline constexpr AlgorithmEntry sm90_algorithms[] = {
     {{.n = 262, .bytes = 16}, {.method = Method::Bluestein, .padding = 625}},
     {{.n = 314, .bytes = 16, .forward = 1}, {.method = Method::Bluestein, .padding = 729}},
     {{.n = 1002}, {.method = Method::Bluestein, .padding = 2048}},
+    // Lengths 32-128 from benchmark/tune_sweep.py on n^3 spheres, aggregated with
+    // tune_aggregate.py --algorithm-by axis, then checked end to end in both precisions and
+    // transform kinds: 4-25% faster per length, FP64 only where FP32 did not gain.
+    {{.n = 43}, {.method = Method::Bluestein, .padding = 100}},
+    {{.n = 47}, {.method = Method::Bluestein, .padding = 100}},
+    {{.n = 53}, {.method = Method::Bluestein, .padding = 108}},
+    {{.n = 59, .axis = 0}, {.method = Method::Bluestein, .padding = 128}},
+    {{.n = 59}, {.method = Method::Bluestein, .padding = 125}},
+    {{.n = 67, .axis = 1}, {.method = Method::Bluestein, .padding = 140}},
+    {{.n = 67, .axis = 2}, {.method = Method::Bluestein, .padding = 135}},
+    {{.n = 71, .axis = 0}, {.method = Method::Bluestein, .padding = 147}},
+    {{.n = 71, .axis = 1}, {.method = Method::Bluestein, .padding = 160}},
+    {{.n = 71, .axis = 2}, {.method = Method::Bluestein, .padding = 150}},
+    {{.n = 79, .axis = 1}, {.method = Method::Rader}},
+    {{.n = 79, .axis = 2}, {.method = Method::Bluestein, .padding = 175}},
+    {{.n = 83, .axis = 2}, {.method = Method::Bluestein, .padding = 180}},
+    {{.n = 94, .axis = 0, .bytes = 16}, {.method = Method::Bluestein, .padding = 192}},
+    {{.n = 94, .axis = 2, .bytes = 16}, {.method = Method::Bluestein, .padding = 200}},
+    {{.n = 97, .axis = 0}, {.method = Method::Bluestein, .padding = 216}},
+    {{.n = 106, .axis = 0}, {.method = Method::Bluestein, .padding = 216}},
+    {{.n = 106, .axis = 1}, {.method = Method::Bluestein, .padding = 216}},
+    {{.n = 107, .axis = 2, .bytes = 16}, {.method = Method::Bluestein, .padding = 225}},
+    {{.n = 118, .axis = 0}, {.method = Method::Bluestein, .padding = 250}},
+    {{.n = 123, .axis = 0, .bytes = 16}, {.method = Method::Bluestein, .padding = 256}},
 };
 
 inline constexpr ParameterEntry sm90_parameters[] = {
@@ -144,9 +169,17 @@ inline constexpr RadixOrder gfx942_orders[] = {
     {400, {8, 10, 5}},
 };
 
+// Radix orders for direct FFTs of lengths 32-128, aggregated with tune_aggregate.py: 2-5% of
+// the whole transform on average over all measured passes of each length. As a Rader inner
+// FFT, 9 x 8 made length 73 up to 30% slower.
+inline constexpr RadixOrder sm90_direct_orders[] = {
+    {63, {9, 7}},    {70, {10, 7}}, {72, {9, 8}},    {80, {10, 8}},
+    {90, {3, 5, 6}}, {99, {11, 9}}, {110, {11, 10}},
+};
+
 inline constexpr Profile profiles[] = {
-    {"sm_90", sm90_algorithms, sm90_parameters, {}},
-    {"gfx942", {}, {}, gfx942_orders},
+    {"sm_90", sm90_algorithms, sm90_parameters, {}, sm90_direct_orders},
+    {"gfx942", {}, {}, gfx942_orders, {}},
 };
 
 // Split a base architecture into family and revision. The last character is the revision:
@@ -181,7 +214,8 @@ inline const Profile* find_profile(const DeviceLimits& device) {
 // Inputs of the baseline policy for a device.
 inline Traits traits(const DeviceLimits& device) {
   const auto* p = find_profile(device);
-  return {device.warp, device.amd, p ? p->orders : std::span<const RadixOrder>{}};
+  if (!p) return {device.warp, device.amd};
+  return {device.warp, device.amd, p->orders, p->direct_orders};
 }
 
 // Where the rules for a pass came from, for tracing.
@@ -217,17 +251,20 @@ inline ParameterRule parameter_rule(const DeviceLimits& device, const PassReques
 }
 
 // AOT catalog. Every precompiled length gets the configuration of the backend baseline
-// (index 0) and of each profile of the build's vendor. Configurations that coincide share one
-// kernel. At run time a pass uses a precompiled kernel only if its parameters equal one of
-// them; otherwise it compiles its own.
+// (profile 0) and of each profile of the build's vendor, each also with the thread counts a z
+// pass with few lines may use (variants 1 to max_z_thread_options). Configurations that
+// coincide share one kernel. At run time a pass uses a precompiled kernel only if its
+// parameters equal one of them; otherwise it compiles its own.
 
 constexpr bool amd_architecture(std::string_view arch) { return arch.starts_with("gfx"); }
 
-constexpr int catalog_size(bool amd) {
+constexpr int catalog_profiles(bool amd) {
   int count = 1;
   for (const auto& p : profiles) count += amd_architecture(p.architecture) == amd;
   return count;
 }
+
+constexpr int catalog_variants = 1 + max_z_thread_options;
 
 constexpr const Profile* catalog_profile(bool amd, int index) {
   for (const auto& p : profiles) {
@@ -237,13 +274,24 @@ constexpr const Profile* catalog_profile(bool amd, int index) {
 }
 
 // Parameters of a direct single-block pass of tile length `tile` under a profile (nullptr for
-// the baseline), as the planner resolves them when the lines fall outside every line range.
-// The planner may further reduce batch to fit a device, which then needs RTC.
+// the baseline) and variant, as the planner resolves them when the lines fall outside every
+// line range. The planner may further reduce batch to fit a device, which then needs RTC.
+// Returns the variant-0 parameters for a variant that does not exist.
 constexpr Parameters catalog_parameters(const Profile* profile, const Traits& backend,
-                                        const PassRequest& q, int tile) {
+                                        const PassRequest& q, int tile, int variant = 0) {
   Traits traits = backend;
-  if (profile) traits.orders = profile->orders;
-  auto p = defaults(q.axis, tile, q.bytes, 1, tile, traits);
+  if (profile) {
+    traits.orders = profile->orders;
+    traits.direct_orders = profile->direct_orders;
+  }
+  // A packed real x pass transforms half of its physical length.
+  const bool packed = q.real && q.axis == 0 && tile != q.n;
+  auto p = defaults(q.axis, tile, q.bytes, 1, tile, traits, packed);
+  if (variant && q.axis == 2 && !backend.amd) {
+    if (const int threads = z_thread_option(p, tile, variant - 1)) {
+      p = defaults(q.axis, tile, q.bytes, 1, tile, traits, packed, threads);
+    }
+  }
   if (!profile) return p;
   for (const auto& entry : profile->parameters) {
     if (entry.match.limits_lines() || !entry.match.fields(q) ||

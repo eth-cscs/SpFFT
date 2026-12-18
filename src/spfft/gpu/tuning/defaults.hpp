@@ -53,6 +53,9 @@ struct Traits {
   int warp;  // threads per warp or wavefront
   bool amd;
   std::span<const RadixOrder> orders{};
+  // Orders measured on direct FFTs only. They do not apply to convolution tiles or to the
+  // planner's cost estimates, and take precedence over orders.
+  std::span<const RadixOrder> direct_orders{};
 };
 
 // Backend hardware of the AOT catalog. Each catalog entry adds the orders of one profile.
@@ -70,14 +73,19 @@ struct Factors {
   int remainder;
   constexpr bool operator==(const Factors&) const = default;
 
-  constexpr explicit Factors(int n, std::span<const RadixOrder> orders = {}) : remainder(n) {
-    for (const auto& order : orders) {
-      if (order.n == n) {
-        for (int r : order.radices) {
-          radix[count++] = r;
+  // direct: orders that take precedence, see Traits::direct_orders.
+  constexpr explicit Factors(int n, std::span<const RadixOrder> orders = {},
+                             std::span<const RadixOrder> direct = {})
+      : remainder(n) {
+    for (const auto& table : {direct, orders}) {
+      for (const auto& order : table) {
+        if (order.n == n) {
+          for (int r : order.radices) {
+            radix[count++] = r;
+          }
+          remainder = 1;
+          return;
         }
-        remainder = 1;
-        return;
       }
     }
     // The odd butterfly pairs conjugate coefficients for any odd radix. Take the
@@ -149,9 +157,10 @@ struct Geometry {
   int threads, batch;
 
   // All axes and precisions share the same thread count and Bluestein split.
-  static constexpr int threads_per_line(int n, std::span<const RadixOrder> orders = {}) {
+  static constexpr int threads_per_line(int n, std::span<const RadixOrder> orders = {},
+                                        std::span<const RadixOrder> direct = {}) {
     int threads = 1;
-    const Factors factors(n, orders);
+    const Factors factors(n, orders, direct);
     const int first = factors.radix[0];
     // With a leading radix 7, n / 7 threads leave a partial second group for radix 6 and a
     // partial third for radix 3. n / 6 covers them exactly.
@@ -184,12 +193,35 @@ struct Geometry {
 
   // The FFT tile is shorter than the transform for Rader and longer for Bluestein.
   // Size-specific choices measured on one architecture belong in its profile instead.
+  // packed: the half-length FFT of a packed real x pass (real_x kernel). line_threads:
+  // replaces the derived thread count; the lines per block follow from it.
   constexpr Geometry(int axis, int n, int complex_bytes, int radix, int transform_length,
-                     const Traits& traits)
-      : threads(convolution_threads(n, radix, traits.orders)), batch(1) {
+                     const Traits& traits, bool packed = false, int line_threads = 0)
+      : threads(radix == 1 && n == transform_length
+                    ? threads_per_line(n, traits.orders, traits.direct_orders)
+                    : convolution_threads(n, radix, traits.orders)),
+        batch(1) {
     const bool amd = traits.amd;
-    const Factors factors(n, traits.orders);
+    const Factors factors(
+        n, traits.orders,
+        radix == 1 && n == transform_length ? traits.direct_orders : std::span<const RadixOrder>{});
     const bool rader = n < transform_length;
+    // The packed real x kernel loads and stores each row in runs of one value per thread before
+    // and after the FFT. Below eight threads per line, a warp touches many short runs. Use the
+    // smallest butterfly count of at least eight, which also keeps every lane busy in that
+    // stage, or the largest one. Measured on a GH200: 3-10% for half lengths 24-56. Not for a
+    // wide first butterfly (radix 11 or more), which has its own thread count below: one thread
+    // per butterfly of the small radix leaves most threads idle in the wide stage (for half
+    // lengths 38-62, up to 90% slower).
+    if (packed && !amd && threads < 8 && factors.radix[0] < 11) {
+      int wide = threads;
+      for (int i = 0; i < factors.count; ++i) {
+        const int count = n / factors.radix[i];
+        if (count >= 8 ? (wide < 8 || count < wide) : (wide < 8 && count > wide)) wide = count;
+      }
+      threads = wide;
+    }
+    if (line_threads) threads = line_threads;
     // With n / 11 threads, a radix-8 stage would leave its second group of lanes
     // three-eighths full. With a radix-5 stage, both counts leave partial groups,
     // and n / 11 was faster backward on a GH200 (880 = 11 x 8 x 5 x 2).
@@ -250,13 +282,36 @@ struct Parameters {
   constexpr bool operator==(const Parameters&) const = default;
 };
 
+// Thread counts a z pass may use instead of the baseline when it has few lines in total (see
+// z_threads in fft_planner.cpp): one thread per butterfly of a radix of the order, above the
+// baseline count, in increasing order. The AOT catalog precompiles each of them. option is
+// 0-based; returns 0 past the last option. Not for powers of two, which did not gain, and not
+// for a wide first butterfly (radix 11 or more), whose stage would leave most threads idle.
+inline constexpr int max_z_thread_options = 4;
+constexpr int z_thread_option(const Parameters& p, int n, int option) {
+  if ((n & (n - 1)) == 0 || p.order.radix[0] >= 11) return 0;
+  int previous = p.threads;
+  for (int k = 0; k <= option; ++k) {
+    int next = 0;
+    for (int i = 0; i < p.order.count; ++i) {
+      const int count = n / p.order.radix[i];
+      if (count > previous && count <= 1024 && (!next || count < next)) next = count;
+    }
+    if (!next) return 0;
+    previous = next;
+  }
+  return previous;
+}
+
 // Baseline parameters of a single-block stage: tile length n, split radix and the length of
 // the transform it computes.
 constexpr Parameters defaults(int axis, int n, int bytes, int radix, int length,
-                              const Traits& traits) {
-  const Geometry g(axis, n, bytes, radix, length, traits);
-  return {g.threads, g.batch, line_stride(n, bytes, traits.amd), Factors(n / radix, traits.orders),
-          Factors(radix, traits.orders)};
+                              const Traits& traits, bool packed = false, int threads = 0) {
+  const Geometry g(axis, n, bytes, radix, length, traits, packed, threads);
+  const auto direct =
+      radix == 1 && n == length ? traits.direct_orders : std::span<const RadixOrder>{};
+  return {g.threads, g.batch, line_stride(n, bytes, traits.amd),
+          Factors(n / radix, traits.orders, direct), Factors(radix, traits.orders)};
 }
 
 }  // namespace spfft::detail::gpu_fft

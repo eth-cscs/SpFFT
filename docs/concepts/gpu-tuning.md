@@ -207,7 +207,7 @@ every candidate with the start of its phase in the same pass, as a ratio of time
 kinds of choices:
 
 - **order**: radix orders, grouped by the length they factor. A suggestion is an entry of a
-  profile's radix orders, which applies to every pass of that length.
+  profile's direct radix orders, which applies to every direct FFT of that length.
 - **algorithm**: Rader and Bluestein overrides, grouped by physical length.
 - **geometry**: threads per line and lines per block, grouped by stage length.
 
@@ -234,6 +234,11 @@ The planner combines two layers:
 - The **baseline** in `src/spfft/gpu/tuning/defaults.hpp` applies to every device of a backend.
   It derives thread counts and lines per block from the radix order and depends only on
   hardware facts: the warp width, and the vendor's shared-memory banks and cache-line size.
+  On NVIDIA GPUs, two rules also follow the shape of the pass. A packed real x pass uses at
+  least eight threads per line where the radices allow it. A z pass with few sticks gives
+  more butterflies their own thread, as long as the pass has fewer threads in total than a
+  budget proportional to the number of SMs, about 90,000 on the 132 SMs of a GH200. Both
+  rules were measured on a GH200 only.
 - An **architecture profile** in `src/spfft/gpu/tuning/profiles.hpp` holds the choices
   measured on one architecture: algorithm rules, parameter rules and radix orders.
 
@@ -283,22 +288,29 @@ Unspecified fields of a parameter rule inherit the baseline. The planner still a
 device's own limits and reduces the number of lines per block if a block does not fit.
 Benchmark overrides of `threads` or `batch` fail instead.
 
-A parameter rule changes one pass. To change how the baseline factors a length everywhere,
-including the thread count derived from the first radix and the planner's cost estimates
-for padding, add an entry to the profile's radix orders instead. The `gfx942` profile does
-this for three lengths:
+A parameter rule changes one pass. To change how the baseline factors a length for every
+pass, including the thread count derived from the first radix, add an entry to a profile's
+radix orders instead. A profile has two tables:
+
+- `direct_orders` apply to direct FFTs of that length. The `sm_90` profile lists the orders
+  that `tune_aggregate.py` found for lengths 32-128. Use this table for orders measured on
+  direct passes: the same length as the inner FFT of a Rader or Bluestein convolution can
+  favor a different order.
+- `orders` apply everywhere, including convolution tiles and the planner's cost estimates
+  for padding. The `gfx942` profile uses this table for three lengths:
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
 :language: cpp
 :start-at: inline constexpr RadixOrder gfx942_orders
-:end-before: inline constexpr Profile profiles
+:end-before: // Radix orders for direct FFTs
 ```
 
 ### Precompiled kernels
 
 SpFFT precompiles direct single-block kernels for the lengths in `aot_lengths`
 (`src/spfft/gpu/fft_aot.hpp`). For each length, the catalog contains the baseline
-configuration and the configuration of each profile of the build's backend. Identical
+configuration and the configuration of each profile of the build's backend. z kernels also
+come with every thread count that a z pass with few sticks may use. Identical
 configurations share one kernel. A pass uses a precompiled kernel if its parameters equal a
 catalog configuration. Otherwise the kernel is compiled at plan creation, which shows as
 `aot=0` in the trace. Parameter entries with a line range are not in the catalog, because

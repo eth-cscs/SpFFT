@@ -6,7 +6,7 @@
 Reads the --output files of tune_sweep.py. For each kind of choice, it compares every
 candidate with the start of its phase in the same pass, as a time ratio:
 
-  order      radix orders, grouped by the length they factor (the orders table)
+  order      radix orders, grouped by the length they factor (a profile's direct_orders)
   algorithm  Rader and Bluestein overrides, grouped by physical length
   geometry   threads per line and lines per block, grouped by stage length
 

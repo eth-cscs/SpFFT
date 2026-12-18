@@ -102,10 +102,11 @@ inline void tune(spfft::Options& options) {
     };
   tuning->trace = [matches, algo, modified](const DeviceLimits& dev, const PassRequest& q,
                                             const Selection& s, bool aot) {
-    const auto rules = profile(dev);
+    const auto* entry = find_profile(dev);
+    const auto rules = entry ? entry->profile : Profile{};
     const bool pinned = matches(q) && algo.method != Method::Automatic;
     const auto source = pinned                                               ? "benchmark"
-                        : rules.algorithm && rules.algorithm(q)              ? "architecture"
+                        : rules.algorithm && rules.algorithm(dev, q)         ? "architecture"
                         : algorithm_rule(dev, q).method != Method::Automatic ? "backend"
                                                                              : "default";
     for (const auto& stage : s.stages) {
@@ -116,11 +117,12 @@ inline void tune(spfft::Options& options) {
         return out;
       };
       std::ostringstream record;
-      record << "{\"target\":\"" << dev.target << "\",\"policy\":1,\"axis\":" << q.axis
-             << ",\"algorithm_rule\":\"" << source << "\""
+      record << "{\"target\":\"" << dev.target << "\",\"profile\":\""
+             << (entry ? entry->architecture : std::string_view{})
+             << "\",\"policy\":1,\"axis\":" << q.axis << ",\"algorithm_rule\":\"" << source << "\""
              << ",\"parameter_rule\":\""
              << (matches(q) && modified ? "benchmark"
-                 : rules.parameters && rules.parameters(q, s.algorithm, stage.length)
+                 : rules.parameters && rules.parameters(dev, q, s.algorithm, stage.length)
                      ? "architecture"
                      : "backend")
              << "\""
@@ -133,7 +135,8 @@ inline void tune(spfft::Options& options) {
              << order(p.order) << "\",\"outer\":\"" << order(p.outer)
              << "\",\"shared\":" << stage.shared
              << ",\"scratch_bytes\":" << s.scratch_elements * q.bytes << ",\"warp\":" << dev.warp
-             << ",\"compiler\":\"" << __VERSION__ << "\""
+             << ",\"multiprocessors\":" << dev.multiprocessors << ",\"compiler\":\"" << __VERSION__
+             << "\""
              << ",\"aot\":" << aot << "}\n";
       std::cerr << record.str();
     }

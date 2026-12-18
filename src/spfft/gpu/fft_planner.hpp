@@ -12,6 +12,7 @@ namespace spfft::detail::gpu_fft {
 struct DeviceLimits {
   std::size_t shared_per_block, shared_optin;
   int threads, warp, grid_x, grid_y;
+  int multiprocessors;  // SMs or CUs, for occupancy-dependent rules
   bool amd;
   std::string target;
   std::string architecture() const { return target.substr(0, target.find(':')); }

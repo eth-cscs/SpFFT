@@ -96,7 +96,8 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
 
 - Locate the pass by `axis` (0 for x, 1 for y, 2 for z) and `forward` (1 for forward).
   `bytes` counts bytes per complex value, 8 for FP32 and 16 for FP64.
-- Check `target`, `algorithm_rule` and `parameter_rule` to see which policies ran.
+- Check `target`, `profile`, `algorithm_rule` and `parameter_rule` to see which policies ran.
+  An empty `profile` means no architecture profile matched the device.
   `n` is the physical length, `fft` the logical length after real packing, `length` the
   direct or convolution length, and `stage` the length of this kernel's tile.
 - Inspect `threads`, `batch`, `order`, `outer`, `paired` and `stride`. Stride counts complex
@@ -108,16 +109,27 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
 
 ## Add a persistent architecture rule
 
-In `src/spfft/gpu/tuning/profiles.hpp`, register a `Profile` in `profile()` for the device's
-base architecture. For example, `gfx942:sramecc+:xnack-` matches `gfx942`. The runtime
+In `src/spfft/gpu/tuning/profiles.hpp`, add a `Profile` to the `profiles` table under the
+device's base architecture. For example, `gfx942:sramecc+:xnack-` matches `gfx942`. The runtime
 compiler still receives the full target. The existing `sm90_algorithm` shows how to restrict
 an algorithm rule by direction, transform kind, precision, length and line count.
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
 :language: cpp
 :start-at: inline std::optional<AlgorithmRule> sm90_algorithm
-:end-before: inline AlgorithmRule algorithm_rule
+:end-before: // Split a base architecture
 ```
+
+A profile also serves later revisions of its family when they have no profile of their own.
+The last character of the architecture is the revision: `sm_90` covers `sm_92`, and `gfx942`
+covers `gfx943`, but `sm_90` does not cover `sm_100` or `sm_89`. The trace field `profile`
+names the profile that ran. The planner still applies the device's own thread and
+shared-memory limits. Register a separate profile once a later revision behaves differently.
+
+Both callbacks receive the `DeviceLimits` of the device. A rule that depends on the number of
+lines usually depends on occupancy, so consider scaling its thresholds with
+`multiprocessors`, the number of SMs or CUs, so that it carries over to smaller or larger
+devices of the same family.
 
 The two callbacks are independent. Leave either pointer null to inherit its backend policy.
 Within a callback, return `std::nullopt` for requests outside the measured range. The parameter

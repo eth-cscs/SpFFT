@@ -196,6 +196,7 @@ DeviceLimits device_limits(int device_id) {
           prop.warpSize,
           prop.maxGridSize[0],
           prop.maxGridSize[1],
+          prop.multiProcessorCount,
           amd,
           target};
 }

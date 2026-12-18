@@ -6,8 +6,9 @@
 
 namespace {
 using namespace spfft::detail::gpu_fft;
-const DeviceLimits cuda{49152, 227328, 1024, 32, 2147483647, 65535, false, "sm_90"};
-const DeviceLimits amd{65536, 65536, 1024, 64, 2147483647, 65535, true, "gfx942:sramecc+:xnack-"};
+const DeviceLimits cuda{49152, 227328, 1024, 32, 2147483647, 65535, 132, false, "sm_90"};
+const DeviceLimits amd{
+    65536, 65536, 1024, 64, 2147483647, 65535, 228, true, "gfx942:sramecc+:xnack-"};
 
 TEST(GpuPlanner, ArchitectureAndBackendFallback) {
   EXPECT_EQ(amd.architecture(), "gfx942");
@@ -23,6 +24,33 @@ TEST(GpuPlanner, ArchitectureAndBackendFallback) {
   q.n = 270;
   EXPECT_EQ(select_pass(amd, q).stages.front().params.order.radix[0], 5);
   EXPECT_EQ(select_pass(cuda, q).stages.front().params.order.radix[0], 6);
+}
+
+TEST(GpuPlanner, ArchitectureFamily) {
+  EXPECT_EQ(architecture_family("sm_90"), std::make_pair(std::string_view("sm_9"), 0));
+  EXPECT_EQ(architecture_family("sm_100"), std::make_pair(std::string_view("sm_10"), 0));
+  EXPECT_EQ(architecture_family("gfx90a"), std::make_pair(std::string_view("gfx90"), 10));
+  EXPECT_EQ(architecture_family("gfx1101"), std::make_pair(std::string_view("gfx110"), 1));
+  EXPECT_EQ(architecture_family("gfx94x").second, -1);
+
+  // A later revision of a profiled family inherits its profile; other families and earlier
+  // revisions keep the backend policy.
+  PassRequest q{0, 314, 16, 4096, 64, 0, false, true};
+  auto device = cuda;
+  for (auto [target, profiled] : {std::pair{"sm_90", true},
+                                  {"sm_92", true},
+                                  {"sm_9", false},
+                                  {"sm_89", false},
+                                  {"sm_100", false},
+                                  {"sm_900", false}}) {
+    device.target = target;
+    const auto* entry = find_profile(device);
+    EXPECT_EQ(entry != nullptr, profiled) << target;
+    if (entry) {
+      EXPECT_EQ(entry->architecture, "sm_90");
+    }
+    EXPECT_EQ(select_pass(device, q).algorithm.length, profiled ? 312 : 729) << target;
+  }
 }
 
 TEST(GpuPlanner, IndependentOverrides) {

@@ -117,6 +117,26 @@ inline constexpr AlgorithmEntry sm90_algorithms[] = {
     {{.n = 262, .bytes = 16}, {.method = Method::Bluestein, .padding = 625}},
     {{.n = 314, .bytes = 16, .forward = 1}, {.method = Method::Bluestein, .padding = 729}},
     {{.n = 1002}, {.method = Method::Bluestein, .padding = 2048}},
+    // FP64 sizes that were slower than SpFFT v1 (cuFFT) on N^3 spheres, from tune_sweep.py over
+    // all axes and both directions: Bluestein lengths with fewer stages, 3-14% per axis.
+    {{.n = 131, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 288}},
+    {{.n = 173, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 375}},
+    {{.n = 173, .axis = 2, .bytes = 16}, {.method = Method::Bluestein, .padding = 375}},
+    {{.n = 179, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 375}},
+    {{.n = 179, .axis = 2, .bytes = 16}, {.method = Method::Bluestein, .padding = 375}},
+    {{.n = 526, .axis = 0, .bytes = 16}, {.method = Method::Bluestein, .padding = 1331}},
+    {{.n = 526, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 1125}},
+    {{.n = 526, .axis = 2, .bytes = 16}, {.method = Method::Bluestein, .padding = 1331}},
+    {{.n = 766, .axis = 0, .bytes = 16}, {.method = Method::Bluestein, .padding = 1728}},
+    {{.n = 766, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 1728}},
+    {{.n = 831, .axis = 0, .bytes = 16}, {.method = Method::Bluestein, .padding = 1728}},
+    {{.n = 831, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 1728}},
+    {{.n = 831, .axis = 2, .bytes = 16}, {.method = Method::Bluestein, .padding = 1728}},
+    {{.n = 963, .axis = 0, .bytes = 16},
+     {.method = Method::Bluestein, .padding = 1944, .split = 3}},
+    {{.n = 963, .axis = 1, .bytes = 16}, {.method = Method::Bluestein, .padding = 2000}},
+    {{.n = 963, .axis = 2, .bytes = 16},
+     {.method = Method::Bluestein, .padding = 1944, .split = 3}},
     // Lengths 32-128 from benchmark/tune_sweep.py on n^3 spheres, aggregated with
     // tune_aggregate.py --algorithm-by axis, then checked end to end in both precisions and
     // transform kinds: 4-25% faster per length, FP64 only where FP32 did not gain.
@@ -144,6 +164,11 @@ inline constexpr AlgorithmEntry sm90_algorithms[] = {
 };
 
 inline constexpr ParameterEntry sm90_parameters[] = {
+    // 217 = 31 x 7 in FP64: one thread per radix-31 butterfly instead of enough threads for the
+    // radix-7 stage, 7-23% faster on N^3 spheres.
+    {{.n = 217, .axis = 0, .bytes = 16}, {.stage = 217, .multi = 0}, {.threads = 7, .batch = 8}},
+    {{.n = 217, .axis = 1, .bytes = 16}, {.stage = 217, .multi = 0}, {.threads = 7, .batch = 16}},
+    {{.n = 217, .axis = 2, .bytes = 16}, {.stage = 217, .multi = 0}, {.threads = 7, .batch = 9}},
     // 5-smooth lengths 135-1024 from benchmark/tune_sweep.py, one entry per length and pass
     // kind where the confirmed gain of the forward FP64 pass (backward for R2C z) was at least
     // 3%, on n x 192 x 192 sphere grids rotated to the axis. The best radix order differs

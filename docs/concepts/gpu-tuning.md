@@ -125,6 +125,11 @@ Stdout then contains one JSON line per configuration, in the order of the file: 
 `bwd_median_ms`, and the trace records of the plan in `stages`. Only one plan exists at a
 time. A runtime-compiled kernel is compiled in the first round and reused afterwards.
 
+A program that chooses the next configurations from earlier results can keep one benchmark
+process with `--tune-serve` instead. It reads batches from stdin, each a line
+`@batch <rounds> <count>` followed by `count` tuning strings, and answers each batch with
+the same JSON lines followed by a line `@end`. The process ends at the end of its input.
+
 ## Search automatically
 
 `benchmark/tune_sweep.py` runs these experiments for one pass and prints the result as table
@@ -165,10 +170,29 @@ The entries match the measured length, axis, precision, direction and transform 
 The script reports the number of lines it measured with. Add a line range if the gain
 depends on it, and check adjacent sizes before adopting an entry. Use `--dry-run` to list
 the candidates without timing them, `--phases` to select phases, `--candidates` to time
-your own tuning strings as well, and `--output` to keep all timings as JSON. Each phase is
-one benchmark process with `--tune-list`, so the example above takes about ten seconds on a
-GH200. Multi-block passes only get the algorithm phase, because a parameter override applies
+your own tuning strings as well, and `--output` to keep all timings as JSON. All phases of a
+pass run in one benchmark process with `--tune-serve`, so the example above takes about three
+seconds on a GH200. Multi-block passes only get the algorithm phase, because a parameter override applies
 to every stage.
+
+To tune several passes, give one `--job` per pass, or list them in a file passed with
+`--jobs`, one per line. A job holds benchmark options, optionally preceded by `--axis` and
+`--direction`. With `--gpus`, the jobs run in parallel, one per GPU at a time. All
+candidates of a job run on the same GPU, so device-to-device variation does not affect its
+ranking. The script prints each job's report when the job finishes, then a summary with all
+suggested entries.
+
+```sh
+benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --gpus 0,1,2,3 \
+  --job '-d 270,64,64' --job '-d 360,64,64' --job '-d 400,64,64 -P float' \
+  --job '--axis z --direction backward -d 64,64,250'
+```
+
+Every benchmark process sees only its GPU, through `CUDA_VISIBLE_DEVICES` and
+`HIP_VISIBLE_DEVICES`. Use the GPU ids as reported by `nvidia-smi` or `rocm-smi`. Without
+`--gpus`, the script uses the first visible GPU. On a node with four GH200 GPUs, the four jobs
+above take 6 s on four GPUs and 10 s on one. Much of the remaining time is GPU context
+creation, which the driver performs for one process at a time when persistence mode is off.
 
 ## Add a persistent architecture rule
 

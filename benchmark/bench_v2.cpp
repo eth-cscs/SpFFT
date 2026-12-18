@@ -411,6 +411,29 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
   }
 }
 
+// --tune-serve: answer batches of tuning strings from stdin in one process, so that a caller
+// that chooses the next candidates from earlier results initializes the GPU only once. A batch
+// is a line "@batch <rounds> <count>" followed by count strings. The reply is the output of
+// run_sweep followed by "@end". The process ends at the end of the input.
+template <typename T, bool R2C>
+void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
+  for (std::string line; std::getline(std::cin, line);) {
+    std::istringstream header(line);
+    std::string tag;
+    int rounds = 0, count = 0;
+    if (!(header >> tag >> rounds >> count) || tag != "@batch" || rounds < 1 || count < 1)
+      throw std::runtime_error("Expected '@batch <rounds> <count>', got '" + line + "'");
+    std::vector<std::string> specs(static_cast<std::size_t>(count));
+    for (auto& spec : specs) {
+      if (!std::getline(std::cin, spec)) throw std::runtime_error("Incomplete batch");
+    }
+    auto batch = cfg;
+    batch.rounds = rounds;
+    run_sweep<T, R2C>(batch, p, specs);
+    std::cout << "@end" << std::endl;
+  }
+}
+
 std::vector<std::string> read_tune_list(const std::string& path) {
   std::ifstream file;
   if (path != "-") {
@@ -450,6 +473,14 @@ int main(int argc, char** argv) {
     const auto prob = spfft_bench::distribute(global_prob, mpi.rank(), mpi.size());
 
 #ifdef SPFFT_BENCH_GPU
+    if (cfg.tune_serve) {
+      if (cfg.precision == spfft_bench::Precision::Double) {
+        cfg.problem.r2c ? serve<double, true>(cfg, prob) : serve<double, false>(cfg, prob);
+      } else {
+        cfg.problem.r2c ? serve<float, true>(cfg, prob) : serve<float, false>(cfg, prob);
+      }
+      return 0;
+    }
     if (!cfg.tune_list.empty()) {
       const auto specs = read_tune_list(cfg.tune_list);
       if (cfg.precision == spfft_bench::Precision::Double) {

@@ -11,8 +11,8 @@ trace and sweeps in up to three phases, each starting from the winner of the pre
   2. order:      permutations and regroupings of the radix order
   3. geometry:   threads per line and lines per block
 
-Every phase is one benchmark process (--tune-list), which initializes the GPU once and runs
-all candidates once per round in shuffled order. Candidates are ranked by the median over
+Each pass runs in one benchmark process (--tune-serve), which initializes the GPU once. Every
+phase runs all its candidates once per round in shuffled order. Candidates are ranked by the median over
 rounds of the benchmark's median time. A final confirmation compares the best
 configuration with the baseline. If it is faster by more than --min-gain, the script prints
 table entries for src/spfft/gpu/tuning/profiles.hpp.
@@ -21,17 +21,28 @@ Example, forward x pass of a 270 x 64 x 64 FP64 grid:
 
   benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --axis x --direction forward \\
       -- -d 270,64,64 -P double
+
+Several passes, tuned in parallel on four GPUs, one pass per GPU at a time:
+
+  benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --gpus 0,1,2,3 \\
+      --job '-d 270,64,64' --job '-d 360,64,64' --job '--axis z -d 64,64,250'
+
+Each benchmark process sees only its GPU, which also shortens GPU initialization.
 """
 
 import argparse
+import concurrent.futures
 import itertools
 import json
 import math
 import os
+import queue
+import shlex
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 AXES = "xyz"
@@ -41,6 +52,10 @@ MAX_TILE = 2048  # max_convolution_tile
 
 
 # --- Benchmark runs ---------------------------------------------------------------------------
+
+
+class JobError(Exception):
+    pass
 
 
 class Run:
@@ -60,19 +75,51 @@ def spec(args, tune):
     return f"axis={args.axis},{args.direction},{tune}" if tune else ""
 
 
-def run_list(args, tunes, rounds):
-    """Time all candidates in one benchmark process (--tune-list), interleaved over rounds."""
-    with tempfile.NamedTemporaryFile("w", suffix=".txt") as f:
-        f.write("".join(spec(args, t) + "\n" for t in tunes))
-        f.flush()
+class BenchServer:
+    """One benchmark process (--tune-serve) for all phases of a job, so that the job creates
+    its GPU context once and reuses runtime-compiled kernels between phases."""
+
+    def __init__(self, args):
         cmd = [args.binary, "--gpu", "-D", args.direction, "-w", str(args.warmup),
-               "-n", str(args.iters), "--rounds", str(rounds), "--tune-list", f.name]
-        proc = subprocess.run(cmd + args.bench_args, capture_output=True, text=True)
-    if proc.returncode != 0:
-        sys.exit(f"Benchmark failed: {proc.stderr.strip()}")
-    records = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+               "-n", str(args.iters), "--tune-serve"] + args.bench_args
+        # Show the process only its GPU: initializing every visible GPU costs time, and the
+        # candidates of a job must all run on the same device.
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES=args.device, HIP_VISIBLE_DEVICES=args.device)
+        self.stderr = tempfile.TemporaryFile("w+")
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=self.stderr, text=True, env=env)
+
+    def run(self, specs, rounds):
+        try:
+            self.proc.stdin.write(f"@batch {rounds} {len(specs)}\n")
+            self.proc.stdin.write("".join(s + "\n" for s in specs))
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            raise JobError(f"Benchmark failed: {self.error()}") from None
+        records = []
+        while (line := self.proc.stdout.readline()) != "@end\n":
+            if not line:
+                raise JobError(f"Benchmark failed: {self.error()}")
+            records.append(json.loads(line))
+        return records
+
+    def error(self):
+        self.proc.wait()
+        self.stderr.seek(0)
+        return self.stderr.read().strip() or f"exit code {self.proc.returncode}"
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.stdin.close()
+            self.proc.wait()
+        self.stderr.close()
+
+
+def run_list(args, tunes, rounds):
+    """Time all candidates in the job's benchmark process, interleaved over rounds."""
+    records = args.server.run([spec(args, t) for t in tunes], rounds)
     if len(records) != len(tunes):
-        sys.exit(f"Expected {len(tunes)} results, got {len(records)}")
+        raise JobError(f"Expected {len(tunes)} results, got {len(records)}")
     return [Run(r, args) for r in records]
 
 
@@ -91,7 +138,7 @@ def accuracy_limit(summary, baseline_err):
 def sweep(args, name, candidates, baseline_err, rounds):
     """Time candidates (tuning strings) interleaved over rounds. Returns ranked results."""
     candidates = list(dict.fromkeys(candidates))
-    print(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds", flush=True)
+    args.say(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds")
     start = time.perf_counter()
     runs = run_list(args, candidates, rounds)
     failed = {}
@@ -105,16 +152,16 @@ def sweep(args, name, candidates, baseline_err, rounds):
             t = run.times
             results.append({"tune": c, "median_ms": statistics.median(t), "min_ms": min(t),
                             "max_ms": max(t), "rounds_ms": t, "stages": run.stages})
-    print(f"   {time.perf_counter() - start:.1f} s")
+    args.say(f"   {time.perf_counter() - start:.1f} s")
     results.sort(key=lambda x: x["median_ms"])
     base = next((x["median_ms"] for x in results if x["tune"] == candidates[0]), None)
     for x in results[: args.show]:
         rel = f"{x['median_ms'] / base - 1:+7.1%}" if base else ""
-        print(f"   {x['median_ms']:.5f} ms {rel}  [{x['min_ms']:.5f}, {x['max_ms']:.5f}]"
-              f"  {x['tune'] or '(start)'}")
+        args.say(f"   {x['median_ms']:.5f} ms {rel}  [{x['min_ms']:.5f}, {x['max_ms']:.5f}]"
+                 f"  {x['tune'] or '(start)'}")
     if failed:
-        print(f"   {len(failed)} rejected, e.g. {next(iter(failed))!r}: "
-              f"{next(iter(failed.values()))}")
+        args.say(f"   {len(failed)} rejected, e.g. {next(iter(failed))!r}: "
+                 f"{next(iter(failed.values()))}")
     return results, failed
 
 
@@ -226,17 +273,19 @@ def split_tune(tune):
 
 
 def entries(args, base_stage, best_stage, algorithm, parameters):
+    """Print table entries for the best configuration. Returns (table, text) pairs."""
+    found = []
     s = best_stage
     lines = s["lines"]
     match = (f".n = {s['n']}, .axis = {s['axis']}, .bytes = {s['bytes']}, "
              f".forward = {s['forward']}, .real = {s['real']}")
-    print("\nSuggested entries for the profile of "
+    args.say("\nSuggested entries for the profile of "
           f"{s['target']} in src/spfft/gpu/tuning/profiles.hpp")
-    print(f"(measured with {lines} lines; add .min_lines/.max_lines if the gain depends on it):")
+    args.say(f"(measured with {lines} lines; add .min_lines/.max_lines if the gain depends on it):")
     unsupported = [i for i in algorithm.split(",") if i.split("=")[0] in {"full", "parts"}]
     if unsupported:
-        print(f"  (translate {', '.join(unsupported)} by hand; see AlgorithmRule in "
-              "src/spfft/gpu/fft_planner.hpp)")
+        args.say(f"  (translate {', '.join(unsupported)} by hand; see AlgorithmRule in "
+                 "src/spfft/gpu/fft_planner.hpp)")
     if algorithm and not unsupported:
         fields = dict(item.partition("=")[::2] for item in algorithm.split(","))
         if "rader" in fields:
@@ -244,7 +293,9 @@ def entries(args, base_stage, best_stage, algorithm, parameters):
         else:
             rule = f"{{.method = Method::Bluestein, .padding = {fields['bluestein']}"
             rule += f", .split = {fields['split']}}}" if "split" in fields else "}"
-        print(f"\n  // algorithms table\n  {{{{{match}}},\n   {rule}}},")
+        text = f"  {{{{{match}}},\n   {rule}}},"
+        found.append(("algorithms", text))
+        args.say(f"\n  // algorithms table\n{text}")
     if parameters:
         rule = []
         for item in parameters.split(","):
@@ -260,55 +311,40 @@ def entries(args, base_stage, best_stage, algorithm, parameters):
         rule.sort(key=lambda f: members.index(f.split(" =")[0]))
         stage = (f".length = {s['length']}, .split = {s['split']}, .stage = {s['stage']}, "
                  f".multi = 0")
-        print(f"\n  // parameters table\n  {{{{{match}}},\n   {{{stage}}},\n"
-              f"   {{{', '.join(rule)}}}}},")
+        text = f"  {{{{{match}}},\n   {{{stage}}},\n   {{{', '.join(rule)}}}}},"
+        found.append(("parameters", text))
+        args.say(f"\n  // parameters table\n{text}")
     if s["aot"] == 0 and base_stage["aot"] == 1:
-        print("\nNote: the baseline used a precompiled kernel. The benchmark compiled this "
-              "configuration at plan creation. A parameter entry without a line range joins "
-              "the precompiled catalog when the library is rebuilt; with a line range, it "
-              "keeps compiling at plan creation.")
+        args.say("\nNote: the baseline used a precompiled kernel. The benchmark compiled this "
+                 "configuration at plan creation. A parameter entry without a line range joins "
+                 "the precompiled catalog when the library is rebuilt; with a line range, it "
+                 "keeps compiling at plan creation.")
+    return found
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        usage="%(prog)s BINARY [options] -- [benchmark options]",
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("binary", help="path to bench_spfft_v2 built with a GPU backend")
-    parser.add_argument("--axis", choices=list(AXES), default="x")
-    parser.add_argument("--direction", choices=["forward", "backward"], default="forward")
-    parser.add_argument("--phases", default="algorithm,order,geometry",
-                        help="comma-separated subset of algorithm,order,geometry")
-    parser.add_argument("--rounds", type=int, default=5, help="interleaved rounds per phase")
-    parser.add_argument("-w", "--warmup", type=int, default=10, help="benchmark warmup iterations")
-    parser.add_argument("-n", "--iters", type=int, default=100, help="benchmark timed iterations")
-    parser.add_argument("--max-orders", type=int, default=32, help="radix order candidates")
-    parser.add_argument("--min-gain", type=float, default=0.03,
-                        help="relative gain required to suggest an entry (default 0.03)")
-    parser.add_argument("--candidates", nargs="*", default=[],
-                        help="extra tuning strings to time in a final phase, e.g. threads=54")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="print the baseline and the candidates without timing them")
-    parser.add_argument("--show", type=int, default=8, help="results shown per phase")
-    parser.add_argument("--output", help="write all results as JSON to this file")
-    parser.epilog = "Arguments after -- go to the benchmark, e.g. -- -d 270,64,64 -P double."
-    argv = sys.argv[1:]
-    split = argv.index("--") if "--" in argv else len(argv)
-    args = parser.parse_args(argv[:split])
-    args.bench_args = argv[split + 1:]
+def tune_job(args):
+    """Sweep one pass. Writes its report with args.say and returns it as a dict."""
+    args.server = BenchServer(args)
+    try:
+        return sweep_pass(args)
+    finally:
+        args.server.close()
+
+
+def sweep_pass(args):
     phases = args.phases.split(",")
-
     base = run_bench(args, "")
     if not base.ok:
-        sys.exit(f"Baseline run failed: {base.error}")
+        raise JobError(f"Baseline run failed: {base.error}")
     if not base.stages:
-        sys.exit("No trace records for the selected pass")
+        raise JobError("No trace records for the selected pass")
     base_stage = base.stages[0]
     baseline_err = base.summary["roundtrip_err"]
-    print(f"Target {base_stage['target']} (profile {base_stage['profile'] or 'none'}), "
+    args.say(f"Target {base_stage['target']} (profile {base_stage['profile'] or 'none'}), "
           f"{base.summary['grid']} {base.summary['type']} {base.summary['precision']}, "
           f"{args.direction} {args.axis}, {base_stage['lines']} lines")
     for s in base.stages:
-        print("  baseline:", describe(s))
+        args.say(f"  baseline: {describe(s)}")
     multi = len(base.stages) > 1
 
     algorithm = ""
@@ -317,14 +353,15 @@ def main():
 
     def phase(name, candidates, start=""):
         if args.dry_run:
-            print(f"\n== {name}: {len(candidates)} candidates")
+            args.say(f"\n== {name}: {len(candidates)} candidates")
             for c in candidates:
-                print("  ", c)
+                args.say(f"   {c}")
             return start
         results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds)
         report["phases"][name] = {"results": results, "rejected": failed}
         if not results:
-            sys.exit(f"Every candidate of the {name} phase failed, including {start or 'the baseline'!r}")
+            raise JobError(f"Every candidate of the {name} phase failed, including "
+                           f"{start or 'the baseline'!r}")
         return results[0]["tune"]
 
     def traced(name, tune):
@@ -338,10 +375,10 @@ def main():
             stages = traced("algorithm", algorithm)
             stage = stages[0]
             multi = len(stages) > 1
-            print("  selected:", describe(stage))
+            args.say(f"  selected: {describe(stage)}")
     params = ""
     if multi and ("order" in phases or "geometry" in phases):
-        print("\nSkipping order and geometry: a parameter override applies to every stage of "
+        args.say("\nSkipping order and geometry: a parameter override applies to every stage of "
               "a multi-block pass.")
     else:
         order = [int(r) for r in stage["order"].split("x")]
@@ -361,28 +398,156 @@ def main():
     if args.candidates:
         best = phase("extra candidates", args.candidates, best)
     if args.dry_run:
-        return
+        return report
 
     # Confirm against the baseline with fresh, longer interleaved runs.
     if not best:
-        print("\nThe baseline was fastest in every phase.")
-        return
+        args.say("\nThe baseline was fastest in every phase.")
+        return report
     results, failed = sweep(args, "confirmation", ["", best], baseline_err, 2 * args.rounds)
     report["phases"]["confirmation"] = {"results": results, "rejected": failed}
-    if args.output:
-        with open(args.output, "w") as f:
-            json.dump(report, f, indent=1)
     times = {x["tune"]: x["median_ms"] for x in results}
     if best not in times or "" not in times:
-        sys.exit("Confirmation failed")
+        raise JobError("Confirmation failed")
     gain = 1 - times[best] / times[""]
-    print(f"\nBest: {best!r}, {gain:.1%} {'faster' if gain >= 0 else 'slower'} than the "
+    report["best"] = {"tune": best, "gain": gain}
+    args.say(f"\nBest: {best!r}, {gain:.1%} {'faster' if gain >= 0 else 'slower'} than the "
           "baseline")
     if gain < args.min_gain:
-        print(f"Below --min-gain {args.min_gain:.0%}: keep the baseline.")
-        return
+        args.say(f"Below --min-gain {args.min_gain:.0%}: keep the baseline.")
+        return report
     algorithm, params = split_tune(best)
-    entries(args, base_stage, traced("confirmation", best)[0], algorithm, params)
+    report["entries"] = entries(args, base_stage, traced("confirmation", best)[0], algorithm,
+                                params)
+    return report
+
+
+
+
+def parse_job(text, defaults):
+    """A job: optional --axis and --direction, then benchmark options."""
+    words = shlex.split(text)
+    job = argparse.Namespace(**vars(defaults))
+    while words and words[0] in ("--axis", "--direction"):
+        if len(words) < 2:
+            raise SystemExit(f"Missing value in job {text!r}")
+        key, value = words[0][2:], words[1]
+        if value not in (AXES if key == "axis" else ("forward", "backward")):
+            raise SystemExit(f"Invalid {key} {value!r} in job {text!r}")
+        setattr(job, key, value)
+        words = words[2:]
+    if words and words[0] == "--":
+        words = words[1:]
+    job.bench_args = words
+    job.name = " ".join([f"--axis {job.axis} --direction {job.direction}"] + words)
+    return job
+
+
+def default_device():
+    for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        if os.environ.get(var):
+            return os.environ[var].split(",")[0]
+    return "0"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        usage="%(prog)s BINARY [options] [--job ARGS ...] [-- benchmark options]",
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("binary", help="path to bench_spfft_v2 built with a GPU backend")
+    parser.add_argument("--axis", choices=list(AXES), default="x")
+    parser.add_argument("--direction", choices=["forward", "backward"], default="forward")
+    parser.add_argument("--job", action="append", default=[], metavar="ARGS",
+                        help="a pass to tune: [--axis A] [--direction D] benchmark options, "
+                             "e.g. '-d 270,64,64 -P double'; repeat for more passes")
+    parser.add_argument("--jobs", metavar="FILE",
+                        help="file with one --job value per line; # starts a comment")
+    parser.add_argument("--gpus", default=default_device(),
+                        help="comma-separated GPU ids for parallel jobs, one job per GPU at a "
+                             "time (default: the first visible GPU)")
+    parser.add_argument("--phases", default="algorithm,order,geometry",
+                        help="comma-separated subset of algorithm,order,geometry")
+    parser.add_argument("--rounds", type=int, default=5, help="interleaved rounds per phase")
+    parser.add_argument("-w", "--warmup", type=int, default=10, help="benchmark warmup iterations")
+    parser.add_argument("-n", "--iters", type=int, default=100, help="benchmark timed iterations")
+    parser.add_argument("--max-orders", type=int, default=32, help="radix order candidates")
+    parser.add_argument("--min-gain", type=float, default=0.03,
+                        help="relative gain required to suggest an entry (default 0.03)")
+    parser.add_argument("--candidates", nargs="*", default=[],
+                        help="extra tuning strings to time in a final phase, e.g. threads=54")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the baseline and the candidates without timing them")
+    parser.add_argument("--show", type=int, default=8, help="results shown per phase")
+    parser.add_argument("--output", help="write all results as JSON to this file")
+    parser.epilog = "Arguments after -- form one more job, e.g. -- -d 270,64,64 -P double."
+    argv = sys.argv[1:]
+    split = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:split])
+    texts = list(args.job)
+    if args.jobs:
+        with open(args.jobs) as f:
+            texts += [line.split("#")[0].strip() for line in f if line.split("#")[0].strip()]
+    if split < len(argv) or not texts:
+        texts.append(shlex.join(argv[split + 1:]))
+    jobs = [parse_job(t, args) for t in texts]
+    devices = [d.strip() for d in args.gpus.split(",") if d.strip()]
+    if not devices:
+        sys.exit("--gpus lists no device")
+
+    # A single job reports as it goes. Parallel jobs collect their report and print it whole.
+    live = len(jobs) == 1
+    free = queue.Queue()
+    for d in devices:
+        free.put(d)
+    lock = threading.Lock()
+
+    def run(index, job):
+        job.device = free.get()
+        lines = []
+        job.say = (lambda text="": print(text, flush=True)) if live else lines.append
+        start = time.perf_counter()
+        if not live:
+            with lock:
+                print(f"[GPU {job.device}] start {index + 1}/{len(jobs)}: {job.name}",
+                      file=sys.stderr, flush=True)
+        try:
+            report = tune_job(job)
+            error = None
+        except JobError as e:
+            report, error = {}, str(e)
+            job.say(f"Error: {error}")
+        finally:
+            free.put(job.device)
+        report.update(job=job.name, device=job.device, error=error)
+        if not live:
+            with lock:
+                print(f"[GPU {job.device}] done {index + 1}/{len(jobs)} in "
+                      f"{time.perf_counter() - start:.0f} s", file=sys.stderr, flush=True)
+                print(f"\n### {index + 1}/{len(jobs)}: {job.name} (GPU {job.device})")
+                print("\n".join(lines), flush=True)
+        return report
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(devices)) as pool:
+        reports = list(pool.map(run, range(len(jobs)), jobs))
+
+    if args.output:
+        with open(args.output, "w") as f:
+            json.dump(reports, f, indent=1)
+    if not live:
+        print("\n### Summary")
+        for r in reports:
+            best = r.get("best")
+            result = (f"error: {r['error']}" if r["error"]
+                      else f"{best['tune']!r}, {best['gain']:.1%} faster" if best
+                      else "baseline" if not args.dry_run else "dry run")
+            print(f"  {r['job']}: {result}")
+        for table in ("algorithms", "parameters"):
+            found = [text for r in reports for t, text in r.get("entries", []) if t == table]
+            if found:
+                print(f"\n  // {table} table")
+                print("\n".join(found))
+    if any(r["error"] for r in reports):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -195,6 +195,7 @@ struct BenchConfig {
   // GPU tuning sweep: SPFFT_BENCH_TUNE strings, one per line, timed in one process.
   std::string tune_list;
   int rounds = 1;
+  bool tune_serve = false;  // read batches of tuning strings from stdin, see bench_v2.cpp
 };
 
 inline std::vector<std::string> split_csv(std::string_view s) {
@@ -243,7 +244,10 @@ inline void print_usage(const char* prog) {
       << "  --tune-list <file>   (v2 GPU only) Time each SPFFT_BENCH_TUNE string in the file\n"
       << "                       (one per line, empty for the default; - for stdin) and\n"
       << "                       print one JSON line per string\n"
-      << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n";
+      << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n"
+      << "  --tune-serve         (v2 GPU only) Like --tune-list, for batches read from stdin:\n"
+      << "                       '@batch <rounds> <count>' and count strings; each batch\n"
+      << "                       answers with count JSON lines and '@end'\n";
 }
 
 inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false) {
@@ -376,6 +380,8 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
       cfg.json_output = true;
     } else if (arg == "--tune-list" && allow_product) {
       cfg.tune_list = std::string(need_val(i, arg));
+    } else if (arg == "--tune-serve" && allow_product) {
+      cfg.tune_serve = true;
     } else if (arg == "--rounds") {
       cfg.rounds = std::stoi(std::string(need_val(i, arg)));
     } else {
@@ -391,8 +397,12 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
   if (cfg.rounds < 1) {
     throw std::runtime_error("--rounds must be at least 1");
   }
-  if (!cfg.tune_list.empty() && (!cfg.use_gpu || cfg.compare_product)) {
-    throw std::runtime_error("--tune-list requires --gpu and excludes --compare-product");
+  if ((!cfg.tune_list.empty() || cfg.tune_serve) && (!cfg.use_gpu || cfg.compare_product)) {
+    throw std::runtime_error(
+        "--tune-list and --tune-serve require --gpu and exclude --compare-product");
+  }
+  if (!cfg.tune_list.empty() && cfg.tune_serve) {
+    throw std::runtime_error("--tune-list and --tune-serve exclude each other");
   }
   if (cfg.warmup < 0) {
     throw std::runtime_error("-w must not be negative");

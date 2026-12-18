@@ -51,6 +51,7 @@ concepts/layout
 concepts/r2c
 concepts/distribution
 concepts/gpu
+concepts/gpu-tuning
 concepts/memory
 concepts/errors
 ```

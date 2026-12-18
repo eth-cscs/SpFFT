@@ -63,6 +63,9 @@ and stream of a plan (`std::nullopt` for host plans).
 
 ## GPU FFT
 
+See [Tuning the GPU FFT](gpu-tuning.md) to inspect the selected kernels, benchmark alternatives
+and add architecture-specific rules.
+
 A transform runs as three passes of 1D FFTs, each fused with the scatter or gather of its pass.
 Backward:
 

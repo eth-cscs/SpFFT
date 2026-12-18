@@ -162,23 +162,6 @@ private:
 #endif
 };
 
-// Option of the target architecture of device_id.
-std::string arch_option(int device_id) {
-#if defined(SPFFT_CUDA)
-  int major = 0;
-  int minor = 0;
-  gpu_check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device_id),
-            "DeviceGetAttribute(ComputeCapabilityMajor)");
-  gpu_check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device_id),
-            "DeviceGetAttribute(ComputeCapabilityMinor)");
-  return "--gpu-architecture=sm_" + std::to_string(major * 10 + minor);
-#else
-  hipDeviceProp_t prop{};
-  gpu_check(hipGetDeviceProperties(&prop, device_id), "GetDeviceProperties");
-  return std::string("--gpu-architecture=") + prop.gcnArchName;
-#endif
-}
-
 struct Cache {
   std::mutex mutex;
   // Keeps the libraries loaded as long as the process runs.
@@ -194,23 +177,27 @@ Cache& cache() {
 }  // namespace
 
 DeviceLimits device_limits(int device_id) {
-  DeviceLimits limits;
-  int per_block = 0;
 #if defined(SPFFT_CUDA)
-  int optin = 0;
-  gpu_check(cudaDeviceGetAttribute(&per_block, cudaDevAttrMaxSharedMemoryPerBlock, device_id),
-            "DeviceGetAttribute(MaxSharedMemoryPerBlock)");
-  gpu_check(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device_id),
-            "DeviceGetAttribute(MaxSharedMemoryPerBlockOptin)");
-  limits.shared_optin = static_cast<std::size_t>(optin > per_block ? optin : per_block);
+  cudaDeviceProp prop{};
+  gpu_check(cudaGetDeviceProperties(&prop, device_id), "GetDeviceProperties");
+  const auto target = "sm_" + std::to_string(prop.major * 10 + prop.minor);
+  const auto shared = std::max(prop.sharedMemPerBlock, prop.sharedMemPerBlockOptin);
+  constexpr bool amd = false;
 #else
-  gpu_check(hipDeviceGetAttribute(&per_block, hipDeviceAttributeMaxSharedMemoryPerBlock, device_id),
-            "DeviceGetAttribute(MaxSharedMemoryPerBlock)");
-  // Kernels compiled at runtime cannot opt in to more: use the default limit for all.
-  limits.shared_optin = static_cast<std::size_t>(per_block);
+  hipDeviceProp_t prop{};
+  gpu_check(hipGetDeviceProperties(&prop, device_id), "GetDeviceProperties");
+  const auto target = prop.gcnArchName;
+  const auto shared = prop.sharedMemPerBlock;
+  constexpr bool amd = true;
 #endif
-  limits.shared_per_block = static_cast<std::size_t>(per_block);
-  return limits;
+  return {prop.sharedMemPerBlock,
+          shared,
+          prop.maxThreadsPerBlock,
+          prop.warpSize,
+          prop.maxGridSize[0],
+          prop.maxGridSize[1],
+          amd,
+          target};
 }
 
 bool precompiled_available(const void* fn) {
@@ -228,7 +215,8 @@ bool precompiled_available(const void* fn) {
   return true;
 }
 
-std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, int device_id) {
+std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, int device_id,
+                                    const std::string& target) {
   std::vector<Kernel> result(expressions.size());
   if (expressions.empty()) {
     return result;
@@ -251,7 +239,7 @@ std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, in
     for (const auto& e : missing) {
       rtc_check(SPFFT_RTC(AddNameExpression)(prog.get(), e.c_str()), "AddNameExpression");
     }
-    const std::string arch = arch_option(device_id);
+    const std::string arch = "--gpu-architecture=" + target;
     const char* options[] = {arch.c_str(), "-std=c++17"};
     if (SPFFT_RTC(CompileProgram)(prog.get(), 2, options) != kRtcSuccess) {
       throw GPUFFTError("SpFFT: Runtime compilation of the FFT kernels failed:\n" + prog.log());

@@ -157,7 +157,7 @@ struct NoChirp {
 // instead of global memory (convolutions, multi-block and packed real transforms).
 template <class C, int Axis, int N, int Threads, int Batch, bool SharedInput = false,
           bool Forward = false, bool IsReal = false, bool SharedOutput = SharedInput,
-          bool Multiply = false, class ChirpIO = NoChirp, bool PairRows = false>
+          bool Multiply = false, class ChirpIO = NoChirp, bool PairRows = false, int Stride = N>
 struct Line {
   static constexpr int length = N;
   using T = Real<C>;
@@ -431,8 +431,8 @@ struct Line {
     }
   }
 
-  // Lines stored one after the other (see line_stride()).
-  static constexpr int stride = line_stride(N, sizeof(C));
+  // Lines stored one after the other.
+  static constexpr int stride = Stride;
   static constexpr int pad_every = 8;
 
   __device__ static int padded(int i) { return stride == N ? i : i + i / pad_every; }
@@ -542,26 +542,23 @@ struct Line {
   }
 };
 
-template <int N, int M = 1, int Stage = 0, int Offset = 0, class F>
+template <class OrderType, int N, int M = 1, int Stage = 0, int Offset = 0, class F>
 __device__ __forceinline__ void stages(F& line) {
-  constexpr Factors factors(N);
-  constexpr int r = factors.radix[Stage];
+  constexpr int r = OrderType::at(Stage);
   line.template stage<r, M, Offset>();
   if constexpr (M * r < N) {
-    stages<N, M * r, Stage + 1, Offset + (M == 1 ? 0 : M * (r - 1))>(line);
+    stages<OrderType, N, M * r, Stage + 1, Offset + (M == 1 ? 0 : M * (r - 1))>(line);
   }
 }
 
 // Direct Stockham FFT of length N along Axis, Batch lines per block. Band != 0 specializes the
 // backward x pass for a known zero band of the frequencies (1: half_band(N) wide on both sides, 2:
 // the typical wave-function band N / 4).
-template <class C, int Axis, int N, int Band, bool Forward = false, bool IsReal = false,
+template <class Spec, class C, int Axis, int N, int Band, bool Forward = false, bool IsReal = false,
           bool Multiply = false>
-__global__ void __launch_bounds__(
-    Geometry(Axis, N, sizeof(C)).threads* Geometry(Axis, N, sizeof(C)).batch)
+__global__ void __launch_bounds__(Spec::threads* Spec::batch)
     stockham(const C* in, C* out, const int* map, const C* roots, Shape s) {
-  constexpr Geometry geometry(Axis, N, sizeof(C));
-  constexpr int Threads = geometry.threads, Batch = geometry.batch;
+  constexpr int Threads = Spec::threads, Batch = Spec::batch;
   extern __shared__ double2 tile[];
   auto sm = reinterpret_cast<C*>(tile);
   const int id = threadIdx.x;
@@ -572,8 +569,9 @@ __global__ void __launch_bounds__(
   // pass, in either transform direction.
   const int block = Axis == 0 ? gridDim.x - 1 - blockIdx.x : blockIdx.x;
   const int l = block * Batch + lane;
-  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal, false, Multiply> f{
-      in, out, map, roots, sm, t, lane, l, l < s.lines};
+  Line<C, Axis, N, Threads, Batch, false, Forward, IsReal, false, Multiply, NoChirp, false,
+       Spec::stride>
+      f{in, out, map, roots, sm, t, lane, l, l < s.lines};
   f.set_shape(s);
   f.plane_index = s.first_plane + blockIdx.y;
   f.select_rows(s.lines);
@@ -587,24 +585,22 @@ __global__ void __launch_bounds__(
   if constexpr (N == 1) {
     f.store(0, f.load(0));
   } else {
-    stages<N>(f);
+    stages<typename Spec::order, N>(f);
   }
 }
 
 // N = D * P. Each interleaved length-P transform uses two Stockham FFTs of length
 // L = M / D, either P - 1 (Rader) or at least 2P - 1 (Bluestein). The D transforms
 // share their twiddles, kernel and spectrum, followed by the final stage twiddles.
-template <class C, int Axis, int N, int M, int D, bool Forward = false, bool IsReal = false,
-          bool Multiply = false, bool PairRows = false>
-__global__ void __launch_bounds__(
-    Geometry(Axis, M, sizeof(C), D, N).threads* Geometry(Axis, M, sizeof(C), D, N).batch)
+template <class Spec, class C, int Axis, int N, int M, int D, bool Forward = false,
+          bool IsReal = false, bool Multiply = false, bool PairRows = false>
+__global__ void __launch_bounds__(Spec::threads* Spec::batch)
     convolution(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(Axis, M, sizeof(C), D, N);
-  constexpr int Threads = geometry.threads, Batch = geometry.batch;
+  constexpr int Threads = Spec::threads, Batch = Spec::batch;
   constexpr bool Rader = M < N;
   constexpr int P = N / D, L = M / D;
-  constexpr int twiddles = L - Factors(L).radix[0];
+  constexpr int twiddles = L - Spec::order::at(0);
   static_assert(N % D == 0 && M % D == 0 && Threads % D == 0);
   static_assert(Rader ? L == P - 1 : L >= 2 * P - 1);
   const C* kernel = roots + twiddles;
@@ -626,11 +622,12 @@ __global__ void __launch_bounds__(
   if constexpr (PairRows && Forward) sm += Batch * N;
   // Fusing the first load and last store avoids two trips through shared memory.
   if constexpr (!Rader && D == 1) {
-    Line<C, Axis, L, Threads, Batch, false, false, false, true, false, decltype(io)> first{
-        nullptr, nullptr, nullptr, roots, sm, t, lane, 0, true};
+    Line<C, Axis, L, Threads, Batch, false, false, false, true, false, decltype(io), false,
+         Spec::stride>
+        first{nullptr, nullptr, nullptr, roots, sm, t, lane, 0, true};
     first.chirp_io = &io;
     first.chirp = kernel;
-    stages<L>(first);
+    stages<typename Spec::order, L>(first);
     if (!in) {
       if (lane == 0) {
         for (int i = t; i < L; i += Threads) {
@@ -640,12 +637,13 @@ __global__ void __launch_bounds__(
       }
       return;
     }
-    Line<C, Axis, L, Threads, Batch, true, false, false, false, false, decltype(io)> second{
-        nullptr, nullptr, nullptr, roots, sm, t, lane, 0, true};
+    Line<C, Axis, L, Threads, Batch, true, false, false, false, false, decltype(io), false,
+         Spec::stride>
+        second{nullptr, nullptr, nullptr, roots, sm, t, lane, 0, true};
     second.chirp_io = &io;
     second.chirp = kernel;
     second.spectrum = spectrum;
-    stages<L>(second);
+    stages<typename Spec::order, L>(second);
     if constexpr (PairRows && Forward) io.split_rows();
     return;
   }
@@ -694,7 +692,7 @@ __global__ void __launch_bounds__(
     }
   }
   __syncthreads();
-  stages<L>(fft);
+  stages<typename Spec::order, L>(fft);
   if (!in) {
     if (lane == 0 && sub == 0) {
       for (int i = u; i < L; i += Step) {
@@ -711,11 +709,11 @@ __global__ void __launch_bounds__(
     }
   }
   fft.spectrum = spectrum;
-  stages<L>(fft);
+  stages<typename Spec::order, L>(fft);
   if constexpr (D > max_outer_butterfly) {
     // Each lane owns one subtransform. Undo Rader's permutation before reusing
     // the tile for the remaining Stockham stages, with P already transformed.
-    static_assert(Rader && Factors(N).remainder == P);
+    static_assert(Rader);
     C values[(P + Step - 1) / Step];
 #pragma unroll
     for (int i = u; i < P; i += Step) {
@@ -731,7 +729,7 @@ __global__ void __launch_bounds__(
       sm[outer.slot(sub * P + i)] = values[i / Step];
     }
     __syncthreads();
-    stages<N, P>(outer);
+    stages<typename Spec::outer, N, P>(outer);
     for (int i = t; i < N; i += Threads) {
       io.store(i, sm[outer.slot(i)]);
     }
@@ -766,14 +764,12 @@ __global__ void __launch_bounds__(
 // A length-2H real transform along x through a length-H complex FFT. The real and imaginary
 // lanes carry the even and odd samples. The grid holds only the nonnegative x frequencies, with a
 // separate Nyquist slot when requested.
-template <class C, int H, bool Forward, bool Multiply = false>
-__global__ void __launch_bounds__(
-    Geometry(0, H, sizeof(C)).threads* Geometry(0, H, sizeof(C)).batch)
+template <class Spec, class C, int H, bool Forward, bool Multiply = false>
+__global__ void __launch_bounds__(Spec::threads* Spec::batch)
     real_x(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;
-  constexpr Geometry geometry(0, H, sizeof(C));
-  constexpr int Threads = geometry.threads, Batch = geometry.batch;
-  const C* split = roots + H - Factors(H).radix[0];
+  constexpr int Threads = Spec::threads, Batch = Spec::batch;
+  const C* split = roots + H - Spec::order::at(0);
   extern __shared__ double2 tile[];
   auto sm = reinterpret_cast<C*>(tile);
   const int t = threadIdx.x % Threads, lane = threadIdx.x / Threads;
@@ -781,8 +777,9 @@ __global__ void __launch_bounds__(
   // Forward reads packed samples in the first butterfly and leaves the spectrum in shared memory.
   // Backward starts with a shared spectrum and writes the final butterfly directly into the real
   // output.
-  Line<C, 0, H, Threads, Batch, !Forward, false, false, Forward, Multiply> fft{
-      in, out, nullptr, roots, sm, t, lane, row, row < s.lines};
+  Line<C, 0, H, Threads, Batch, !Forward, false, false, Forward, Multiply, NoChirp, false,
+       Spec::stride>
+      fft{in, out, nullptr, roots, sm, t, lane, row, row < s.lines};
   if constexpr (Multiply) fft.multiplier = static_cast<const T*>(s.multiplier);
   fft.lo = H;
   fft.hi = H;
@@ -804,7 +801,7 @@ __global__ void __launch_bounds__(
     }
     __syncthreads();
   }
-  stages<H>(fft);
+  stages<typename Spec::order, H>(fft);
   if constexpr (!Forward) {
     return;
   }

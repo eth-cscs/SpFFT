@@ -117,6 +117,7 @@ if(SPFFT_GPU)
   add_library(spfft_gpu OBJECT
     spfft/gpu/engine.cpp
     spfft/gpu/fft.cpp
+    spfft/gpu/fft_planner.cpp
     spfft/gpu/fft_aot.cpp
     spfft/gpu/fft_rtc.cpp
     spfft/gpu/memory.cpp

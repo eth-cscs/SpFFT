@@ -252,7 +252,7 @@ private:
       return;
     }
     GpuDeviceGuard guard(device_id_);
-    const GpuContext ctx{device_id_, stream_, allocator_};
+    const GpuContext ctx{device_id_, stream_, allocator_, Access::impl(opts).gpu.tuning};
     if (is_distributed_exchange_) {
 #ifdef SPFFT_MPI
       init_exchange(setup.ranks);

@@ -30,6 +30,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -187,6 +188,7 @@ struct BenchConfig {
   bool use_pool = false;
   bool help = false;  // --help: usage printed, nothing to run
   bool use_gpu = false;
+  bool gpu_events = false;
   bool gpu_direct = true;
   std::string exchange = "default";
   bool json_output = false;
@@ -581,6 +583,30 @@ struct BenchResult {
 };
 
 #ifdef SPFFT_BENCH_GPU
+// Tuning runs submit work on stream zero. Record both events on that same stream.
+class BenchEvent {
+public:
+  BenchEvent() { check(SPFFT_BENCH_GPU_PREFIX(EventCreate)(&event_)); }
+  BenchEvent(const BenchEvent&) = delete;
+  BenchEvent& operator=(const BenchEvent&) = delete;
+  ~BenchEvent() { (void)SPFFT_BENCH_GPU_PREFIX(EventDestroy)(event_); }
+  void record() { check(SPFFT_BENCH_GPU_PREFIX(EventRecord)(event_, nullptr)); }
+  double elapsed_since(const BenchEvent& start) {
+    record();
+    check(SPFFT_BENCH_GPU_PREFIX(EventSynchronize)(event_));
+    float ms = 0;
+    check(SPFFT_BENCH_GPU_PREFIX(EventElapsedTime)(&ms, start.event_, event_));
+    return ms;
+  }
+
+private:
+  static void check(SPFFT_BENCH_GPU_PREFIX(Error_t) status) {
+    if (status != SPFFT_BENCH_GPU_PREFIX(Success))
+      throw std::runtime_error(SPFFT_BENCH_GPU_PREFIX(GetErrorString)(status));
+  }
+  SPFFT_BENCH_GPU_PREFIX(Event_t) event_ {};
+};
+
 template <typename T>
 class BenchDeviceBuffer {
 public:
@@ -724,6 +750,23 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
     d_freq_out.download(freq_out.data());
     res.fwd_cs = freq_checksum(freq_out.data(), p);
 
+    std::optional<BenchEvent> start, stop;
+    if (cfg.gpu_events) {
+      if (!std::isfinite(res.roundtrip_err) || res.roundtrip_err > (sizeof(T) == 4 ? 1e-4 : 1e-10))
+        throw std::runtime_error("GPU tuning roundtrip failed");
+      start.emplace();
+      stop.emplace();
+    }
+    auto measure = [&](auto run) {
+      if (start) {
+        start->record();
+        run();
+        return stop->elapsed_since(*start);
+      }
+      const auto t0 = Clock::now();
+      run();
+      return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    };
     if (cfg.direction == Direction::Both || cfg.direction == Direction::Backward) {
       for (int w = 0; w < cfg.warmup; ++w) {
         plan.backward(d_freq_in.data(), d_space_out.data());
@@ -732,10 +775,8 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
       samples.reserve(static_cast<std::size_t>(cfg.iters));
       for (int it = 0; it < cfg.iters; ++it) {
         mpi_barrier_if_needed(p.num_ranks);
-        const auto t0 = Clock::now();
-        plan.backward(d_freq_in.data(), d_space_out.data());
         const double elapsed_ms =
-            std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            measure([&] { plan.backward(d_freq_in.data(), d_space_out.data()); });
         samples.push_back(mpi_max_double(elapsed_ms, p.num_ranks));
       }
       res.bwd_median_ms = median_ms(samples);
@@ -750,10 +791,8 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
       samples.reserve(static_cast<std::size_t>(cfg.iters));
       for (int it = 0; it < cfg.iters; ++it) {
         mpi_barrier_if_needed(p.num_ranks);
-        const auto t0 = Clock::now();
-        plan.forward(d_space_in.data(), d_freq_out.data());
         const double elapsed_ms =
-            std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            measure([&] { plan.forward(d_space_in.data(), d_freq_out.data()); });
         samples.push_back(mpi_max_double(elapsed_ms, p.num_ranks));
       }
       res.fwd_median_ms = median_ms(samples);

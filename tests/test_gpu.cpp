@@ -6,6 +6,9 @@
 #include <spfft/gpu.hpp>
 #include <spfft/spfft.hpp>
 
+#include "spfft/access.hpp"
+#include "spfft/gpu/fft_planner.hpp"
+#include "spfft/options_impl.hpp"
 #include "test_util.hpp"
 
 #if defined(SPFFT_CUDA)
@@ -1483,3 +1486,37 @@ TEST(GpuThreadSafety, ConcurrentDistinctPlans) {
 }
 
 }  // namespace
+
+TEST(GpuTuning, EqualLengthsDifferentStageOrders) {
+  using namespace spfft::detail::gpu_fft;
+  using C = std::complex<double>;
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  const std::vector<spfft::IntType> idx{0, 0, 0, 1, 2, 3, 4, 5, 6};
+  const std::vector<C> input{{1, 2}, {3, 4}, {-1, 2}};
+  spfft::PlanC2C<double> baseline(1, 32, 32, 32, idx, opts);
+  std::vector<C> expected(baseline.dense_buffer_size()), actual(expected.size());
+  baseline.backward(input.data(), expected.data());
+  for (bool force : {false, true}) {
+    auto tuning = std::make_shared<Tuning>();
+    tuning->force_rtc = force;
+    tuning->parameters = [](auto&, const PassRequest& q, auto&, int) {
+      ParameterRule rule;
+      if (q.axis == 1) rule.order = {4, 4, 2};
+      return rule;
+    };
+    tuning->trace = [force](auto&, const PassRequest& q, auto&, bool aot) {
+      if (force || q.axis == 1) {
+        EXPECT_FALSE(aot);
+      }
+    };
+    spfft::detail::Access::impl(opts).gpu.tuning = tuning;
+    spfft::PlanC2C<double> plan(1, 32, 32, 32, idx, opts);
+    plan.backward(input.data(), actual.data());
+    for (std::size_t i = 0; i < actual.size(); ++i)
+      ASSERT_LT(std::abs(actual[i] - expected[i]), 1e-11);
+    std::vector<C> result(input.size());
+    plan.forward(actual.data(), result.data(), spfft::ScalingType::Full);
+    for (std::size_t i = 0; i < input.size(); ++i) EXPECT_LT(std::abs(result[i] - input[i]), 1e-11);
+  }
+}

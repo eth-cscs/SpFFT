@@ -61,6 +61,7 @@ endif()
 
 if(SPFFT_GPU)
   add_executable(test_gpu test_gpu.cpp)
+  target_include_directories(test_gpu PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(test_gpu PRIVATE SpFFT::spfft GTest::gtest_main)
   if(SPFFT_CUDA)
     target_link_libraries(test_gpu PRIVATE CUDA::cudart)
@@ -115,3 +116,10 @@ if(SPFFT_MPI)
     message(WARNING "MPIEXEC_EXECUTABLE not found; MPI tests will not be registered with CTest.")
   endif()
 endif()
+
+# The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
+add_executable(test_gpu_planner test_gpu_planner.cpp ../src/spfft/gpu/fft_planner.cpp)
+target_include_directories(test_gpu_planner PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(test_gpu_planner PRIVATE SpFFT::spfft GTest::gtest_main)
+spfft_apply_warnings(test_gpu_planner)
+gtest_discover_tests(test_gpu_planner)

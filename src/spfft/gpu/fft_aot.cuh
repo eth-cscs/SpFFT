@@ -13,20 +13,38 @@
 #include <hip/hip_runtime.h>
 #endif
 
+#include <spfft/config.h>
+#include <utility>
 #include "spfft/gpu/fft_aot.hpp"
 #include "spfft/gpu/fft_kernels.cuh"
+#include "spfft/gpu/tuning/defaults.hpp"
 
 namespace spfft::detail::gpu_fft::aot {
 
+// Build only the backend baseline. Non-matching parameters go through RTC.
+template <class C, int Axis, int N>
+struct Catalog {
+#ifdef SPFFT_ROCM
+  static constexpr bool amd = true;
+#else
+  static constexpr bool amd = false;
+#endif
+  static constexpr auto p = defaults(Axis, N, sizeof(C), 1, N, amd);
+  template <int... I>
+  static auto make(std::integer_sequence<int, I...>)
+      -> Config<p.threads, p.batch, p.stride, Order<p.order.radix[I]...>>;
+  using type = decltype(make(std::make_integer_sequence<int, p.order.count>{}));
+};
+
 template <class C, int Axis, int N, bool Forward>
 const void* specialized(int band) {
-  auto fn = stockham<C, Axis, N, 0, Forward>;
+  auto fn = stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 0, Forward>;
   if constexpr (!Forward && Axis == 0 && N >= 64) {
     if (band == 1) {
-      fn = stockham<C, Axis, N, 1, Forward>;
+      fn = stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 1, Forward>;
     }
     if (band == 2) {
-      fn = stockham<C, Axis, N, 2, Forward>;
+      fn = stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 2, Forward>;
     }
   }
   return reinterpret_cast<const void*>(fn);
@@ -35,9 +53,11 @@ const void* specialized(int band) {
 template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply = false>
 const void* select_kernel(int band) {
   if constexpr (IsReal && Axis == 0 && N % 2 == 0) {
-    return reinterpret_cast<const void*>(real_x<C, N / 2, Forward, Multiply>);
+    return reinterpret_cast<const void*>(
+        real_x<typename Catalog<C, Axis, N / 2>::type, C, N / 2, Forward, Multiply>);
   } else if constexpr (IsReal || Multiply) {
-    return reinterpret_cast<const void*>(stockham<C, Axis, N, 0, Forward, IsReal, Multiply>);
+    return reinterpret_cast<const void*>(
+        stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 0, Forward, IsReal, Multiply>);
   } else {
     return specialized<C, Axis, N, Forward>(band);
   }

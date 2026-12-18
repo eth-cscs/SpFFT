@@ -9,6 +9,7 @@
 #ifdef SPFFT_BENCH_GPU
 #include <spfft/gpu.hpp>
 #include "multiply.hpp"
+#include "tuning.hpp"
 #endif
 
 #include <algorithm>
@@ -117,8 +118,9 @@ private:
 #ifdef SPFFT_BENCH_GPU
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
       spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
+      spfft_bench::tune(opts);
       // Order both transforms and the separate multiply on stream 0, with one final wait.
-      if (cfg.compare_product) spfft::gpu::set_stream(opts, nullptr);
+      if (cfg.compare_product || cfg.gpu_events) spfft::gpu::set_stream(opts, nullptr);
 #else
       throw std::runtime_error("GPU benchmark requires GPU build");
 #endif
@@ -274,7 +276,8 @@ spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
 int main(int argc, char** argv) {
   try {
     spfft_bench::MpiGuard mpi(argc, argv);
-    const auto cfg = spfft_bench::parse_args(argc, argv, /*allow_product=*/true);
+    auto cfg = spfft_bench::parse_args(argc, argv, /*allow_product=*/true);
+    cfg.gpu_events = cfg.use_gpu && std::getenv("SPFFT_BENCH_TUNE");
     if (cfg.help) {
       return 0;
     }

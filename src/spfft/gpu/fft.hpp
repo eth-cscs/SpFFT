@@ -23,6 +23,9 @@
 #include <span>
 #include <type_traits>
 
+namespace spfft::detail::gpu_fft {
+struct Tuning;
+}
 namespace spfft::detail {
 
 // Device, stream and allocator of a GPU plan.
@@ -30,6 +33,7 @@ struct GpuContext {
   int device_id = 0;
   GpuStream stream = nullptr;
   std::shared_ptr<Allocator> allocator;
+  std::shared_ptr<const spfft::detail::gpu_fft::Tuning> tuning;
 
   template <typename ElemT>
   [[nodiscard]] GpuBuffer<ElemT> alloc_gpu(std::size_t count) const {

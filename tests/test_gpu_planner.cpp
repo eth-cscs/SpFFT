@@ -30,6 +30,22 @@ TEST(GpuPlanner, ArchitectureAndBackendFallback) {
   EXPECT_EQ(select_pass(cuda, q).stages.front().params.order.radix[0], 6);
 }
 
+// Warp-sized x rows run one per block only where they fill a 32-wide warp. Vendor-measured
+// choices such as the MI300A radix orders follow the vendor, not the warp width.
+TEST(GpuPlanner, WarpWidth) {
+  auto wave32 = amd;
+  wave32.warp = 32;
+  wave32.target = "gfx1100";
+  PassRequest q{0, 256, 16, 4096, 1, 0, false, true};
+  EXPECT_EQ(select_pass(cuda, q).stages.front().params.threads, 32);
+  EXPECT_EQ(select_pass(cuda, q).stages.front().params.batch, 1);
+  EXPECT_EQ(select_pass(wave32, q).stages.front().params.batch, 1);
+  EXPECT_EQ(select_pass(amd, q).stages.front().params.batch, 4);
+  q.n = 270;
+  EXPECT_EQ(select_pass(wave32, q).stages.front().params.order,
+            select_pass(amd, q).stages.front().params.order);
+}
+
 TEST(GpuPlanner, ArchitectureFamily) {
   EXPECT_EQ(architecture_family("sm_90"), std::make_pair(std::string_view("sm_9"), 0));
   EXPECT_EQ(architecture_family("sm_100"), std::make_pair(std::string_view("sm_10"), 0));

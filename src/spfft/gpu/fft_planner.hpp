@@ -16,6 +16,7 @@ struct DeviceLimits {
   bool amd;
   std::string target;
   std::string architecture() const { return target.substr(0, target.find(':')); }
+  Hardware hardware() const { return {warp, amd}; }
 };
 
 // Physical lengths and counts before packing real rows or flattening y planes.

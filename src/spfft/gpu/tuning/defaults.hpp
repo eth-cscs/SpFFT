@@ -2,8 +2,27 @@
 
 #pragma once
 
+#include <spfft/config.h>
+
 // Compatibility policy. Also evaluated at compile time to instantiate the AOT catalog.
 namespace spfft::detail::gpu_fft {
+
+// Device traits that the default launch geometry depends on. warp drives rules about lane
+// occupancy. amd selects choices measured on one vendor's hardware (orders and padding on an
+// MI300A, register pressure and cache lines on a GH200) that have no single hardware cause.
+struct Hardware {
+  int warp;  // threads per warp or wavefront
+  bool amd;
+  constexpr bool operator==(const Hardware&) const = default;
+};
+
+// Hardware the precompiled catalog was generated for. A device with other traits still uses
+// a precompiled kernel when its defaults coincide, and runtime compilation otherwise.
+#ifdef SPFFT_ROCM
+inline constexpr Hardware aot_hardware{64, true};
+#else
+inline constexpr Hardware aot_hardware{32, false};
+#endif
 
 // Radices of a Stockham FFT of length n, in stage order. The same order drives the host twiddle
 // table and both compilers. remainder != 1 if n has a prime factor greater than 31.
@@ -130,8 +149,10 @@ struct Geometry {
   }
 
   // The FFT tile is shorter than the transform for Rader and longer for Bluestein.
-  constexpr Geometry(int axis, int n, int complex_bytes, int radix, int transform_length, bool amd)
-      : threads(convolution_threads(n, radix, amd)), batch(1) {
+  constexpr Geometry(int axis, int n, int complex_bytes, int radix, int transform_length,
+                     Hardware hardware)
+      : threads(convolution_threads(n, radix, hardware.amd)), batch(1) {
+    const bool amd = hardware.amd;
     const bool rader = n < transform_length;
     // With n / 11 threads, a radix-8 stage would leave its second group of lanes
     // three-eighths full. With a radix-5 stage, both counts leave partial groups,
@@ -165,15 +186,15 @@ struct Geometry {
     if (n == 250 && axis != 0) {
       batch = 8;
     }
-    // Keep x blocks short: one warp for a warp-sized row. For y and z prefer multiples of four
-    // adjacent columns for aligned transfers.
-    if (!amd) {
-      // (AMD GPUs: one row would leave half of a 64-wide wavefront idle.)
-      // Two radix-23 stages also benefit from a single row per warp in FP64.
-      if (axis == 0 &&
-          ((threads >= 28 && threads <= 32) || (complex_bytes == 16 && n == 23 * 23))) {
-        batch = 1;
-      }
+    // Keep x blocks short: one warp for a row that nearly fills a 32-wide warp. With 64-wide
+    // wavefronts, one such row would leave half of the lanes idle. For y and z prefer multiples
+    // of four adjacent columns for aligned transfers.
+    if (axis == 0 && hardware.warp == 32 && threads >= 28 && threads <= 32) {
+      batch = 1;
+    }
+    // Two radix-23 stages also benefit from a single row per warp in FP64 on a GH200.
+    if (!amd && axis == 0 && complex_bytes == 16 && n == 23 * 23) {
+      batch = 1;
     }
     if (axis != 0 && batch == 5 && threads >= 32) {
       batch = 4;
@@ -215,10 +236,11 @@ struct Parameters {
   constexpr bool operator==(const Parameters&) const = default;
 };
 
-constexpr Parameters defaults(int axis, int n, int bytes, int radix, int length, bool amd) {
-  const Geometry g(axis, n, bytes, radix, length, amd);
-  return {g.threads, g.batch, line_stride(n, bytes, amd), Factors(n / radix, amd),
-          Factors(radix, amd)};
+constexpr Parameters defaults(int axis, int n, int bytes, int radix, int length,
+                              Hardware hardware) {
+  const Geometry g(axis, n, bytes, radix, length, hardware);
+  return {g.threads, g.batch, line_stride(n, bytes, hardware.amd), Factors(n / radix, hardware.amd),
+          Factors(radix, hardware.amd)};
 }
 
 }  // namespace spfft::detail::gpu_fft

@@ -565,9 +565,12 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
             (std::int64_t{pass.transforms(num_lines)} + geometry.batch - 1) / geometry.batch);
         const auto config = gpu_fft::config_expression(geometry);
         auto select_kernel = [&](KernelPart& part, bool multiply) {
+          // The catalog holds the defaults of the build's backend, which can differ from
+          // those of this device, for example with 32-wide wavefronts on AMD.
           if (!convolved && !(ctx.tuning && ctx.tuning->force_rtc) &&
               !(real_axis && a == 0 && !real_packed && n % 2 == 0) &&
-              geometry == gpu_fft::defaults(a, n, int(complex_bytes), 1, n, limits.amd)) {
+              geometry ==
+                  gpu_fft::defaults(a, n, int(complex_bytes), 1, n, gpu_fft::aot_hardware)) {
             const int size = real_packed ? dim_x : n;
             const void* fn = multiply
                                  ? gpu_fft::precompiled_multiply_x(size, fp64, real_axis)

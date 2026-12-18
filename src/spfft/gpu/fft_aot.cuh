@@ -24,12 +24,7 @@ namespace spfft::detail::gpu_fft::aot {
 // Build only the backend baseline. Non-matching parameters go through RTC.
 template <class C, int Axis, int N>
 struct Catalog {
-#ifdef SPFFT_ROCM
-  static constexpr bool amd = true;
-#else
-  static constexpr bool amd = false;
-#endif
-  static constexpr auto p = defaults(Axis, N, sizeof(C), 1, N, amd);
+  static constexpr auto p = defaults(Axis, N, sizeof(C), 1, N, aot_hardware);
   template <int... I>
   static auto make(std::integer_sequence<int, I...>)
       -> Config<p.threads, p.batch, p.stride, Order<p.order.radix[I]...>>;

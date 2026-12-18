@@ -184,7 +184,7 @@ Stage configure(const DeviceLimits& dev, const PassRequest& q, Selection& s, int
   const auto& a = s.algorithm;
   const int d = s.multi ? 1 : a.radix;
   auto p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, dev.amd)}
-                   : defaults(q.axis, r, q.bytes, d, s.n, dev.amd);
+                   : defaults(q.axis, r, q.bytes, d, s.n, dev.hardware());
   const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, a, r)
                                                  : parameter_rule(dev, q, a, r);
   if (rule.threads) p.threads = rule.threads;

@@ -4,8 +4,9 @@
 
 namespace spfft::detail::gpu_fft::aot {
 
-const void* precompiled_fp64_backward(int axis, int n, int band, bool real) {
-  return select<double2, false>(axis, n, band, real);
+const void* precompiled_fp64_backward(int axis, int n, int band, bool real,
+                                      const Parameters& params) {
+  return select<double2, false>(axis, n, band, real, params);
 }
 
 }  // namespace spfft::detail::gpu_fft::aot

@@ -109,23 +109,30 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
 
 ## Add a persistent architecture rule
 
-Rules are data in `src/spfft/gpu/tuning/profiles.hpp`. A `Profile` holds an algorithm table and
-a parameter table for one base architecture. For example, `gfx942:sramecc+:xnack-` matches
-`gfx942`. The runtime compiler still receives the full target. Add an entry to the profile's
-table, or add a profile to `profiles` for a new architecture. The existing `sm_90` profile
-restricts an algorithm rule by direction, transform kind, precision, length and line count.
+The planner combines two layers:
+
+- The **baseline** in `src/spfft/gpu/tuning/defaults.hpp` applies to every device of a backend.
+  It derives thread counts and lines per block from the radix order and depends only on
+  hardware facts: the warp width, and the vendor's shared-memory banks and cache-line size.
+- An **architecture profile** in `src/spfft/gpu/tuning/profiles.hpp` holds the choices
+  measured on one architecture: algorithm rules, parameter rules and radix orders.
+
+A device without a profile uses the baseline alone. To tune a new architecture, add a
+`Profile` to `profiles` under its base architecture. For example, `gfx942:sramecc+:xnack-`
+matches `gfx942`. The runtime compiler still receives the full target. Every table of a
+profile may be empty. The `sm_90` algorithm table restricts rules by direction, transform
+kind, precision, length and line count:
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
 :language: cpp
-:start-after: // Backend policy for NVIDIA GPUs
-:end-before: // Split a base architecture
+:start-at: inline constexpr AlgorithmEntry sm90_algorithms
+:end-before: inline constexpr ParameterEntry sm90_parameters
 ```
 
 Each table is searched in order and the first matching entry wins, so put narrow entries
-before broad ones. A `PassMatch` requires the physical length `n`. Its other fields accept any
-value unless set. An algorithm entry in a profile takes precedence over the backend table,
-and one with `Method::Automatic` explicitly disables the backend rule for its passes.
-A pass without a matching entry keeps the backend policy.
+before broad ones. The fields of a `PassMatch` accept any value unless set. Algorithm
+entries must set the physical length `n`. An algorithm entry with `Method::Automatic` keeps
+the planner's heuristics for its passes and hides later entries.
 
 A rule that depends on the number of lines usually depends on occupancy. Set
 `per_multiprocessor` to express `min_lines` and `max_lines` per SM or CU, so that the rule
@@ -134,13 +141,17 @@ carries over to smaller or larger devices of the same family.
 A profile also serves later revisions of its family when they have no profile of their own.
 The last character of the architecture is the revision: `sm_90` covers `sm_92`, and `gfx942`
 covers `gfx943`, but `sm_90` does not cover `sm_100` or `sm_89`. The trace field `profile`
-names the profile that ran. The planner still applies the device's own thread and
-shared-memory limits. Register a separate profile once a later revision behaves differently.
+names the profile that ran. Register a separate profile once a later revision behaves
+differently.
 
-A parameter entry adds a `StageMatch` on the resolved algorithm and stage, because the
-stage length can differ from both the physical length and the convolution length. For
-example, to keep the radix order from the length-270 benchmark for direct forward FP64 C2C
-x passes, add a parameter table to the profile with this entry:
+### Parameter rules and radix orders
+
+A parameter entry adds a `StageMatch` on the resolved decomposition, because the stage
+length can differ from both the physical length and the convolution length. It can select
+the FFT length, the split, the stage length, single-block or multi-block stages (`multi`)
+and Bluestein tiles (`padded`). For example, to use the radix order from the length-270
+benchmark for direct forward FP64 C2C x passes, add this entry to the profile's parameter
+table:
 
 ```cpp
 {{.n = 270, .axis = 0, .bytes = 16, .forward = 1, .real = 0},
@@ -148,8 +159,33 @@ x passes, add a parameter table to the profile with this entry:
  {.order = {5, 6, 3, 3}}}
 ```
 
-Unspecified fields of a parameter rule inherit the baseline in `tuning/defaults.hpp`. A
-parameter change that differs from the precompiled configuration uses RTC. Rebuild the
-library, inspect the trace with an empty tuning value, and run `test_gpu_planner`, `test_gpu`
-and, for distributed builds, `test_mpi`. `test_gpu_planner` plans every request each table
-entry matches and fails if an earlier entry hides it.
+Unspecified fields of a parameter rule inherit the baseline. The planner still applies the
+device's own limits and reduces the number of lines per block if a block does not fit.
+Benchmark overrides of `threads` or `batch` fail instead.
+
+A parameter rule changes one pass. To change how the baseline factors a length everywhere,
+including the thread count derived from the first radix and the planner's cost estimates
+for padding, add an entry to the profile's radix orders instead. The `gfx942` profile does
+this for three lengths:
+
+```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
+:language: cpp
+:start-at: inline constexpr RadixOrder gfx942_orders
+:end-before: inline constexpr Profile profiles
+```
+
+### Precompiled kernels
+
+SpFFT precompiles direct single-block kernels for the lengths in `aot_lengths`
+(`src/spfft/gpu/fft_aot.hpp`). For each length, the catalog contains the baseline
+configuration and the configuration of each profile of the build's backend. Identical
+configurations share one kernel. A pass uses a precompiled kernel if its parameters equal a
+catalog configuration. Otherwise the kernel is compiled at plan creation, which shows as
+`aot=0` in the trace. Parameter entries with a line range are not in the catalog, because
+the line count is only known at plan creation.
+
+Rebuild the library, inspect the trace with an empty tuning value, and run
+`test_gpu_planner`, `test_gpu` and, for distributed builds, `test_mpi`. `test_gpu_planner`
+plans every request each table entry matches and fails if an earlier entry hides it. It also
+checks that every precompiled length resolves to a catalog configuration on the profiled
+architectures and on devices without a profile.

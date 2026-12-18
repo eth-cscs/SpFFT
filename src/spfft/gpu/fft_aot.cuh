@@ -3,9 +3,9 @@
 #pragma once
 
 // Single-block kernels of gpu/fft_kernels.cuh compiled ahead of time for common lengths. Plans
-// with only these lengths need no runtime compilation. Add a SPFFT_FFT_LENGTH(N) entry below to
-// precompile another direct Stockham length. The gpu/fft_aot_*.cu sources instantiate the kernels
-// of one precision and direction each, so that they compile in parallel.
+// with only these lengths need no runtime compilation. Add a length to aot_lengths
+// (gpu/fft_aot.hpp) to precompile another direct Stockham length. The gpu/fft_aot_*.cu sources
+// instantiate the kernels of one precision and direction each, so that they compile in parallel.
 
 // nvcc includes the CUDA runtime header implicitly; HIP compilers do not. fft_kernels.cuh itself
 // stays free of runtime headers for runtime compilation.
@@ -14,110 +14,110 @@
 #endif
 
 #include <spfft/config.h>
+#include <cstddef>
+#include <iterator>
 #include <utility>
 #include "spfft/gpu/fft_aot.hpp"
 #include "spfft/gpu/fft_kernels.cuh"
-#include "spfft/gpu/tuning/defaults.hpp"
+#include "spfft/gpu/tuning/profiles.hpp"
 
 namespace spfft::detail::gpu_fft::aot {
 
-// Build only the backend baseline. Non-matching parameters go through RTC.
-template <class C, int Axis, int N>
+inline constexpr int catalog_entries = 2 * catalog_size(aot_backend.amd);
+
+// Configuration I of a pass of physical length N: catalog profile I / 2 (see
+// catalog_parameters) in a C2C (even I) or R2C plan (odd I). The y pass and forward z pass of
+// an R2C plan use complex kernels, so both kinds of plan can select them.
+template <class C, int Axis, int N, bool Forward, bool IsReal, int I>
 struct Catalog {
-  static constexpr auto p = defaults(Axis, N, sizeof(C), 1, N, aot_hardware);
-  template <int... I>
-  static auto make(std::integer_sequence<int, I...>)
-      -> Config<p.threads, p.batch, p.stride, Order<p.order.radix[I]...>>;
+  static constexpr int tile = IsReal && Axis == 0 && N % 2 == 0 ? N / 2 : N;
+  static constexpr Parameters p = catalog_parameters(
+      catalog_profile(aot_backend.amd, I / 2), aot_backend,
+      PassRequest{Axis, N, int(sizeof(C)), 0, 0, 0, IsReal || I % 2 == 1, Forward}, tile);
+  template <int... J>
+  static auto make(std::integer_sequence<int, J...>)
+      -> Config<p.threads, p.batch, p.stride, Order<p.order.radix[J]...>>;
   using type = decltype(make(std::make_integer_sequence<int, p.order.count>{}));
 };
 
-template <class C, int Axis, int N, bool Forward>
+template <class Spec, class C, int Axis, int N, bool Forward>
 const void* specialized(int band) {
-  auto fn = stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 0, Forward>;
+  auto fn = stockham<Spec, C, Axis, N, 0, Forward>;
   if constexpr (!Forward && Axis == 0 && N >= 64) {
     if (band == 1) {
-      fn = stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 1, Forward>;
+      fn = stockham<Spec, C, Axis, N, 1, Forward>;
     }
     if (band == 2) {
-      fn = stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 2, Forward>;
+      fn = stockham<Spec, C, Axis, N, 2, Forward>;
     }
   }
   return reinterpret_cast<const void*>(fn);
 }
 
-template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply = false>
-const void* select_kernel(int band) {
+template <class Spec, class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply>
+const void* kernel(int band) {
   if constexpr (IsReal && Axis == 0 && N % 2 == 0) {
-    return reinterpret_cast<const void*>(
-        real_x<typename Catalog<C, Axis, N / 2>::type, C, N / 2, Forward, Multiply>);
+    return reinterpret_cast<const void*>(real_x<Spec, C, N / 2, Forward, Multiply>);
   } else if constexpr (IsReal || Multiply) {
-    return reinterpret_cast<const void*>(
-        stockham<typename Catalog<C, Axis, N>::type, C, Axis, N, 0, Forward, IsReal, Multiply>);
+    return reinterpret_cast<const void*>(stockham<Spec, C, Axis, N, 0, Forward, IsReal, Multiply>);
   } else {
-    return specialized<C, Axis, N, Forward>(band);
+    return specialized<Spec, C, Axis, N, Forward>(band);
   }
+}
+
+// The kernel of the first catalog configuration equal to params, or nullptr. Equal
+// configurations instantiate the same kernel.
+template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply, int I = 0>
+const void* select_kernel(int band, const Parameters& params) {
+  if constexpr (I == catalog_entries) {
+    return nullptr;
+  } else {
+    using Entry = Catalog<C, Axis, N, Forward, IsReal, I>;
+    if (Entry::p == params) {
+      return kernel<typename Entry::type, C, Axis, N, Forward, IsReal, Multiply>(band);
+    }
+    return select_kernel<C, Axis, N, Forward, IsReal, Multiply, I + 1>(band, params);
+  }
+}
+
+template <class C, int Axis, bool Forward, bool IsReal, bool Multiply, std::size_t... L>
+const void* select_length(int n, int band, const Parameters& params, std::index_sequence<L...>) {
+  const void* fn = nullptr;
+  ((n == aot_lengths[L] &&
+    (fn = select_kernel<C, Axis, aot_lengths[L], Forward, IsReal, Multiply>(band, params), true)) ||
+   ...);
+  return fn;
 }
 
 template <class C, int Axis, bool Forward, bool IsReal, bool Multiply = false>
-const void* select_length(int n, int band) {
-  switch (n) {
-#define SPFFT_FFT_LENGTH(N) \
-  case N:                   \
-    return select_kernel<C, Axis, N, Forward, IsReal, Multiply>(band)
-    SPFFT_FFT_LENGTH(32);
-    SPFFT_FFT_LENGTH(64);
-    SPFFT_FFT_LENGTH(90);
-    SPFFT_FFT_LENGTH(96);
-    SPFFT_FFT_LENGTH(120);
-    SPFFT_FFT_LENGTH(125);
-    SPFFT_FFT_LENGTH(128);
-    SPFFT_FFT_LENGTH(144);
-    SPFFT_FFT_LENGTH(160);
-    SPFFT_FFT_LENGTH(180);
-    SPFFT_FFT_LENGTH(192);
-    SPFFT_FFT_LENGTH(200);
-    SPFFT_FFT_LENGTH(216);
-    SPFFT_FFT_LENGTH(240);
-    SPFFT_FFT_LENGTH(250);
-    SPFFT_FFT_LENGTH(256);
-    SPFFT_FFT_LENGTH(270);
-    SPFFT_FFT_LENGTH(300);
-    SPFFT_FFT_LENGTH(320);
-    SPFFT_FFT_LENGTH(360);
-    SPFFT_FFT_LENGTH(375);
-    SPFFT_FFT_LENGTH(400);
-    SPFFT_FFT_LENGTH(512);
-    SPFFT_FFT_LENGTH(540);
-    SPFFT_FFT_LENGTH(1024);
-#undef SPFFT_FFT_LENGTH
-    default:
-      return nullptr;
-  }
+const void* select_length(int n, int band, const Parameters& params) {
+  return select_length<C, Axis, Forward, IsReal, Multiply>(
+      n, band, params, std::make_index_sequence<std::size(aot_lengths)>{});
 }
 
 template <class C, bool Forward>
-const void* select_axis(int axis, int n, int band) {
+const void* select_axis(int axis, int n, int band, const Parameters& params) {
   if (axis == 0) {
-    return select_length<C, 0, Forward, false>(n, band);
+    return select_length<C, 0, Forward, false>(n, band, params);
   }
   if (axis == 1) {
-    return select_length<C, 1, Forward, false>(n, band);
+    return select_length<C, 1, Forward, false>(n, band, params);
   }
-  return select_length<C, 2, Forward, false>(n, band);
+  return select_length<C, 2, Forward, false>(n, band, params);
 }
 
 // The kernel of a pass of precision C and direction Forward (see precompiled()).
 template <class C, bool Forward>
-const void* select(int axis, int n, int band, bool real) {
+const void* select(int axis, int n, int band, bool real, const Parameters& params) {
   if (real && axis == 0) {
-    return select_length<C, 0, Forward, true>(n, band);
+    return select_length<C, 0, Forward, true>(n, band, params);
   }
   if constexpr (!Forward) {
     if (real && axis == 2) {
-      return select_length<C, 2, false, true>(n, band);
+      return select_length<C, 2, false, true>(n, band, params);
     }
   }
-  return select_axis<C, Forward>(axis, n, band);
+  return select_axis<C, Forward>(axis, n, band, params);
 }
 
 }  // namespace spfft::detail::gpu_fft::aot

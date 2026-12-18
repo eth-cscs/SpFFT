@@ -3,25 +3,63 @@
 #pragma once
 
 #include <spfft/config.h>
+#include <initializer_list>
+#include <span>
+#include <spfft/exceptions.hpp>
 
-// Compatibility policy. Also evaluated at compile time to instantiate the AOT catalog.
+// Baseline launch policy shared by all architectures of a backend. Architecture profiles
+// (tuning/profiles.hpp) refine it. Also evaluated at compile time to generate the AOT catalog.
 namespace spfft::detail::gpu_fft {
 
-// Device traits that the default launch geometry depends on. warp drives rules about lane
-// occupancy. amd selects choices measured on one vendor's hardware (orders and padding on an
-// MI300A, register pressure and cache lines on a GH200) that have no single hardware cause.
-struct Hardware {
-  int warp;  // threads per warp or wavefront
-  bool amd;
-  constexpr bool operator==(const Hardware&) const = default;
+// A short list of radices or factors in execution order, usable in constant expressions.
+struct Radices {
+  static constexpr int capacity = 16;
+  int values[capacity]{};
+  int count = 0;
+
+  constexpr Radices() = default;
+  constexpr Radices(std::initializer_list<int> list) {
+    for (int v : list) push_back(v);
+  }
+  constexpr void push_back(int v) {
+    if (count == capacity) throw InputError("SpFFT: too many GPU FFT radices");
+    values[count++] = v;
+  }
+  constexpr void clear() { count = 0; }
+  constexpr bool empty() const { return count == 0; }
+  constexpr int size() const { return count; }
+  constexpr const int* begin() const { return values; }
+  constexpr const int* end() const { return values + count; }
+  constexpr bool operator==(const Radices& other) const {
+    if (count != other.count) return false;
+    for (int i = 0; i < count; ++i) {
+      if (values[i] != other.values[i]) return false;
+    }
+    return true;
+  }
 };
 
-// Hardware the precompiled catalog was generated for. A device with other traits still uses
-// a precompiled kernel when its defaults coincide, and runtime compilation otherwise.
+// A measured radix order for one FFT length. It replaces the default factorization everywhere,
+// including the planner's cost estimates.
+struct RadixOrder {
+  int n;
+  Radices radices;
+};
+
+// Inputs of the baseline policy. warp and amd describe the backend hardware: warp drives lane
+// occupancy, amd the vendor's memory system (shared-memory banks, cache-line size). orders
+// comes from the architecture profile.
+struct Traits {
+  int warp;  // threads per warp or wavefront
+  bool amd;
+  std::span<const RadixOrder> orders{};
+};
+
+// Backend hardware of the AOT catalog. Each catalog entry adds the orders of one profile.
 #ifdef SPFFT_ROCM
-inline constexpr Hardware aot_hardware{64, true};
+inline constexpr Traits aot_backend{64, true};
 #else
-inline constexpr Hardware aot_hardware{32, false};
+inline constexpr Traits aot_backend{32, false};
 #endif
 
 // Radices of a Stockham FFT of length n, in stage order. The same order drives the host twiddle
@@ -32,19 +70,14 @@ struct Factors {
   int remainder;
   constexpr bool operator==(const Factors&) const = default;
 
-  constexpr explicit Factors(int n, bool amd = false) : remainder(n) {
-    if (amd) {
-      // AMD GPUs: orders measured on an MI300A, up to 19% faster overall. Fewer stages and, for 270
-      // and 360, fewer idle lanes in the 64-wide wavefronts of the x pass.
-      const int amd_order[][5] = {{270, 5, 6, 3, 3}, {360, 6, 10, 6, 0}, {400, 8, 10, 5, 0}};
-      for (const auto& order : amd_order) {
-        if (order[0] == n) {
-          for (int k = 1; k < 5 && order[k] != 0; ++k) {
-            radix[count++] = order[k];
-          }
-          remainder = 1;
-          return;
+  constexpr explicit Factors(int n, std::span<const RadixOrder> orders = {}) : remainder(n) {
+    for (const auto& order : orders) {
+      if (order.n == n) {
+        for (int r : order.radices) {
+          radix[count++] = r;
         }
+        remainder = 1;
+        return;
       }
     }
     // The odd butterfly pairs conjugate coefficients for any odd radix. Take the
@@ -100,7 +133,7 @@ inline constexpr int line_stride(int n, int complex_bytes, bool amd) {
     (void)complex_bytes;
     return n;
   }
-  if (complex_bytes != 16 || (n & (n - 1)) == 0 || Factors(n, amd).radix[0] % 4 != 0) {
+  if (complex_bytes != 16 || (n & (n - 1)) == 0 || Factors(n).radix[0] % 4 != 0) {
     return n;
   }
   return n + n / 8;
@@ -116,9 +149,9 @@ struct Geometry {
   int threads, batch;
 
   // All axes and precisions share the same thread count and Bluestein split.
-  static constexpr int threads_per_line(int n, bool amd = false) {
+  static constexpr int threads_per_line(int n, std::span<const RadixOrder> orders = {}) {
     int threads = 1;
-    const Factors factors(n, amd);
+    const Factors factors(n, orders);
     const int first = factors.radix[0];
     // With a leading radix 7, n / 7 threads leave a partial second group for radix 6 and a
     // partial third for radix 3. n / 6 covers them exactly.
@@ -142,37 +175,33 @@ struct Geometry {
 
   // Split convolutions schedule independent subtransforms. For a wide prime stage,
   // using one thread per butterfly keeps all lanes busy in both convolution FFTs.
-  static constexpr int convolution_threads(int n, int radix, bool amd = false) {
-    if (radix == 1 || n > max_convolution_tile) return threads_per_line(n, amd);
-    const int first = Factors(n / radix, amd).radix[0];
-    return first >= 11 ? n / first : radix * threads_per_line(n / radix, amd);
+  static constexpr int convolution_threads(int n, int radix,
+                                           std::span<const RadixOrder> orders = {}) {
+    if (radix == 1 || n > max_convolution_tile) return threads_per_line(n, orders);
+    const int first = Factors(n / radix, orders).radix[0];
+    return first >= 11 ? n / first : radix * threads_per_line(n / radix, orders);
   }
 
   // The FFT tile is shorter than the transform for Rader and longer for Bluestein.
+  // Size-specific choices measured on one architecture belong in its profile instead.
   constexpr Geometry(int axis, int n, int complex_bytes, int radix, int transform_length,
-                     Hardware hardware)
-      : threads(convolution_threads(n, radix, hardware.amd)), batch(1) {
-    const bool amd = hardware.amd;
+                     const Traits& traits)
+      : threads(convolution_threads(n, radix, traits.orders)), batch(1) {
+    const bool amd = traits.amd;
+    const Factors factors(n, traits.orders);
     const bool rader = n < transform_length;
     // With n / 11 threads, a radix-8 stage would leave its second group of lanes
     // three-eighths full. With a radix-5 stage, both counts leave partial groups,
     // and n / 11 was faster backward on a GH200 (880 = 11 x 8 x 5 x 2).
-    if (rader && radix == 1 && Factors(n, amd).radix[0] == 11 && (n % 8 != 0 || n % 5 == 0)) {
-      threads = n / Factors(n, amd).radix[0];
-    }
-    if (!amd) {
-      // For 31 x 16 and 31 x 32, one thread per radix-31 butterfly keeps the
-      // expensive first stage full and avoids register spills in large FP64 blocks.
-      if (radix == 1 && !rader && (n == 31 * 16 || n == 31 * 32)) {
-        threads = n / 31;
-      }
+    if (rader && radix == 1 && factors.radix[0] == 11 && (n % 8 != 0 || n % 5 == 0)) {
+      threads = n / factors.radix[0];
     }
     const int target = axis == 0 || n <= 128 ? 128 : 256;
     if (threads < target) {
       batch = target / threads;
     }
     // Wide butterflies use more registers and shared memory per thread.
-    if (Factors(n, amd).radix[0] >= 11) {
+    if (factors.radix[0] >= 11) {
       const int max_batch = 32 * 1024 / (n * complex_bytes);
       if (batch > max_batch) {
         batch = max_batch > 0 ? max_batch : 1;
@@ -189,11 +218,7 @@ struct Geometry {
     // Keep x blocks short: one warp for a row that nearly fills a 32-wide warp. With 64-wide
     // wavefronts, one such row would leave half of the lanes idle. For y and z prefer multiples
     // of four adjacent columns for aligned transfers.
-    if (axis == 0 && hardware.warp == 32 && threads >= 28 && threads <= 32) {
-      batch = 1;
-    }
-    // Two radix-23 stages also benefit from a single row per warp in FP64 on a GH200.
-    if (!amd && axis == 0 && complex_bytes == 16 && n == 23 * 23) {
+    if (axis == 0 && traits.warp == 32 && threads >= 28 && threads <= 32) {
       batch = 1;
     }
     if (axis != 0 && batch == 5 && threads >= 32) {
@@ -205,19 +230,8 @@ struct Geometry {
     // The y and z passes access the grid with a stride: each block reads and writes batch
     // adjacent values per grid row. Keep that at least 64 bytes (more was slower on a GH200),
     // while the block stays within 1024 threads and 64 KiB of shared memory.
-    int min_row_bytes;
-    if (amd) {
-      // AMD GPUs (128-byte cache lines): 128 bytes for y, eight values for z.
-      min_row_bytes = axis == 1 ? 128 : 8 * complex_bytes;
-    } else {
-      // Two 81-thread lines improve occupancy for length-729 Bluestein tiles
-      // on GH200. Direct FP32 inverse transforms benefit from the wider batch.
-      if (axis != 0 && n == 729 && (complex_bytes == 16 || n > transform_length)) {
-        batch = 2;
-        return;
-      }
-      min_row_bytes = 64;
-    }
+    // AMD GPUs (128-byte cache lines): 128 bytes for y, eight values for z.
+    const int min_row_bytes = !amd ? 64 : axis == 1 ? 128 : 8 * complex_bytes;
     // Each Rader subtransform saves x[0] and the DC value alongside the tile.
     const int tile = rader ? n + 2 * radix : line_stride(n, complex_bytes, amd);
     if (axis != 0 && batch * complex_bytes < min_row_bytes) {
@@ -236,11 +250,13 @@ struct Parameters {
   constexpr bool operator==(const Parameters&) const = default;
 };
 
+// Baseline parameters of a single-block stage: tile length n, split radix and the length of
+// the transform it computes.
 constexpr Parameters defaults(int axis, int n, int bytes, int radix, int length,
-                              Hardware hardware) {
-  const Geometry g(axis, n, bytes, radix, length, hardware);
-  return {g.threads, g.batch, line_stride(n, bytes, hardware.amd), Factors(n / radix, hardware.amd),
-          Factors(radix, hardware.amd)};
+                              const Traits& traits) {
+  const Geometry g(axis, n, bytes, radix, length, traits);
+  return {g.threads, g.batch, line_stride(n, bytes, traits.amd), Factors(n / radix, traits.orders),
+          Factors(radix, traits.orders)};
 }
 
 }  // namespace spfft::detail::gpu_fft

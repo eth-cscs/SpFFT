@@ -2,6 +2,7 @@
 
 #pragma once
 #include <climits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -12,15 +13,15 @@ namespace spfft::detail::gpu_fft {
 
 // Measured tuning rules, stored as data. Each table is searched in order and the first entry
 // whose match accepts the pass wins, so put narrow entries before broad ones. A pass without a
-// matching entry keeps the backend policy. An algorithm entry with Method::Automatic matches
-// explicitly and skips the backend algorithm table. See docs/concepts/gpu-tuning.md for
-// benchmark commands that produce the values.
+// matching entry keeps the baseline policy in tuning/defaults.hpp. An algorithm entry with
+// Method::Automatic matches explicitly and keeps the planner's heuristics.
+// See docs/concepts/gpu-tuning.md for benchmark commands that produce the values.
 
 inline constexpr int any = -1;
 
-// Selects passes by the fields of PassRequest. Every field except n defaults to any value.
+// Selects passes by the fields of PassRequest. Unset fields accept any value.
 struct PassMatch {
-  int n;  // physical length as in PassRequest::n, required
+  int n = any;  // physical length as in PassRequest::n
   int axis = any;
   int bytes = any;    // 8 for FP32, 16 for FP64
   int forward = any;  // 1 forward, 0 backward
@@ -31,12 +32,17 @@ struct PassMatch {
   int max_lines = INT_MAX;
   bool per_multiprocessor = false;
 
-  bool operator()(const DeviceLimits& device, const PassRequest& q) const {
+  // Everything but the line range, which is unknown when the AOT catalog is compiled.
+  constexpr bool fields(const PassRequest& q) const {
     const auto accepts = [](int want, int value) { return want == any || want == value; };
+    return accepts(n, q.n) && accepts(axis, q.axis) && accepts(bytes, q.bytes) &&
+           accepts(forward, q.forward) && accepts(real, q.real);
+  }
+  constexpr bool limits_lines() const { return min_lines > 0 || max_lines < INT_MAX; }
+
+  bool operator()(const DeviceLimits& device, const PassRequest& q) const {
     const long long scale = per_multiprocessor ? device.multiprocessors : 1;
-    return q.n == n && accepts(axis, q.axis) && accepts(bytes, q.bytes) &&
-           accepts(forward, q.forward) && accepts(real, q.real) && q.lines >= min_lines * scale &&
-           q.lines <= max_lines * scale;
+    return fields(q) && q.lines >= min_lines * scale && q.lines <= max_lines * scale;
   }
 };
 
@@ -45,10 +51,14 @@ struct StageMatch {
   int length = any;  // Algorithm::length: direct, Rader or Bluestein FFT length
   int split = any;   // Algorithm::radix: number of interleaved convolutions
   int stage = any;   // length of this kernel's tile, differs from length for multi-block passes
+  int multi = any;   // 1 for a stage of a multi-block pass, 0 for a single-block pass
+  int padded = any;  // 1 for Bluestein, whose FFT is longer than the transform
 
-  bool operator()(const Algorithm& a, int stage_length) const {
-    return (length == any || length == a.length) && (split == any || split == a.radix) &&
-           (stage == any || stage == stage_length);
+  // n is Selection::n, the transform length after any real packing.
+  constexpr bool operator()(int n, const Algorithm& a, bool is_multi, int stage_length) const {
+    const auto accepts = [](int want, int value) { return want == any || want == value; };
+    return accepts(length, a.length) && accepts(split, a.radix) && accepts(stage, stage_length) &&
+           accepts(multi, is_multi) && accepts(padded, a.length > n);
   }
 };
 
@@ -57,12 +67,21 @@ struct AlgorithmEntry {
   AlgorithmRule rule;
 };
 
-// A parameter rule applies to one stage. Unspecified fields of the rule inherit the baseline
-// in tuning/defaults.hpp. Any change from that baseline uses runtime compilation.
+// A parameter rule applies to one stage. Unspecified fields of the rule inherit the baseline.
+// Entries without a line range are part of the AOT catalog for its lengths.
 struct ParameterEntry {
   PassMatch match;
   StageMatch stage;
   ParameterRule rule;
+};
+
+// Tables for one base architecture, such as sm_90 or gfx942. Match the base ISA so AMD feature
+// suffixes remain available to hipRTC without duplicating profiles. Every table may be empty.
+struct Profile {
+  std::string_view architecture;
+  std::span<const AlgorithmEntry> algorithms;
+  std::span<const ParameterEntry> parameters;
+  std::span<const RadixOrder> orders;
 };
 
 inline const AlgorithmEntry* find_entry(std::span<const AlgorithmEntry> table,
@@ -75,23 +94,17 @@ inline const AlgorithmEntry* find_entry(std::span<const AlgorithmEntry> table,
 
 inline const ParameterEntry* find_entry(std::span<const ParameterEntry> table,
                                         const DeviceLimits& device, const PassRequest& q,
-                                        const Algorithm& a, int stage) {
+                                        const Selection& s, int stage) {
   for (const auto& entry : table) {
-    if (entry.match(device, q) && entry.stage(a, stage)) return &entry;
+    if (entry.match(device, q) && entry.stage(s.n, s.algorithm, s.multi, stage)) return &entry;
   }
   return nullptr;
 }
 
-// Backend policy for NVIDIA GPUs, measured on a GH200. Used where no profile entry matches.
-inline const AlgorithmEntry cuda_algorithms[] = {
-    {{.n = 262, .bytes = 16}, {.method = Method::Bluestein, .padding = 625}},
-    {{.n = 314, .bytes = 16, .forward = 1}, {.method = Method::Bluestein, .padding = 729}},
-    {{.n = 1002}, {.method = Method::Bluestein, .padding = 2048}},
-};
-
-// GH200 (132 SMs), FP64 sparse spheres with 64^2 to 128^2 rows. Split Rader cut the median
-// forward transform time by 16-20% versus the length-729 Bluestein default.
-inline const AlgorithmEntry sm90_algorithms[] = {
+// GH200 (132 SMs).
+inline constexpr AlgorithmEntry sm90_algorithms[] = {
+    // FP64 sparse spheres with 64^2 to 128^2 rows. Split Rader cut the median forward
+    // transform time by 16-20% versus the length-729 Bluestein entry below.
     {{.n = 314,
       .axis = 0,
       .bytes = 16,
@@ -100,18 +113,40 @@ inline const AlgorithmEntry sm90_algorithms[] = {
       .min_lines = 4096,
       .max_lines = 16384},
      {.method = Method::Rader}},
+    {{.n = 262, .bytes = 16}, {.method = Method::Bluestein, .padding = 625}},
+    {{.n = 314, .bytes = 16, .forward = 1}, {.method = Method::Bluestein, .padding = 729}},
+    {{.n = 1002}, {.method = Method::Bluestein, .padding = 2048}},
 };
 
-// Tables for one base architecture, such as sm_90 or gfx942. Match the base ISA so AMD feature
-// suffixes remain available to hipRTC without duplicating profiles. Either table may be empty.
-struct Profile {
-  std::string_view architecture;
-  std::span<const AlgorithmEntry> algorithms;
-  std::span<const ParameterEntry> parameters;
+inline constexpr ParameterEntry sm90_parameters[] = {
+    // For 31 x 16 and 31 x 32, one thread per radix-31 butterfly keeps the expensive first
+    // stage full and avoids register spills in large FP64 blocks.
+    {{.bytes = 8}, {.split = 1, .stage = 496, .multi = 0}, {.threads = 16, .batch = 8}},
+    {{.bytes = 16}, {.split = 1, .stage = 496, .multi = 0}, {.threads = 16, .batch = 4}},
+    {{.axis = 0}, {.split = 1, .stage = 992, .multi = 0}, {.threads = 32, .batch = 1}},
+    {{.bytes = 8}, {.split = 1, .stage = 992, .multi = 0}, {.threads = 32, .batch = 8}},
+    {{.bytes = 16}, {.split = 1, .stage = 992, .multi = 0}, {.threads = 32, .batch = 4}},
+    // Two radix-23 stages benefit from a single row per warp in FP64.
+    {{.axis = 0, .bytes = 16}, {.stage = 529, .multi = 0}, {.batch = 1}},
+    // Two 81-thread lines improve occupancy for length-729 Bluestein tiles. Direct FP32
+    // inverse transforms benefit from the wider baseline batch.
+    {{.axis = 1, .bytes = 16}, {.stage = 729, .multi = 0}, {.batch = 2}},
+    {{.axis = 2, .bytes = 16}, {.stage = 729, .multi = 0}, {.batch = 2}},
+    {{.axis = 1, .bytes = 8}, {.stage = 729, .multi = 0, .padded = 1}, {.batch = 2}},
+    {{.axis = 2, .bytes = 8}, {.stage = 729, .multi = 0, .padded = 1}, {.batch = 2}},
 };
 
-inline const Profile profiles[] = {
-    {"sm_90", sm90_algorithms, {}},
+// MI300A: up to 19% faster overall. Fewer stages and, for 270 and 360, fewer idle lanes in
+// the 64-wide wavefronts of the x pass.
+inline constexpr RadixOrder gfx942_orders[] = {
+    {270, {5, 6, 3, 3}},
+    {360, {6, 10, 6}},
+    {400, {8, 10, 5}},
+};
+
+inline constexpr Profile profiles[] = {
+    {"sm_90", sm90_algorithms, sm90_parameters, {}},
+    {"gfx942", {}, {}, gfx942_orders},
 };
 
 // Split a base architecture into family and revision. The last character is the revision:
@@ -143,9 +178,10 @@ inline const Profile* find_profile(const DeviceLimits& device) {
   return best;
 }
 
-inline std::span<const AlgorithmEntry> backend_algorithms(const DeviceLimits& device) {
-  if (device.amd) return {};
-  return cuda_algorithms;
+// Inputs of the baseline policy for a device.
+inline Traits traits(const DeviceLimits& device) {
+  const auto* p = find_profile(device);
+  return {device.warp, device.amd, p ? p->orders : std::span<const RadixOrder>{}};
 }
 
 // Where the rules for a pass came from, for tracing.
@@ -157,16 +193,14 @@ inline std::pair<AlgorithmRule, RuleSource> find_algorithm_rule(const DeviceLimi
     if (const auto* e = find_entry(p->algorithms, device, q))
       return {e->rule, RuleSource::Architecture};
   }
-  if (const auto* e = find_entry(backend_algorithms(device), device, q))
-    return {e->rule, RuleSource::Backend};
   return {{}, RuleSource::Default};
 }
 
 inline std::pair<ParameterRule, RuleSource> find_parameter_rule(const DeviceLimits& device,
                                                                 const PassRequest& q,
-                                                                const Algorithm& a, int stage) {
+                                                                const Selection& s, int stage) {
   if (const auto* p = find_profile(device)) {
-    if (const auto* e = find_entry(p->parameters, device, q, a, stage))
+    if (const auto* e = find_entry(p->parameters, device, q, s, stage))
       return {e->rule, RuleSource::Architecture};
   }
   // The baseline in tuning/defaults.hpp is the backend parameter policy.
@@ -178,7 +212,46 @@ inline AlgorithmRule algorithm_rule(const DeviceLimits& device, const PassReques
 }
 
 inline ParameterRule parameter_rule(const DeviceLimits& device, const PassRequest& q,
-                                    const Algorithm& a, int stage) {
-  return find_parameter_rule(device, q, a, stage).first;
+                                    const Selection& s, int stage) {
+  return find_parameter_rule(device, q, s, stage).first;
+}
+
+// AOT catalog. Every precompiled length gets the configuration of the backend baseline
+// (index 0) and of each profile of the build's vendor. Configurations that coincide share one
+// kernel. At run time a pass uses a precompiled kernel only if its parameters equal one of
+// them; otherwise it compiles its own.
+
+constexpr bool amd_architecture(std::string_view arch) { return arch.starts_with("gfx"); }
+
+constexpr int catalog_size(bool amd) {
+  int count = 1;
+  for (const auto& p : profiles) count += amd_architecture(p.architecture) == amd;
+  return count;
+}
+
+constexpr const Profile* catalog_profile(bool amd, int index) {
+  for (const auto& p : profiles) {
+    if (amd_architecture(p.architecture) == amd && --index == 0) return &p;
+  }
+  return nullptr;
+}
+
+// Parameters of a direct single-block pass of tile length `tile` under a profile (nullptr for
+// the baseline), as the planner resolves them when the lines fall outside every line range.
+// The planner may further reduce batch to fit a device, which then needs RTC.
+constexpr Parameters catalog_parameters(const Profile* profile, const Traits& backend,
+                                        const PassRequest& q, int tile) {
+  Traits traits = backend;
+  if (profile) traits.orders = profile->orders;
+  auto p = defaults(q.axis, tile, q.bytes, 1, tile, traits);
+  if (!profile) return p;
+  for (const auto& entry : profile->parameters) {
+    if (entry.match.limits_lines() || !entry.match.fields(q) ||
+        !entry.stage(tile, Algorithm{tile}, false, tile))
+      continue;
+    auto tuned = p;
+    return apply_rule(tuned, entry.rule, tile, 1) ? tuned : p;
+  }
+  return p;
 }
 }  // namespace spfft::detail::gpu_fft

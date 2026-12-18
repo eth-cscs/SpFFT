@@ -16,7 +16,6 @@ struct DeviceLimits {
   bool amd;
   std::string target;
   std::string architecture() const { return target.substr(0, target.find(':')); }
-  Hardware hardware() const { return {warp, amd}; }
 };
 
 // Physical lengths and counts before packing real rows or flattening y planes.
@@ -79,16 +78,18 @@ struct AlgorithmRule {
   int split = 1;
   // Multi-block stage lengths in execution order. Empty selects the default split.
   // At least two direct factors in [2, 1024] must multiply to Algorithm::length.
-  std::vector<int> parts{};
+  Radices parts{};
 };
 
 // Override individual fields of the baseline for the resolved algorithm. Zero counts,
 // disengaged optionals and empty orders keep defaults. Explicit false disables a feature.
 struct ParameterRule {
-  // The block launches threads * batch lanes. Pinning either count disables automatic
-  // batch reduction, so an infeasible experiment fails instead of timing a smaller block.
+  // The block launches threads * batch lanes. The planner reduces batch to fit the device.
   int threads = 0;  // per line, divisible by the split for single-block convolutions
   int batch = 0;    // lines per block, or subtransforms per block for a multi-block stage
+  // Fail instead of reducing batch. Benchmark overrides set it so that an infeasible
+  // experiment fails instead of timing a smaller block.
+  bool exact = false;
 
   // Reserve one extra slot per eight complex values for sequential shared-memory tiles.
   // This is independent of AlgorithmRule::padding, which changes the FFT length.
@@ -99,15 +100,37 @@ struct ParameterRule {
 
   // Radices in execution order, each in [2, 31]. Both the host twiddle generator and
   // the compiled kernel consume this order. The product must equal the inner FFT length.
-  std::vector<int> order{};
+  Radices order{};
   // Only for a split larger than max_outer_butterfly. The product must equal the split.
-  std::vector<int> outer{};
+  Radices outer{};
 };
+
+// Apply the overrides of rule to the baseline parameters p of a single-block or multi-block
+// stage of the given length and split. Returns false if the rule does not fit the stage.
+// Shared by the planner and the AOT catalog, so both resolve identical parameters.
+constexpr bool apply_rule(Parameters& p, const ParameterRule& rule, int stage, int split) {
+  const auto set_order = [](Factors& f, int n, const Radices& order) {
+    if (order.empty()) return true;
+    f = Factors(1);
+    for (int r : order) {
+      if (r < 2 || r > 31 || n % r) return false;
+      f.radix[f.count++] = r;
+      n /= r;
+    }
+    return n == 1;
+  };
+  if (rule.threads) p.threads = rule.threads;
+  if (rule.batch) p.batch = rule.batch;
+  if (rule.pad) p.stride = stage + (*rule.pad ? stage / 8 : 0);
+  return set_order(p.order, stage / split, rule.order) && set_order(p.outer, split, rule.outer) &&
+         p.threads > 0 && p.threads % split == 0 && p.batch > 0;
+}
 
 // Internal, plan-local benchmark hooks. No production environment or file lookup.
 struct Tuning {
   std::function<AlgorithmRule(const DeviceLimits&, const PassRequest&)> algorithm;
-  std::function<ParameterRule(const DeviceLimits&, const PassRequest&, const Algorithm&, int)>
+  // Receives the selection under construction: n, algorithm, packed and multi are final.
+  std::function<ParameterRule(const DeviceLimits&, const PassRequest&, const Selection&, int)>
       parameters;
   bool force_rtc = false;  // bypass the AOT catalog for every pass, still allow RTC cache hits
   // The final flag identifies an AOT hit for the main pass kernel.

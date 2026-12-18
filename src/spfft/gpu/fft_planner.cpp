@@ -7,6 +7,8 @@
 #include "spfft/gpu/tuning/profiles.hpp"
 namespace spfft::detail::gpu_fft {
 namespace {
+using Orders = std::span<const RadixOrder>;
+
 // The smallest 2,3,5,7-smooth number >= minimum, without scanning large prime gaps.
 void next_smooth(long long value, int prime, long long minimum, long long& best) {
   if (value >= best) {
@@ -56,9 +58,9 @@ int primitive_root(int p) {
 
 // Estimate work including inactive lanes in each unrolled butterfly group.
 // A slightly longer transform with full groups can cost less than the shortest one.
-int stage_work(int n, bool amd) {
-  const int threads = Geometry::threads_per_line(n, amd);
-  const Factors factors(n, amd);
+int stage_work(int n, Orders orders) {
+  const int threads = Geometry::threads_per_line(n, orders);
+  const Factors factors(n, orders);
   int work = 0;
   for (int i = 0; i < factors.count; ++i) {
     const int r = factors.radix[i];
@@ -80,15 +82,15 @@ int uniform_padding(int minimum) {
   return 0;
 }
 
-int padded_length(int p, int radix, bool amd) {
+int padded_length(int p, int radix, Orders orders) {
   int best = fft_length(p);
-  int work = stage_work(best, amd);
+  int work = stage_work(best, orders);
   const int limit = std::min(best * 13 / 10, gpu_fft::max_convolution_tile / radix);
   for (int m = best + 1; m <= limit; ++m) {
     // Only consider 7-smooth padding. Wide butterflies are more expensive per lane.
-    const Factors factors(m, amd);
+    const Factors factors(m, orders);
     if (factors.remainder != 1 || factors.radix[0] > 10) continue;
-    const int candidate = stage_work(m, amd);
+    const int candidate = stage_work(m, orders);
     if (candidate < work) {
       best = m;
       work = candidate;
@@ -97,12 +99,12 @@ int padded_length(int p, int radix, bool amd) {
   return best;
 }
 
-Algorithm plan_length(int n, bool multi, int padded, bool amd) {
+Algorithm plan_length(int n, bool multi, int padded, Orders orders) {
   // Keep the original padding for short lines and for the multi-block kernels.
   if (padded == n || multi || n < 64) return {padded};
   if (padded > gpu_fft::max_convolution_tile) {
     // Larger tiles retain their original thread count and shared memory footprint.
-    const int threads = Geometry::threads_per_line(padded, amd);
+    const int threads = Geometry::threads_per_line(padded, orders);
     for (int d = 8; d >= 2; --d) {
       if (n % d == 0 && padded % d == 0 && threads % d == 0) return {padded, d};
     }
@@ -117,7 +119,7 @@ Algorithm plan_length(int n, bool multi, int padded, bool amd) {
   // butterfly. The remaining P must be prime and P-1 directly transformable.
   const int p = Factors(n).remainder;
   const int outer = n / p;
-  const Factors inner(p - 1, amd);
+  const Factors inner(p - 1, orders);
   // Wide prime butterflies are expensive twice per convolution. On standalone
   // primes a regular padded FFT is faster, while split lines amortize their cost.
   int max_radix = outer >= 11 ? 29 : 23;
@@ -130,8 +132,8 @@ Algorithm plan_length(int n, bool multi, int padded, bool amd) {
   }
   // A radix-23 outer stage holds 23 values per lane. Beyond 128 threads per line,
   // y and z blocks of four lines exceed 512 threads, and their registers spill.
-  const bool spills = Factors(outer, amd).radix[0] >= 23 &&
-                      Geometry::convolution_threads(outer * (p - 1), outer, amd) > 128;
+  const bool spills = Factors(outer, orders).radix[0] >= 23 &&
+                      Geometry::convolution_threads(outer * (p - 1), outer, orders) > 128;
   if (inner.remainder == 1 && inner.radix[0] <= max_radix && !spills) {
     if (const int g = primitive_root(p)) return {outer * (p - 1), outer, g};
   }
@@ -139,12 +141,12 @@ Algorithm plan_length(int n, bool multi, int padded, bool amd) {
   const int uniform = uniform_padding(padded);
   for (int d = 8; d >= 2; --d) {
     if (n % d) continue;
-    const int sub = padded_length(n / d, d, amd);
+    const int sub = padded_length(n / d, d, orders);
     const int length = d * sub;
-    if (uniform && uniform <= length && stage_work(sub, amd) > 3 * sub) return {uniform};
+    if (uniform && uniform <= length && stage_work(sub, orders) > 3 * sub) return {uniform};
     if (length <= gpu_fft::max_convolution_tile) return {length, d};
   }
-  return {uniform ? uniform : padded_length(n, 1, amd)};
+  return {uniform ? uniform : padded_length(n, 1, orders)};
 }
 
 // Subtransform lengths of a multi-block FFT: two balanced factors when possible. Larger lengths
@@ -168,41 +170,26 @@ void require(bool ok) {
   if (!ok) throw InputError("SpFFT: incompatible GPU FFT tuning parameters");
 }
 
-void set_order(Factors& f, int n, const std::vector<int>& order) {
-  if (order.empty()) return;
-  f = Factors(1);
-  for (int r : order) {
-    require(r >= 2 && r <= 31 && n % r == 0);
-    f.radix[f.count++] = r;
-    n /= r;
-  }
-  require(n == 1);
-}
-
 Stage configure(const DeviceLimits& dev, const PassRequest& q, Selection& s, int r,
                 const Tuning* tuning) {
   const auto& a = s.algorithm;
   const int d = s.multi ? 1 : a.radix;
-  auto p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, dev.amd)}
-                   : defaults(q.axis, r, q.bytes, d, s.n, dev.hardware());
-  const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, a, r)
-                                                 : parameter_rule(dev, q, a, r);
-  if (rule.threads) p.threads = rule.threads;
-  if (rule.batch) p.batch = rule.batch;
+  const auto t = traits(dev);
+  auto p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, t.orders)}
+                   : defaults(q.axis, r, q.bytes, d, s.n, t);
+  const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, s, r)
+                                                 : parameter_rule(dev, q, s, r);
   if (rule.pad) {
     require(!s.multi && d == 1 && !a.generator && q.axis != 1 &&
             !(q.forward && q.axis == 2 && s.n == r));
-    p.stride = r + (*rule.pad ? r / 8 : 0);
   }
-  set_order(p.order, r / d, rule.order);
   require(rule.outer.empty() || d > max_outer_butterfly);
-  set_order(p.outer, d, rule.outer);
-  require(p.threads > 0 && p.threads % d == 0 && p.batch > 0);
+  require(apply_rule(p, rule, r, d));
   const bool interleaved = s.multi || q.axis == 1 || (q.forward && q.axis == 2 && r == s.n);
   const int tile = a.generator ? r + 2 * d : interleaved ? r : p.stride;
   const auto bytes = std::size_t(tile) * q.bytes;
   const int max_batch = std::min(dev.threads / p.threads, int(dev.shared_optin / bytes));
-  if (!rule.batch && !rule.threads) p.batch = std::min(p.batch, max_batch);
+  if (!rule.exact) p.batch = std::min(p.batch, max_batch);
   require(p.batch > 0 && p.batch <= max_batch);
   int shared = int(bytes * p.batch);
   const bool can_pair = !s.multi && q.axis == 0 && q.real && r != s.n;
@@ -252,7 +239,7 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tunin
   const int n = packed ? half : q.n;
   const int padded = fft_length(n);
   bool multi = !fits(padded) || rule.method == Method::Multi;
-  auto a = plan_length(n, multi, padded, dev.amd);
+  auto a = plan_length(n, multi, padded, traits(dev).orders);
   if (rule.method == Method::Bluestein) {
     const int d = rule.split;
     require(d > 0 && d <= max_outer_butterfly && n % d == 0);
@@ -278,7 +265,8 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tunin
   Selection result{n,     a, packed, q.real && q.axis == 0 && !q.forward && n % 2 == 1 && !packed,
                    multi, {}};
   if (multi) {
-    auto parts = rule.parts.empty() ? split_length(a.length) : rule.parts;
+    auto parts = rule.parts.empty() ? split_length(a.length)
+                                    : std::vector<int>(rule.parts.begin(), rule.parts.end());
     require(parts.size() >= 2);
     int remaining = a.length;
     for (int r : parts) {

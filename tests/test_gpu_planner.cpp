@@ -6,6 +6,7 @@
 #include <span>
 #include <spfft/exceptions.hpp>
 #include <vector>
+#include "spfft/gpu/fft_aot.hpp"
 #include "spfft/gpu/tuning/profiles.hpp"
 
 namespace {
@@ -14,24 +15,38 @@ const DeviceLimits cuda{49152, 227328, 1024, 32, 2147483647, 65535, 132, false, 
 const DeviceLimits amd{
     65536, 65536, 1024, 64, 2147483647, 65535, 228, true, "gfx942:sramecc+:xnack-"};
 
+// The plan without any architecture rule: the backend baseline.
+Selection baseline(const DeviceLimits& device, const PassRequest& q) {
+  Tuning none;
+  none.algorithm = [](auto&, auto&) { return AlgorithmRule{}; };
+  none.parameters = [](auto&, auto&, auto&, int) { return ParameterRule{}; };
+  auto plain = device;
+  plain.target = device.amd ? "gfx000" : "sm_00";
+  return select_pass(plain, q, &none);
+}
+
 TEST(GpuPlanner, ArchitectureAndBackendFallback) {
   EXPECT_EQ(amd.architecture(), "gfx942");
   PassRequest q{0, 314, 16, 4096, 64, 0, false, true};
   auto unknown = cuda;
   unknown.target = "sm_999";
-  EXPECT_EQ(select_pass(unknown, q).algorithm.length, 729);
+  EXPECT_EQ(select_pass(unknown, q), baseline(cuda, q));
   EXPECT_EQ(select_pass(cuda, q).algorithm.length, 312);
   q.axis = 1;
   EXPECT_EQ(select_pass(cuda, q).algorithm.length, 729);
+  EXPECT_NE(select_pass(unknown, q).algorithm.length, 729);
   q.forward = false;
   EXPECT_EQ(select_pass(cuda, q), select_pass(unknown, q));
+  // The MI300A radix orders belong to the gfx942 profile.
   q.n = 270;
+  auto mi250 = amd;
+  mi250.target = "gfx90a";
   EXPECT_EQ(select_pass(amd, q).stages.front().params.order.radix[0], 5);
+  EXPECT_EQ(select_pass(mi250, q).stages.front().params.order.radix[0], 6);
   EXPECT_EQ(select_pass(cuda, q).stages.front().params.order.radix[0], 6);
 }
 
-// Warp-sized x rows run one per block only where they fill a 32-wide warp. Vendor-measured
-// choices such as the MI300A radix orders follow the vendor, not the warp width.
+// Warp-sized x rows run one per block only where they fill a 32-wide warp.
 TEST(GpuPlanner, WarpWidth) {
   auto wave32 = amd;
   wave32.warp = 32;
@@ -41,9 +56,6 @@ TEST(GpuPlanner, WarpWidth) {
   EXPECT_EQ(select_pass(cuda, q).stages.front().params.batch, 1);
   EXPECT_EQ(select_pass(wave32, q).stages.front().params.batch, 1);
   EXPECT_EQ(select_pass(amd, q).stages.front().params.batch, 4);
-  q.n = 270;
-  EXPECT_EQ(select_pass(wave32, q).stages.front().params.order,
-            select_pass(amd, q).stages.front().params.order);
 }
 
 TEST(GpuPlanner, ArchitectureFamily) {
@@ -54,8 +66,9 @@ TEST(GpuPlanner, ArchitectureFamily) {
   EXPECT_EQ(architecture_family("gfx94x").second, -1);
 
   // A later revision of a profiled family inherits its profile; other families and earlier
-  // revisions keep the backend policy.
-  PassRequest q{0, 314, 16, 4096, 64, 0, false, true};
+  // revisions keep the backend baseline.
+  PassRequest q{0, 262, 16, 4096, 64, 0, false, true};
+  EXPECT_NE(select_pass(cuda, q), baseline(cuda, q));
   auto device = cuda;
   for (auto [target, profiled] : {std::pair{"sm_90", true},
                                   {"sm_92", true},
@@ -69,65 +82,106 @@ TEST(GpuPlanner, ArchitectureFamily) {
     if (entry) {
       EXPECT_EQ(entry->architecture, "sm_90");
     }
-    EXPECT_EQ(select_pass(device, q).algorithm.length, profiled ? 312 : 729) << target;
+    EXPECT_EQ(select_pass(device, q), profiled ? select_pass(cuda, q) : baseline(cuda, q))
+        << target;
   }
 }
 
 // Every table entry must be reachable and must plan successfully for each pass it matches.
 TEST(GpuPlanner, RuleTables) {
-  struct Table {
-    DeviceLimits device;
-    std::span<const AlgorithmEntry> algorithms;
-    std::span<const ParameterEntry> parameters;
-  };
-  std::vector<Table> tables{{cuda, backend_algorithms(cuda), {}},
-                            {amd, backend_algorithms(amd), {}}};
-  for (const auto& p : profiles) {
-    auto device = architecture_family(p.architecture).first.starts_with("gfx") ? amd : cuda;
-    device.target = p.architecture;
-    ASSERT_EQ(find_profile(device), &p);
-    tables.push_back({device, p.algorithms, p.parameters});
-  }
-
   // Requests a match accepts, over all unconstrained fields and both ends of the line range.
   const auto requests = [](const DeviceLimits& device, const PassMatch& m) {
     std::vector<PassRequest> result;
     const long long scale = m.per_multiprocessor ? device.multiprocessors : 1;
-    const int low = int(std::min<long long>(m.min_lines * scale, INT_MAX));
+    const int low = int(std::min<long long>(std::max(1LL, m.min_lines * scale), INT_MAX));
     const int high = int(std::min<long long>(m.max_lines * scale, 1 << 16));
-    for (int axis : {0, 1, 2})
-      for (int bytes : {8, 16})
-        for (int forward : {0, 1})
-          for (int real : {0, 1})
-            for (int lines : {low, std::max(low, high)}) {
-              PassRequest q{axis, m.n, bytes, lines, 64, 0, bool(real), bool(forward)};
-              if (m(device, q)) result.push_back(q);
-            }
+    std::vector<int> lengths;
+    if (m.n != any) {
+      lengths.push_back(m.n);
+    } else {
+      for (int n = 1; n <= 2048; ++n) lengths.push_back(n);
+    }
+    for (int n : lengths)
+      for (int axis : {0, 1, 2})
+        for (int bytes : {8, 16})
+          for (int forward : {0, 1})
+            for (int real : {0, 1})
+              for (int lines : {low, std::max(low, high)}) {
+                PassRequest q{axis, n, bytes, lines, 64, 0, bool(real), bool(forward)};
+                if (m(device, q)) result.push_back(q);
+              }
     return result;
   };
 
-  for (const auto& t : tables) {
-    for (const auto& entry : t.algorithms) {
-      EXPECT_GT(entry.match.n, 0);
-      bool reached = false;
-      for (const auto& q : requests(t.device, entry.match)) {
-        reached |= find_entry(t.algorithms, t.device, q) == &entry;
-        EXPECT_NO_THROW(select_pass(t.device, q)) << t.device.target << " n=" << q.n;
+  for (const auto& p : profiles) {
+    auto device = amd_architecture(p.architecture) ? amd : cuda;
+    device.target = p.architecture;
+    ASSERT_EQ(find_profile(device), &p);
+    const auto& name = device.target;
+    for (const auto& order : p.orders) {
+      int product = 1;
+      for (int r : order.radices) {
+        EXPECT_TRUE(r >= 2 && r <= 31) << name << " order " << order.n;
+        product *= r;
       }
-      EXPECT_TRUE(reached) << t.device.target << " algorithm entry n=" << entry.match.n;
+      EXPECT_EQ(product, order.n) << name;
     }
-    for (const auto& entry : t.parameters) {
-      EXPECT_GT(entry.match.n, 0);
+    for (const auto& entry : p.algorithms) {
+      EXPECT_NE(entry.match.n, any) << name;
       bool reached = false;
-      for (const auto& q : requests(t.device, entry.match)) {
+      for (const auto& q : requests(device, entry.match)) {
+        reached |= find_entry(p.algorithms, device, q) == &entry;
+        EXPECT_NO_THROW(select_pass(device, q)) << name << " n=" << q.n;
+      }
+      EXPECT_TRUE(reached) << name << " algorithm entry n=" << entry.match.n;
+    }
+    for (const auto& entry : p.parameters) {
+      bool reached = false;
+      for (const auto& q : requests(device, entry.match)) {
         // The rule applies only where planning resolves the stage it names.
         Selection s;
-        ASSERT_NO_THROW(s = select_pass(t.device, q)) << t.device.target << " n=" << q.n;
+        ASSERT_NO_THROW(s = select_pass(device, q)) << name << " n=" << q.n;
         for (const auto& stage : s.stages)
-          reached |= find_entry(t.parameters, t.device, q, s.algorithm, stage.length) == &entry;
+          reached |= find_entry(p.parameters, device, q, s, stage.length) == &entry;
       }
-      EXPECT_TRUE(reached) << t.device.target << " parameter entry n=" << entry.match.n;
+      EXPECT_TRUE(reached) << name << " parameter entry for stage " << entry.stage.stage;
     }
+  }
+}
+
+// Every precompiled length resolves to a catalog configuration on the profiled architectures
+// and on devices without a profile, so these passes need no runtime compilation.
+TEST(GpuPlanner, CatalogCoversPlans) {
+  auto sm80 = cuda;
+  sm80.target = "sm_80";
+  auto mi250 = amd;
+  mi250.target = "gfx90a";
+  for (const auto& device : {cuda, amd, sm80, mi250}) {
+    const Traits backend{device.amd ? 64 : 32, device.amd};
+    for (int n : aot_lengths)
+      for (int axis : {0, 1, 2})
+        for (int bytes : {8, 16})
+          for (bool forward : {false, true})
+            for (bool real : {false, true}) {
+              const PassRequest q{axis, n, bytes, 1000, 64, 0, real, forward};
+              const auto s = select_pass(device, q);
+              const bool real_kernel = real && (axis == 0 || (axis == 2 && !forward));
+              if (s.multi || s.algorithm.length != s.n || (real_kernel && axis == 0 && !s.packed))
+                continue;
+              // A complex kernel serves the passes of both kinds of plan.
+              bool found = false;
+              for (bool plan_real : {false, true}) {
+                if (real_kernel && !plan_real) continue;
+                auto c = q;
+                c.real = plan_real;
+                for (int i = 0; i < catalog_size(device.amd); ++i)
+                  found |= catalog_parameters(catalog_profile(device.amd, i), backend, c, s.n) ==
+                           s.stages.front().params;
+              }
+              EXPECT_TRUE(found) << device.target << " n=" << n << " axis=" << axis
+                                 << " bytes=" << bytes << " forward=" << forward
+                                 << " real=" << real;
+            }
   }
 }
 
@@ -137,9 +191,9 @@ TEST(GpuPlanner, ParameterEntry) {
                                    {.length = 270, .split = 1, .stage = 270},
                                    {.order = {5, 6, 3, 3}}}};
   Tuning tuning;
-  tuning.parameters = [&](const auto& dev, const auto& q, const auto& a, int stage) {
-    const auto* e = find_entry(table, dev, q, a, stage);
-    return e ? e->rule : parameter_rule(dev, q, a, stage);
+  tuning.parameters = [&](const auto& dev, const auto& q, const auto& s, int stage) {
+    const auto* e = find_entry(table, dev, q, s, stage);
+    return e ? e->rule : parameter_rule(dev, q, s, stage);
   };
   PassRequest q{0, 270, 16, 200, 1, 0, false, true};
   EXPECT_EQ(select_pass(cuda, q, &tuning).stages.front().params.order.radix[0], 5);
@@ -161,8 +215,14 @@ TEST(GpuPlanner, IndependentOverrides) {
   params.order = {5, 6, 3};
   EXPECT_THROW(select_pass(cuda, q, &tuning), spfft::InputError);
   params.order.clear();
+  // Profile rules are reduced to fit the device; exact benchmark overrides fail instead.
   params.batch = 1024;
+  const auto reduced = select_pass(cuda, q, &tuning).stages.front().params;
+  EXPECT_LT(reduced.batch, 1024);
+  EXPECT_LE(reduced.batch * reduced.threads, cuda.threads);
+  params.exact = true;
   EXPECT_THROW(select_pass(cuda, q, &tuning), spfft::InputError);
+  params.exact = false;
   params.batch = 0;
   q.n = 314;
   tuning.algorithm = [](auto&, auto&) { return AlgorithmRule{Method::Rader, 0, 1, {}}; };

@@ -96,9 +96,11 @@ inline void tune(spfft::Options& options) {
     };
   const bool modified = params.threads || params.batch || params.pad || params.pair ||
                         !params.order.empty() || !params.outer.empty();
+  // An explicit block size fails instead of being reduced to fit the device.
+  params.exact = params.threads || params.batch;
   if (modified)
-    tuning->parameters = [=](const auto& dev, const auto& q, const auto& a, int r) {
-      return matches(q) ? params : parameter_rule(dev, q, a, r);
+    tuning->parameters = [=](const auto& dev, const auto& q, const auto& s, int r) {
+      return matches(q) ? params : parameter_rule(dev, q, s, r);
     };
   tuning->trace = [matches, algo, modified](const DeviceLimits& dev, const PassRequest& q,
                                             const Selection& s, bool aot) {
@@ -122,9 +124,8 @@ inline void tune(spfft::Options& options) {
              << (profile ? profile->architecture : std::string_view{})
              << "\",\"policy\":1,\"axis\":" << q.axis << ",\"algorithm_rule\":\"" << source << "\""
              << ",\"parameter_rule\":\""
-             << (matches(q) && modified
-                     ? "benchmark"
-                     : name(find_parameter_rule(dev, q, s.algorithm, stage.length).second))
+             << (matches(q) && modified ? "benchmark"
+                                        : name(find_parameter_rule(dev, q, s, stage.length).second))
              << "\""
              << ",\"forward\":" << q.forward << ",\"bytes\":" << q.bytes << ",\"real\":" << q.real
              << ",\"n\":" << q.n << ",\"lines\":" << q.lines << ",\"band\":" << q.band

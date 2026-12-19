@@ -26,7 +26,6 @@
 
 #include <algorithm>
 #include <climits>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -53,8 +52,8 @@ void append_rader(int p, int generator, std::vector<std::complex<T>>& roots) {
   int power = 1;
   for (int j = 0; j < l; ++j) {
     const int inverse = j ? l - j : 0;
-    const double angle = -6.2831853071795864769 * power / p;
-    roots[base + inverse] = {static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle))};
+    const auto w = gpu_fft::sincos_turns(-power, p);
+    roots[base + inverse] = {static_cast<T>(w.c), static_cast<T>(w.s)};
     roots[base + l + power - 1] = {static_cast<T>(j), static_cast<T>(inverse)};
     power = power * generator % p;
   }
@@ -64,8 +63,8 @@ template <typename T>
 void append_stage_twiddles(int m, int r, std::vector<std::complex<T>>& roots) {
   for (int j = 1; j < r; ++j) {
     for (int k = 0; k < m; ++k) {
-      const double angle = 6.2831853071795864769 * j * k / (m * r);
-      roots.emplace_back(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
+      const auto w = gpu_fft::sincos_turns(1LL * j * k, 1LL * m * r);
+      roots.emplace_back(static_cast<T>(w.c), static_cast<T>(w.s));
     }
   }
 }
@@ -605,9 +604,8 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         }
         if (real_packed) {
           for (int k = 0; k < n; ++k) {
-            const double angle = 3.14159265358979323846 * k / n;
-            roots_host.emplace_back(static_cast<T>(std::cos(angle)),
-                                    static_cast<T>(std::sin(angle)));
+            const auto w = gpu_fft::sincos_turns(k, 2LL * n);  // exp(i pi k / n)
+            roots_host.emplace_back(static_cast<T>(w.c), static_cast<T>(w.s));
           }
         }
       }
@@ -623,12 +621,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         if (rader) {
           append_rader(p, plan.generator, roots_host);
         } else {
-          // exp(i pi k^2 / p), with exact phase reduction before the conversion.
+          // exp(i pi k^2 / p) = exp(2 pi i k^2 / (2p)).
           for (int k = 0; k < p; ++k) {
-            const double angle =
-                3.14159265358979323846 * static_cast<double>((1LL * k * k) % (2LL * p)) / p;
-            roots_host.emplace_back(static_cast<T>(std::cos(angle)),
-                                    static_cast<T>(std::sin(angle)));
+            const auto w = gpu_fft::sincos_turns(1LL * k * k, 2LL * p);
+            roots_host.emplace_back(static_cast<T>(w.c), static_cast<T>(w.s));
           }
         }
         pass.spectrum_offset = roots_host.size();

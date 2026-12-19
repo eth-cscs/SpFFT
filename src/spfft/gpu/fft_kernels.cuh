@@ -40,37 +40,44 @@ __device__ __forceinline__ C mul(C a, C b) {
   return C{a.x * b.x - a.y * b.y, a.y * b.x + a.x * b.y};
 }
 
-// cos and sin of 2 pi k / n, for use in constant expressions. The angle is reduced exactly to
-// the nearest quarter turn, so the series only sees |phi| <= pi / 4.
-struct SinCos {
-  double c, s;
+// Roots of unity of radix R, cos and sin of 2 pi k / R for k = 0 .. R - 1. Butterflies bind
+// them to a local constexpr variable, so they are constant operands of the unrolled code without
+// depending on whether the compiler folds cos and sin calls. Clang stops folding them in the
+// unrolled loops from radix 21 up and evaluates them at run time (seen on gfx942, about seven
+// times as many instructions for radix 31).
+template <int R>
+struct UnitRoots {
+  double c[R], s[R];
 };
 
-SPFFT_FFT_HD constexpr SinCos sincos_turns(int k, int n) {
-  k %= n;
-  if (k < 0) k += n;
-  const int q = (8 * k + n) / (2 * n);  // nearest multiple of a quarter turn
-  const int r = 4 * k - q * n;          // phi = (pi / 2) r / n
-  const double phi = (1.5707963267948966 * r + 6.123233995736766e-17 * r) / n;
-  const double x = phi * phi;
-  double ps = 1, pc = 1;
-  for (int i = 12; i >= 1; --i) {
-    ps = 1 - x / ((2 * i) * (2 * i + 1)) * ps;
-    pc = 1 - x / ((2 * i - 1) * (2 * i)) * pc;
+template <int R>
+SPFFT_FFT_HD constexpr UnitRoots<R> unit_roots() {
+  UnitRoots<R> u = {};
+  for (int k = 0; k < R; ++k) {
+    const SinCos v = sincos_turns(k, R);
+    u.c[k] = v.c;
+    u.s[k] = v.s;
   }
-  const double c = pc, s = phi * ps;
-  switch (q % 4) {
-    case 0: return {c, s};
-    case 1: return {-s, c};
-    case 2: return {-c, -s};
-    default: return {s, -c};
-  }
+  return u;
+}
+
+// exp(2 pi i k / N) for 0 <= k < N at run time. As in sincos_turns, k / N is first reduced
+// exactly to the nearest quarter turn, so sincospi sees |x| <= 1/4 and only that argument is
+// rounded.
+template <class C, int N>
+__device__ __forceinline__ C root_turns(int k) {
+  const long long q = (8LL * k + N) / (2LL * N);
+  const int r = int(4LL * k - q * N);
+  double s, c;
+  sincospi(0.5 * r / N, &s, &c);
+  const int quadrant = int(q % 4);
+  const double x = quadrant == 0 ? c : quadrant == 1 ? -s : quadrant == 2 ? -c : s;
+  const double y = quadrant == 0 ? s : quadrant == 1 ? c : quadrant == 2 ? -s : -c;
+  return C{Real<C>(x), Real<C>(y)};
 }
 
 // Weights of the odd butterfly of radix R, indexed by h = 1 .. R / 2: cos(2 pi h / R) - base and
-// sin(2 pi h / R), with base = cos(2 pi (R / 2) / R). Computed as a constant expression because
-// Clang does not fold the cos and sin calls of the unrolled loops from radix 21 up and evaluates
-// them at run time (seen on gfx942, about 40 times as many instructions for radix 31).
+// sin(2 pi h / R), with base = cos(2 pi (R / 2) / R).
 template <int R>
 struct OddWeights {
   double base, c[R / 2 + 1], s[R / 2 + 1];
@@ -78,22 +85,21 @@ struct OddWeights {
 
 template <int R>
 SPFFT_FFT_HD constexpr OddWeights<R> odd_weights() {
+  constexpr UnitRoots<R> u = unit_roots<R>();
   OddWeights<R> w = {};
-  w.base = R == 3 ? -0.5 : sincos_turns(R / 2, R).c;
+  w.base = R == 3 ? -0.5 : u.c[R / 2];
   for (int h = 0; h <= R / 2; ++h) {
-    const SinCos v = sincos_turns(h, R);
-    w.c[h] = v.c - w.base;
-    w.s[h] = v.s;
+    w.c[h] = u.c[h] - w.base;
+    w.s[h] = u.s[h];
   }
   return w;
 }
 
 // Positive-sign DFT of length R. Split even radices recursively and pair conjugate coefficients
-// for odd radices. All angles fold at compile time.
+// for odd radices. All weights are constant expressions (unit_roots, odd_weights).
 template <int R, class C>
 __device__ __forceinline__ void butterfly(C* a) {
   using T = Real<C>;
-  constexpr double tau = 6.2831853071795864769;
   if constexpr (R == 2) {
     const C d = sub(a[0], a[1]);
     a[0] = add(a[0], a[1]);
@@ -109,7 +115,8 @@ __device__ __forceinline__ void butterfly(C* a) {
     const T r = T(0.5590169943749474241);
     const C p = C{m.x + r * diff.x, m.y + r * diff.y};
     const C q = C{m.x - r * diff.x, m.y - r * diff.y};
-    const T b = T(sin(tau / 5)), c = T(sin(2 * tau / 5));
+    constexpr UnitRoots<5> unit = unit_roots<5>();
+    const T b = T(unit.s[1]), c = T(unit.s[2]);
     const C f = C{-b * x.y - c * y.y, b * x.x + c * y.x};
     const C g = C{-c * x.y + b * y.y, c * x.x - b * y.x};
     a[1] = add(p, f);
@@ -135,6 +142,7 @@ __device__ __forceinline__ void butterfly(C* a) {
       a[(2 * k + P) % R] = odd[k];
     }
   } else if constexpr (R % 2 == 0) {
+    constexpr UnitRoots<R> unit = unit_roots<R>();
     C e[R / 2], o[R / 2];
 #pragma unroll
     for (int j = 0; j < R / 2; ++j) {
@@ -147,7 +155,7 @@ __device__ __forceinline__ void butterfly(C* a) {
     for (int j = 0; j < R / 2; ++j) {
       const C w = j == 0       ? o[j]
                   : 4 * j == R ? C{-o[j].y, o[j].x}
-                               : mul(o[j], C{T(cos(tau * j / R)), T(sin(tau * j / R))});
+                               : mul(o[j], C{T(unit.c[j]), T(unit.s[j])});
       a[j] = add(e[j], w);
       a[j + R / 2] = sub(e[j], w);
     }

@@ -20,6 +20,37 @@ SPFFT_FFT_HD constexpr long long y_step_offset(int nx, int ny, int row, int colu
   return (1LL + ny + row) * nx + column;
 }
 
+// cos and sin of 2 pi k / n, for any integers k and n > 0, in constant expressions (butterfly
+// weights) and on the host (twiddle, Rader and chirp tables), so both use the same values. k / n
+// is reduced exactly to the nearest quarter turn, so the series only sees |phi| <= pi / 4 and the
+// result is within half an ulp of 1 of the exact value. Rounding the angle 2 pi k / n before
+// calling cos or sin costs up to 6.7e-16 near a full turn instead.
+struct SinCos {
+  double c, s;
+};
+
+SPFFT_FFT_HD constexpr SinCos sincos_turns(long long k, long long n) {
+  k %= n;
+  if (k < 0) k += n;
+  const long long q = (8 * k + n) / (2 * n);  // nearest multiple of a quarter turn
+  const long long r = 4 * k - q * n;          // phi = (pi / 2) r / n, |r| <= n / 2
+  const double rd = double(r), nd = double(n);
+  const double phi = (1.5707963267948966 * rd + 6.123233995736766e-17 * rd) / nd;
+  const double x = phi * phi;
+  double ps = 1, pc = 1;
+  for (int i = 12; i >= 1; --i) {
+    ps = 1 - x / ((2 * i) * (2 * i + 1)) * ps;
+    pc = 1 - x / ((2 * i - 1) * (2 * i)) * pc;
+  }
+  const double c = pc, s = phi * ps;
+  switch (q % 4) {
+    case 0: return {c, s};
+    case 1: return {-s, c};
+    case 2: return {-c, -s};
+    default: return {s, -c};
+  }
+}
+
 // Half width of the zero band of the specialized backward x kernels (Band == 1).
 SPFFT_FFT_HD constexpr int half_band(int n) { return (n / 16) * 4; }
 

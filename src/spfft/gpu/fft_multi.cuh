@@ -53,9 +53,7 @@ __global__ void multi(const C* src, C* dst, const int* map, const C* roots, cons
     if constexpr (P != 1) {
       a = src[offset + i];
       // Compute the inter-block twiddle without an L-element lookup table.
-      double sn, cs;
-      sincospi(2.0 * (j * k) / (P * R), &sn, &cs);
-      a = mul(a, C{T(cs), T(sn)});
+      a = mul(a, root_turns<C, P * R>(j * k));
     } else if constexpr (N == L) {
       a = io.load(i);
     } else if (!src) {

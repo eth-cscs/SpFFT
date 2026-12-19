@@ -239,19 +239,17 @@ TEST(GpuPlanner, CatalogCoversPlans) {
               for (int lines : {10, 1000, 100000}) {
                 const PassRequest q{axis, n, bytes, lines, 64, 0, real, forward};
                 const auto s = select_pass(device, q);
-                const bool real_kernel = real && (axis == 0 || (axis == 2 && !forward));
-                if (s.multi || s.algorithm.length != s.n || (real_kernel && axis == 0 && !s.packed))
-                  continue;
+                const auto key = direct_kernel_key(q, s);
+                if (!key) continue;
                 // Only complex y and forward z kernels serve both C2C and R2C plans.
-                const bool shared_r2c = !real_kernel && (axis == 1 || (axis == 2 && forward));
+                const bool shared_r2c = !key->real && (axis == 1 || (axis == 2 && forward));
                 bool found = false;
                 for (bool plan_real : {false, true}) {
-                  if (real_kernel ? !plan_real : (!shared_r2c && plan_real)) continue;
+                  if (key->real ? !plan_real : (!shared_r2c && plan_real)) continue;
                   auto c = q;
                   c.real = plan_real;
                   for (int v = 0; v < 1 + line_thread_options(profile.policy, axis); ++v)
-                    found |=
-                        resolve_direct_parameters(profile, c, s.n, v) == s.stages.front().params;
+                    found |= resolve_direct_parameters(profile, c, s.n, v) == key->params;
                 }
                 EXPECT_TRUE(found)
                     << device.target << " (" << profile.id << ") n=" << n << " axis=" << axis

@@ -75,4 +75,10 @@ const void* precompiled(std::string_view profile_id, int device_id, const Direct
 
 #endif
 
+const void* precompiled(std::string_view profile_id, int device_id, const PassRequest& q,
+                        const Selection& s, bool multiply) {
+  const auto key = direct_kernel_key(q, s, multiply);
+  return key ? precompiled(profile_id, device_id, *key) : nullptr;
+}
+
 }  // namespace spfft::detail::gpu_fft

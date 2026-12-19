@@ -2,9 +2,11 @@
 
 #pragma once
 
+#include <optional>
 #include <string_view>
 
 #include "spfft/gpu/fft_aot_lengths.hpp"
+#include "spfft/gpu/fft_planner.hpp"
 #include "spfft/gpu/tuning/types.hpp"
 
 namespace spfft::detail::gpu_fft {
@@ -21,6 +23,21 @@ struct DirectKernelKey {
   Parameters params;
 };
 
+// Build the AOT catalog lookup key for a planned pass, or std::nullopt when the pass is outside
+// the precompiled direct single-block catalog (multi-block, convolved, or unpacked even real x).
+[[nodiscard]] inline std::optional<DirectKernelKey> direct_kernel_key(const PassRequest& q,
+                                                                      const Selection& s,
+                                                                      bool multiply = false) {
+  const bool real_kernel = q.real && (q.axis == 0 || (q.axis == 2 && !q.forward));
+  if (s.multi || s.algorithm.length != s.n ||
+      (real_kernel && q.axis == 0 && !s.packed && q.n % 2 == 0)) {
+    return std::nullopt;
+  }
+  return DirectKernelKey{
+      q.axis, q.n, q.band, q.bytes == 16, q.forward, real_kernel, multiply, s.stages.front().params,
+  };
+}
+
 // Dispatch table exported by one compiled AOT profile object library.
 struct AotCatalog {
   std::string_view profile_id;  // profile id (e.g. "sm_90"), or "" for fallback-all builds
@@ -36,5 +53,11 @@ struct AotCatalog {
 // for profile_id. Returns nullptr if no runnable precompiled kernel matches key.
 [[nodiscard]] const void* precompiled(std::string_view profile_id, int device_id,
                                       const DirectKernelKey& key);
+
+// Look up a precompiled kernel for a planned pass (returns nullptr if ineligible or not in
+// catalog).
+[[nodiscard]] const void* precompiled(std::string_view profile_id, int device_id,
+                                      const PassRequest& q, const Selection& s,
+                                      bool multiply = false);
 
 }  // namespace spfft::detail::gpu_fft

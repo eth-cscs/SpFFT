@@ -567,12 +567,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         const auto& profile = gpu_fft::active_profile(limits, ctx.tuning.get());
         auto select_kernel = [&](KernelPart& part, bool multiply) {
           // The catalog holds the configurations of the targeted architecture profiles. Other
-          // parameters, for example after batch reduction, use RTC.
-          if (!convolved && !(ctx.tuning && ctx.tuning->force_rtc) &&
-              !(real_axis && a == 0 && !real_packed && n % 2 == 0)) {
-            const gpu_fft::DirectKernelKey key{
-                a, real_packed ? dim_x : n, band, fp64, forward, real_axis, multiply, geometry};
-            if (const void* fn = gpu_fft::precompiled(profile.id, ctx.device_id, key)) {
+          // passes (convolved, unpacked even real x, or batch-reduced) use RTC.
+          if (!(ctx.tuning && ctx.tuning->force_rtc)) {
+            if (const void* fn =
+                    gpu_fft::precompiled(profile.id, ctx.device_id, request, selection, multiply)) {
               part.kernel = Kernel{fn, false};
               return;
             }

@@ -59,8 +59,9 @@ TEST(GpuPlanner, WarpWidth) {
 }
 
 // A z pass with few sticks gives butterflies of a smaller radix their own threads, within a
-// budget of threads in total that scales with the number of SMs.
-TEST(GpuPlanner, ZThreadsScaleWithDevice) {
+// budget of threads in total that scales with the number of SMs or CUs. On AMD GPUs, so does a
+// y pass with very few lines, within a fixed budget, and powers of two are included.
+TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
   const PassRequest q{2, 96, 16, 897, 64, 0, true, false};
   auto device = cuda;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 48);
@@ -68,7 +69,22 @@ TEST(GpuPlanner, ZThreadsScaleWithDevice) {
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 16);
   device.multiprocessors = 8;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 12);
-  EXPECT_EQ(select_pass(amd, q).stages.front().params.threads, 12);
+  device = amd;
+  EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 48);
+  device.multiprocessors = 57;
+  EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 16);
+  device.multiprocessors = 8;
+  EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 12);
+
+  const PassRequest z32{2, 32, 16, 197, 64, 0, false, false};
+  EXPECT_EQ(select_pass(cuda, z32).stages.front().params.threads, 4);
+  EXPECT_EQ(select_pass(amd, z32).stages.front().params.threads, 8);
+
+  PassRequest y{1, 32, 16, 17, 64, 0, false, false};
+  EXPECT_EQ(select_pass(cuda, y).stages.front().params.threads, 4);
+  EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 8);
+  y.lines = 41;
+  EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 4);
 }
 
 TEST(GpuPlanner, ArchitectureFamily) {

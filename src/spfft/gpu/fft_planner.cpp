@@ -170,20 +170,30 @@ void require(bool ok) {
   if (!ok) throw InputError("SpFFT: incompatible GPU FFT tuning parameters");
 }
 
-// A z pass has one line per stick, which can leave most of the GPU idle. While the pass has
-// few threads in total, give every butterfly of a smaller radix its own thread: the largest
-// option of z_thread_option that keeps lines x threads within the budget. Returns 0 to keep
-// the baseline. Measured on a GH200 for lengths 48-128: up to 10% for R2C backward z, which
-// has half the sticks of C2C, and slower beyond about 90k threads in total, about a third of
-// the 132 x 2048 resident threads. The budget scales with the number of SMs or CUs.
-int z_threads(const DeviceLimits& dev, const PassRequest& q, const Selection& s, int r,
-              const Parameters& p) {
-  if (q.axis != 2 || s.multi || s.algorithm.length != s.n || dev.amd) return 0;
-  // 90k threads as measured on the 132 SMs of a GH200, scaled to this device.
-  const long long budget = 90LL * 1024 * dev.multiprocessors / 132;
+// A z pass has one line per stick, and a y pass one per occupied x column of a plane, which can
+// leave most of the GPU idle. While the pass has few threads in total, give every butterfly of a
+// smaller radix its own thread: the largest option of few_line_option that keeps lines x
+// threads within the budget. Returns 0 to keep the baseline.
+// - NVIDIA, z only: measured on a GH200 for lengths 48-128, up to 10% for R2C backward z, which
+//   has half the sticks of C2C, and slower beyond about 90k threads in total, about a third of
+//   the 132 x 2048 resident threads. The budget scales with the number of SMs.
+// - AMD: measured on an MI300A for lengths 32-512. z passes gained up to 64k threads in total
+//   (4.6% on average per transform, none slower), beyond 128k some were slower; the budget
+//   scales with the number of CUs. y passes gained 6% on average up to 320 threads in total,
+//   but some were up to 7% slower beyond 512, so they stay within a fixed budget.
+int few_line_threads(const DeviceLimits& dev, const PassRequest& q, const Selection& s, int r,
+                     const Parameters& p) {
+  if (s.multi || s.algorithm.length != s.n) return 0;
+  long long budget = 0;
+  if (q.axis == 2) {
+    budget = dev.amd ? 64LL * 1024 * dev.multiprocessors / 228
+                     : 90LL * 1024 * dev.multiprocessors / 132;
+  } else if (q.axis == 1 && dev.amd) {
+    budget = 320;
+  }
   int best = 0;
-  for (int k = 0; k < max_z_thread_options; ++k) {
-    const int count = z_thread_option(p, r, k);
+  for (int k = 0; k < line_thread_options(q.axis, dev.amd); ++k) {
+    const int count = few_line_option(p, q.axis, r, k, dev.amd);
     if (count && count <= dev.threads && 1LL * q.lines * count <= budget) best = count;
   }
   return best;
@@ -196,7 +206,7 @@ Stage configure(const DeviceLimits& dev, const PassRequest& q, Selection& s, int
   const auto t = traits(dev);
   auto p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, t.orders)}
                    : defaults(q.axis, r, q.bytes, d, s.n, t, s.packed);
-  if (const int threads = z_threads(dev, q, s, r, p)) {
+  if (const int threads = few_line_threads(dev, q, s, r, p)) {
     p = defaults(q.axis, r, q.bytes, d, s.n, t, s.packed, threads);
   }
   const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, s, r)

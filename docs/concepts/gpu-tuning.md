@@ -234,11 +234,14 @@ The planner combines two layers:
 - The **baseline** in `src/spfft/gpu/tuning/defaults.hpp` applies to every device of a backend.
   It derives thread counts and lines per block from the radix order and depends only on
   hardware facts: the warp width, and the vendor's shared-memory banks and cache-line size.
-  On NVIDIA GPUs, two rules also follow the shape of the pass. A packed real x pass uses at
+  Two rules also follow the shape of the pass. On NVIDIA GPUs, a packed real x pass uses at
   least eight threads per line where the radices allow it. A z pass with few sticks gives
   more butterflies their own thread, as long as the pass has fewer threads in total than a
-  budget proportional to the number of SMs, about 90,000 on the 132 SMs of a GH200. Both
-  rules were measured on a GH200 only.
+  budget proportional to the number of SMs or CUs: about 90,000 on the 132 SMs of a GH200
+  and 65,000 on the 228 CUs of an MI300A. On NVIDIA GPUs, the z rule skips powers of two and
+  wide first radices (11 or more), which did not gain. On AMD GPUs, a y pass with very few
+  lines, at most 320 threads in total, also gives the butterflies of the next smaller radix
+  their own thread. The NVIDIA rules were measured on a GH200, the AMD rules on an MI300A.
 - An **architecture profile** in `src/spfft/gpu/tuning/profiles.hpp` holds the choices
   measured on one architecture: algorithm rules, parameter rules and radix orders.
 
@@ -309,8 +312,9 @@ radix orders instead. A profile has two tables:
 
 SpFFT precompiles direct single-block kernels for the lengths in `aot_lengths`
 (`src/spfft/gpu/fft_aot.hpp`). For each length, the catalog contains the baseline
-configuration and the configuration of each profile of the build's backend. z kernels also
-come with every thread count that a z pass with few sticks may use. Identical
+configuration and the configuration of each profile of the build's backend. z kernels, and
+y kernels in ROCm builds, also come with every thread count that a pass with few lines may
+use. Identical
 configurations share one kernel. A pass uses a precompiled kernel if its parameters equal a
 catalog configuration. Otherwise the kernel is compiled at plan creation, which shows as
 `aot=0` in the trace. Parameter entries with a line range are not in the catalog, because

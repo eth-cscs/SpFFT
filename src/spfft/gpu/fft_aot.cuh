@@ -23,10 +23,10 @@
 
 namespace spfft::detail::gpu_fft::aot {
 
-// Only z kernels have variants.
+// z kernels, and on AMD GPUs y kernels, have variants for passes with few lines.
 template <int Axis>
 inline constexpr int catalog_entries =
-    2 * catalog_profiles(aot_backend.amd) * (Axis == 2 ? catalog_variants : 1);
+    2 * catalog_profiles(aot_backend.amd) * (1 + line_thread_options(Axis, aot_backend.amd));
 
 // Configuration I of a pass of physical length N: in a C2C (even I) or R2C plan (odd I), of
 // catalog profile I / 2 % profiles and variant I / 2 / profiles (see catalog_parameters). The

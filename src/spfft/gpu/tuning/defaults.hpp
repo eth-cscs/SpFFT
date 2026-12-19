@@ -282,14 +282,20 @@ struct Parameters {
   constexpr bool operator==(const Parameters&) const = default;
 };
 
-// Thread counts a z pass may use instead of the baseline when it has few lines in total (see
-// z_threads in fft_planner.cpp): one thread per butterfly of a radix of the order, above the
-// baseline count, in increasing order. The AOT catalog precompiles each of them. option is
-// 0-based; returns 0 past the last option. Not for powers of two, which did not gain, and not
-// for a wide first butterfly (radix 11 or more), whose stage would leave most threads idle.
+// Thread counts a pass with few lines may use instead of the baseline (see few_line_threads in
+// fft_planner.cpp): one thread per butterfly of a radix of the order, above the baseline count,
+// in increasing order. The AOT catalog precompiles each of them. option is 0-based; returns 0
+// past the last option of the axis (line_thread_options). On NVIDIA GPUs only z passes, and not
+// for powers of two, which did not gain on a GH200, nor for a wide first butterfly (radix 11 or
+// more), whose stage would leave most threads idle. On AMD GPUs also the first option of y
+// passes, and both kinds of length gained on an MI300A as long as the pass stays small.
 inline constexpr int max_z_thread_options = 4;
-constexpr int z_thread_option(const Parameters& p, int n, int option) {
-  if ((n & (n - 1)) == 0 || p.order.radix[0] >= 11) return 0;
+constexpr int line_thread_options(int axis, bool amd) {
+  return axis == 2 ? max_z_thread_options : axis == 1 && amd ? 1 : 0;
+}
+constexpr int few_line_option(const Parameters& p, int axis, int n, int option, bool amd) {
+  if (option >= line_thread_options(axis, amd)) return 0;
+  if (!amd && ((n & (n - 1)) == 0 || p.order.radix[0] >= 11)) return 0;
   int previous = p.threads;
   for (int k = 0; k <= option; ++k) {
     int next = 0;

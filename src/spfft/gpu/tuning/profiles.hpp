@@ -444,8 +444,8 @@ inline ParameterRule parameter_rule(const DeviceLimits& device, const PassReques
 }
 
 // AOT catalog. Every precompiled length gets the configuration of the backend baseline
-// (profile 0) and of each profile of the build's vendor, each also with the thread counts a z
-// pass with few lines may use (variants 1 to max_z_thread_options). Configurations that
+// (profile 0) and of each profile of the build's vendor, each also with the thread counts a
+// pass with few lines may use (variants 1 to line_thread_options). Configurations that
 // coincide share one kernel. At run time a pass uses a precompiled kernel only if its
 // parameters equal one of them; otherwise it compiles its own.
 
@@ -480,8 +480,8 @@ constexpr Parameters catalog_parameters(const Profile* profile, const Traits& ba
   // A packed real x pass transforms half of its physical length.
   const bool packed = q.real && q.axis == 0 && tile != q.n;
   auto p = defaults(q.axis, tile, q.bytes, 1, tile, traits, packed);
-  if (variant && q.axis == 2 && !backend.amd) {
-    if (const int threads = z_thread_option(p, tile, variant - 1)) {
+  if (variant) {
+    if (const int threads = few_line_option(p, q.axis, tile, variant - 1, backend.amd)) {
       p = defaults(q.axis, tile, q.bytes, 1, tile, traits, packed, threads);
     }
   }

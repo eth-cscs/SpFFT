@@ -40,6 +40,54 @@ __device__ __forceinline__ C mul(C a, C b) {
   return C{a.x * b.x - a.y * b.y, a.y * b.x + a.x * b.y};
 }
 
+// cos and sin of 2 pi k / n, for use in constant expressions. The angle is reduced exactly to
+// the nearest quarter turn, so the series only sees |phi| <= pi / 4.
+struct SinCos {
+  double c, s;
+};
+
+SPFFT_FFT_HD constexpr SinCos sincos_turns(int k, int n) {
+  k %= n;
+  if (k < 0) k += n;
+  const int q = (8 * k + n) / (2 * n);  // nearest multiple of a quarter turn
+  const int r = 4 * k - q * n;          // phi = (pi / 2) r / n
+  const double phi = (1.5707963267948966 * r + 6.123233995736766e-17 * r) / n;
+  const double x = phi * phi;
+  double ps = 1, pc = 1;
+  for (int i = 12; i >= 1; --i) {
+    ps = 1 - x / ((2 * i) * (2 * i + 1)) * ps;
+    pc = 1 - x / ((2 * i - 1) * (2 * i)) * pc;
+  }
+  const double c = pc, s = phi * ps;
+  switch (q % 4) {
+    case 0: return {c, s};
+    case 1: return {-s, c};
+    case 2: return {-c, -s};
+    default: return {s, -c};
+  }
+}
+
+// Weights of the odd butterfly of radix R, indexed by h = 1 .. R / 2: cos(2 pi h / R) - base and
+// sin(2 pi h / R), with base = cos(2 pi (R / 2) / R). Computed as a constant expression because
+// Clang does not fold the cos and sin calls of the unrolled loops from radix 21 up and evaluates
+// them at run time (seen on gfx942, about 40 times as many instructions for radix 31).
+template <int R>
+struct OddWeights {
+  double base, c[R / 2 + 1], s[R / 2 + 1];
+};
+
+template <int R>
+SPFFT_FFT_HD constexpr OddWeights<R> odd_weights() {
+  OddWeights<R> w = {};
+  w.base = R == 3 ? -0.5 : sincos_turns(R / 2, R).c;
+  for (int h = 0; h <= R / 2; ++h) {
+    const SinCos v = sincos_turns(h, R);
+    w.c[h] = v.c - w.base;
+    w.s[h] = v.s;
+  }
+  return w;
+}
+
 // Positive-sign DFT of length R. Split even radices recursively and pair conjugate coefficients
 // for odd radices. All angles fold at compile time.
 template <int R, class C>
@@ -114,8 +162,8 @@ __device__ __forceinline__ void butterfly(C* a) {
       d[j - 1] = sub(a[j], a[R - j]);
       sum = add(sum, s[j - 1]);
     }
-    const double base = R == 3 ? -0.5 : cos(tau * (R / 2) / R);
-    const C common = C{a[0].x + T(base) * sum.x, a[0].y + T(base) * sum.y};
+    constexpr OddWeights<R> w = odd_weights<R>();
+    const C common = C{a[0].x + T(w.base) * sum.x, a[0].y + T(w.base) * sum.y};
     a[0] = add(a[0], sum);
 #pragma unroll
     for (int k = 1; k <= R / 2; ++k) {
@@ -125,11 +173,11 @@ __device__ __forceinline__ void butterfly(C* a) {
         const int u = (j * k) % R;
         const int h = u > R / 2 ? R - u : u;
         if (h != R / 2) {
-          const T c = T(cos(tau * h / R) - base);
+          const T c = T(w.c[h]);
           p.x += c * s[j - 1].x;
           p.y += c * s[j - 1].y;
         }
-        T b = T(sin(tau * h / R));
+        T b = T(w.s[h]);
         if (u > R / 2) {
           b = -b;
         }

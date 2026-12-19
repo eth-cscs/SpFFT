@@ -9,14 +9,14 @@
 #include <sstream>
 #include <stdexcept>
 #include "spfft/access.hpp"
-#include "spfft/gpu/tuning/profiles.hpp"
+#include "spfft/gpu/tuning/registry.hpp"
 #include "spfft/options_impl.hpp"
 
 namespace spfft_bench {
 // SPFFT_BENCH_TUNE is read only by the v2 GPU benchmark. An empty value traces the
 // normal policies with GPU event timing. An unset variable preserves ordinary timing.
 // Example: axis=x,forward,rader,batch=4 pins a decomposition and a launch parameter.
-// The default scope is x in both directions. The rtc switch applies to the entire plan.
+// The default scope is x in both directions. The rtc and profile switches apply to the entire plan.
 // See docs/concepts/gpu-tuning.md for the full syntax, constraints and JSON fields.
 // Install the overrides of one SPFFT_BENCH_TUNE string. Plan creation writes one JSON trace
 // record per stage to trace, which must outlive it.
@@ -31,7 +31,7 @@ inline void tune(spfft::Options& options, const std::string& input, std::ostream
   for (std::string item; std::getline(fields, item, ',');) {
     const auto pos = item.find('=');
     const auto key = item.substr(0, pos);
-    const auto value = item.substr(pos + 1);
+    const auto value = pos == std::string::npos ? std::string{} : item.substr(pos + 1);
     auto group = key;
     if (key == "rader" || key == "bluestein" || key == "full" || key == "parts") group = "method";
     if (key == "forward" || key == "backward") group = "direction";
@@ -49,7 +49,11 @@ inline void tune(spfft::Options& options, const std::string& input, std::ostream
     };
     if (item == "rtc")
       tuning->force_rtc = true;
-    else if (item == "forward")
+    else if (key == "profile") {
+      if (value.empty() || !find_profile_by_id(value))
+        throw std::invalid_argument("Unknown tuning profile " + value);
+      tuning->profile = value;
+    } else if (item == "forward")
       direction = 1;
     else if (item == "backward")
       direction = 0;
@@ -78,21 +82,25 @@ inline void tune(spfft::Options& options, const std::string& input, std::ostream
       if (value.empty() || value.back() == 'x') throw std::invalid_argument("Invalid tuning order");
       std::istringstream values(value);
       for (std::string v; std::getline(values, v, 'x');) list.push_back(number(v));
-
     } else
       throw std::invalid_argument("Unknown tuning option " + item);
   }
   if (algo.split != 1 && algo.method != Method::Bluestein)
     throw std::invalid_argument("split requires bluestein");
+  const std::string profile_override = tuning->profile;
+  auto resolve = [profile_override](const DeviceLimits& dev) -> const Profile& {
+    if (!profile_override.empty()) return *find_profile_by_id(profile_override);
+    return resolve_profile(dev);
+  };
   auto matches = [=](const PassRequest& q) {
     return axis == q.axis && (direction < 0 || q.forward == direction);
   };
-  // Install only the requested callbacks. Unmatched passes retain their profile.
+  // Install only the requested callbacks. Unmatched passes retain the active profile.
   // A matching parameter rule applies to every stage, with omitted fields supplied
   // by the baseline geometry and radix order in the planner.
   if (algo.method != Method::Automatic)
     tuning->algorithm = [=](const auto& dev, const auto& q) {
-      return matches(q) ? algo : algorithm_rule(dev, q);
+      return matches(q) ? algo : algorithm_rule(resolve(dev), dev, q);
     };
   const bool modified = params.threads || params.batch || params.pad || params.pair ||
                         !params.order.empty() || !params.outer.empty();
@@ -100,18 +108,18 @@ inline void tune(spfft::Options& options, const std::string& input, std::ostream
   params.exact = params.threads || params.batch;
   if (modified)
     tuning->parameters = [=](const auto& dev, const auto& q, const auto& s, int r) {
-      return matches(q) ? params : parameter_rule(dev, q, s, r);
+      return matches(q) ? params : parameter_rule(resolve(dev), dev, q, s, r);
     };
-  tuning->trace = [matches, algo, modified, out = &trace](
+  tuning->trace = [resolve, matches, algo, modified, out = &trace](
                       const DeviceLimits& dev, const PassRequest& q, const Selection& s, bool aot) {
-    const auto* profile = find_profile(dev);
+    const Profile& profile = resolve(dev);
     const auto name = [](RuleSource source) {
       return source == RuleSource::Architecture ? "architecture"
              : source == RuleSource::Backend    ? "backend"
                                                 : "default";
     };
     const bool pinned = matches(q) && algo.method != Method::Automatic;
-    const auto source = pinned ? "benchmark" : name(find_algorithm_rule(dev, q).second);
+    const auto source = pinned ? "benchmark" : name(find_algorithm_rule(profile, dev, q).second);
     for (const auto& stage : s.stages) {
       const auto& p = stage.params;
       auto order = [](const Factors& f) {
@@ -120,12 +128,12 @@ inline void tune(spfft::Options& options, const std::string& input, std::ostream
         return out;
       };
       std::ostringstream record;
-      record << "{\"target\":\"" << dev.target << "\",\"profile\":\""
-             << (profile ? profile->architecture : std::string_view{})
+      record << "{\"target\":\"" << dev.target << "\",\"profile\":\"" << profile.id
              << "\",\"policy\":1,\"axis\":" << q.axis << ",\"algorithm_rule\":\"" << source << "\""
              << ",\"parameter_rule\":\""
-             << (matches(q) && modified ? "benchmark"
-                                        : name(find_parameter_rule(dev, q, s, stage.length).second))
+             << (matches(q) && modified
+                     ? "benchmark"
+                     : name(find_parameter_rule(profile, dev, q, s, stage.length).second))
              << "\""
              << ",\"forward\":" << q.forward << ",\"bytes\":" << q.bytes << ",\"real\":" << q.real
              << ",\"n\":" << q.n << ",\"lines\":" << q.lines << ",\"band\":" << q.band

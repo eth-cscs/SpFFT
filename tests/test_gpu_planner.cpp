@@ -6,8 +6,9 @@
 #include <span>
 #include <spfft/exceptions.hpp>
 #include <vector>
+
 #include "spfft/gpu/fft_aot.hpp"
-#include "spfft/gpu/tuning/profiles.hpp"
+#include "spfft/gpu/tuning/registry.hpp"
 
 namespace {
 using namespace spfft::detail::gpu_fft;
@@ -15,14 +16,11 @@ const DeviceLimits cuda{49152, 227328, 1024, 32, 2147483647, 65535, 132, false, 
 const DeviceLimits amd{
     65536, 65536, 1024, 64, 2147483647, 65535, 228, true, "gfx942:sramecc+:xnack-"};
 
-// The plan without any architecture rule: the backend baseline.
+// The plan using only the backend default profile (no architecture-specific rules).
 Selection baseline(const DeviceLimits& device, const PassRequest& q) {
-  Tuning none;
-  none.algorithm = [](auto&, auto&) { return AlgorithmRule{}; };
-  none.parameters = [](auto&, auto&, auto&, int) { return ParameterRule{}; };
-  auto plain = device;
-  plain.target = device.amd ? "gfx000" : "sm_00";
-  return select_pass(plain, q, &none);
+  Tuning base;
+  base.profile = device.amd ? (device.warp == 32 ? "rocm_wave32" : "rocm_wave64") : "cuda_default";
+  return select_pass(device, q, &base);
 }
 
 TEST(GpuPlanner, ArchitectureAndBackendFallback) {
@@ -51,6 +49,8 @@ TEST(GpuPlanner, WarpWidth) {
   auto wave32 = amd;
   wave32.warp = 32;
   wave32.target = "gfx1100";
+  EXPECT_EQ(resolve_profile(wave32).id, "rocm_wave32");
+  EXPECT_EQ(resolve_profile(wave32).policy.warp, 32);
   PassRequest q{0, 256, 16, 4096, 1, 0, false, true};
   EXPECT_EQ(select_pass(cuda, q).stages.front().params.threads, 32);
   EXPECT_EQ(select_pass(cuda, q).stages.front().params.batch, 1);
@@ -88,10 +88,9 @@ TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
 
   // AMD y-pass few-line options exceeding the fixed thread budget (320) are omitted from the
   // catalog and never selected.
-  const Traits amd_traits{64, true};
   for (int n : {972, 1024}) {
-    const auto p = defaults(1, n, 16, 1, n, amd_traits);
-    EXPECT_EQ(few_line_option(p, 1, n, 0, true), 0) << n;
+    const auto p = defaults(1, n, 16, 1, n, profiles::rocm_wave64);
+    EXPECT_EQ(few_line_option(profiles::rocm_wave64.policy, p, 1, n, 0), 0) << n;
   }
 }
 
@@ -103,30 +102,46 @@ TEST(GpuPlanner, ArchitectureFamily) {
   EXPECT_EQ(architecture_family("gfx94x").second, -1);
 
   // A later revision of a profiled family inherits its profile; other families and earlier
-  // revisions keep the backend baseline.
+  // revisions keep the backend default profile.
   PassRequest q{0, 262, 16, 4096, 64, 0, false, true};
   EXPECT_NE(select_pass(cuda, q), baseline(cuda, q));
   auto device = cuda;
-  for (auto [target, profiled] : {std::pair{"sm_90", true},
-                                  {"sm_92", true},
-                                  {"sm_9", false},
-                                  {"sm_89", false},
-                                  {"sm_100", false},
-                                  {"sm_900", false}}) {
+  for (auto [target, expected_id] : {std::pair{"sm_90", "sm_90"},
+                                     {"sm_92", "sm_90"},
+                                     {"sm_9", "cuda_default"},
+                                     {"sm_89", "cuda_default"},
+                                     {"sm_100", "cuda_default"},
+                                     {"sm_900", "cuda_default"}}) {
     device.target = target;
-    const auto* entry = find_profile(device);
-    EXPECT_EQ(entry != nullptr, profiled) << target;
-    EXPECT_EQ(catalog_profile_index(device), profiled ? 1 : 0) << target;
-    if (entry) {
-      EXPECT_EQ(entry->architecture, "sm_90");
-    }
-    EXPECT_EQ(select_pass(device, q), profiled ? select_pass(cuda, q) : baseline(cuda, q))
-        << target;
+    const Profile& prof = resolve_profile(device);
+    EXPECT_EQ(prof.id, expected_id) << target;
+    const bool is_sm90 = std::string_view(expected_id) == "sm_90";
+    EXPECT_EQ(select_pass(device, q), is_sm90 ? select_pass(cuda, q) : baseline(cuda, q)) << target;
   }
-  EXPECT_EQ(catalog_profile_index(amd), 1);
-  auto mi250 = amd;
-  mi250.target = "gfx90a";
-  EXPECT_EQ(catalog_profile_index(mi250), 0);
+
+  auto amd_dev = amd;
+  for (auto [target, warp, expected_id] :
+       {std::tuple{"gfx942:sramecc+:xnack-", 64, "gfx942"}, std::tuple{"gfx943", 64, "gfx942"},
+        std::tuple{"gfx90a", 64, "rocm_wave64"}, std::tuple{"gfx1030", 32, "rocm_wave32"},
+        std::tuple{"gfx1100", 32, "rocm_wave32"}, std::tuple{"gfx1201", 32, "rocm_wave32"}}) {
+    amd_dev.target = target;
+    amd_dev.warp = warp;
+    EXPECT_EQ(resolve_profile(amd_dev).id, expected_id) << target;
+  }
+}
+
+TEST(GpuPlanner, ProfileOverride) {
+  PassRequest q{0, 262, 16, 4096, 64, 0, false, true};
+  Tuning override_base;
+  override_base.profile = "cuda_default";
+  auto sm80 = cuda;
+  sm80.target = "sm_80";
+  EXPECT_EQ(select_pass(cuda, q, &override_base), select_pass(sm80, q));
+  EXPECT_NE(select_pass(cuda, q, &override_base), select_pass(cuda, q));
+
+  Tuning unknown;
+  unknown.profile = "does_not_exist";
+  EXPECT_THROW((void)select_pass(cuda, q, &unknown), spfft::InputError);
 }
 
 // Every table entry must be reachable and must plan successfully for each pass it matches.
@@ -155,13 +170,23 @@ TEST(GpuPlanner, RuleTables) {
     return result;
   };
 
-  for (const auto& p : profiles) {
-    auto device = amd_architecture(p.architecture) ? amd : cuda;
-    device.target = p.architecture;
-    ASSERT_EQ(find_profile(device), &p);
-    const auto& name = device.target;
-    std::vector<RadixOrder> orders(p.orders.begin(), p.orders.end());
-    orders.insert(orders.end(), p.direct_orders.begin(), p.direct_orders.end());
+  for (const Profile* p : all_profiles()) {
+    const auto reg = std::find_if(registered_profiles().begin(), registered_profiles().end(),
+                                  [p](const ProfileRegistration& r) { return r.profile == p; });
+    ASSERT_NE(reg, registered_profiles().end()) << p->id;
+    auto device = reg->vendor == Vendor::Rocm ? amd : cuda;
+    device.warp = p->policy.warp;
+    if (reg->kind == MatchKind::Exact || reg->kind == MatchKind::Family) {
+      device.target = std::string(reg->pattern);
+    } else if (reg->kind == MatchKind::Prefix) {
+      device.target = std::string(reg->pattern) + "00";
+    } else {
+      device.target = reg->vendor == Vendor::Rocm ? "gfx000" : "sm_00";
+    }
+    ASSERT_EQ(&resolve_profile(device), p) << p->id;
+    const auto name = p->id;
+    std::vector<RadixOrder> orders(p->orders.begin(), p->orders.end());
+    orders.insert(orders.end(), p->direct_orders.begin(), p->direct_orders.end());
     for (const auto& order : orders) {
       int product = 1;
       for (int r : order.radices) {
@@ -170,40 +195,42 @@ TEST(GpuPlanner, RuleTables) {
       }
       EXPECT_EQ(product, order.n) << name;
     }
-    for (const auto& entry : p.algorithms) {
+    for (const auto& entry : p->algorithms) {
       EXPECT_NE(entry.match.n, any) << name;
       bool reached = false;
       for (const auto& q : requests(device, entry.match)) {
-        reached |= find_entry(p.algorithms, device, q) == &entry;
+        reached |= find_entry(p->algorithms, device, q) == &entry;
         EXPECT_NO_THROW(select_pass(device, q)) << name << " n=" << q.n;
       }
       EXPECT_TRUE(reached) << name << " algorithm entry n=" << entry.match.n;
     }
-    for (const auto& entry : p.parameters) {
+    for (const auto& entry : p->parameters) {
       bool reached = false;
       for (const auto& q : requests(device, entry.match)) {
         // The rule applies only where planning resolves the stage it names.
         Selection s;
         ASSERT_NO_THROW(s = select_pass(device, q)) << name << " n=" << q.n;
         for (const auto& stage : s.stages)
-          reached |= find_entry(p.parameters, device, q, s, stage.length) == &entry;
+          reached |= find_entry(p->parameters, device, q, s, stage.length) == &entry;
       }
       EXPECT_TRUE(reached) << name << " parameter entry for stage " << entry.stage.stage;
     }
   }
 }
 
-// Every precompiled length resolves to a catalog configuration on the profiled architectures
-// and on devices without a profile, with few or many lines, so these passes need no runtime
-// compilation.
+// Every precompiled length resolves to a catalog configuration on profiled architectures and
+// baseline devices (including wave32 RDNA), with few or many lines, so these passes need no
+// runtime compilation.
 TEST(GpuPlanner, CatalogCoversPlans) {
   auto sm80 = cuda;
   sm80.target = "sm_80";
   auto mi250 = amd;
   mi250.target = "gfx90a";
-  for (const auto& device : {cuda, amd, sm80, mi250}) {
-    const Traits backend{device.amd ? 64 : 32, device.amd};
-    const Profile* profile = catalog_profile(device.amd, catalog_profile_index(device));
+  auto rdna = amd;
+  rdna.warp = 32;
+  rdna.target = "gfx1100";
+  for (const auto& device : {cuda, amd, sm80, mi250, rdna}) {
+    const Profile& profile = resolve_profile(device);
     for (int n : aot_lengths)
       for (int axis : {0, 1, 2})
         for (int bytes : {8, 16})
@@ -222,13 +249,14 @@ TEST(GpuPlanner, CatalogCoversPlans) {
                   if (real_kernel ? !plan_real : (!shared_r2c && plan_real)) continue;
                   auto c = q;
                   c.real = plan_real;
-                  for (int v = 0; v < 1 + line_thread_options(axis, device.amd); ++v)
+                  for (int v = 0; v < 1 + line_thread_options(profile.policy, axis); ++v)
                     found |=
-                        catalog_parameters(profile, backend, c, s.n, v) == s.stages.front().params;
+                        resolve_direct_parameters(profile, c, s.n, v) == s.stages.front().params;
                 }
                 EXPECT_TRUE(found)
-                    << device.target << " n=" << n << " axis=" << axis << " bytes=" << bytes
-                    << " forward=" << forward << " real=" << real << " lines=" << lines;
+                    << device.target << " (" << profile.id << ") n=" << n << " axis=" << axis
+                    << " bytes=" << bytes << " forward=" << forward << " real=" << real
+                    << " lines=" << lines;
               }
   }
 }

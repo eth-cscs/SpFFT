@@ -4,9 +4,8 @@
 
 namespace spfft::detail::gpu_fft::SPFFT_AOT_NS {
 
-const void* precompiled_fp32_backward(int axis, int n, int band, bool real,
-                                      const Parameters& params) {
-  return detail::select<float2, false>(axis, n, band, real, params);
+const void* precompiled_fp32_backward(const DirectKernelKey& key) {
+  return detail::select<float2, false>(key);
 }
 
 }  // namespace spfft::detail::gpu_fft::SPFFT_AOT_NS

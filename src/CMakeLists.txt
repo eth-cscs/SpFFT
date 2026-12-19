@@ -181,14 +181,9 @@ if(SPFFT_GPU)
       set_source_files_properties(${_spfft_aot_sources} PROPERTIES LANGUAGE HIP)
     endif()
 
-    foreach(_idx IN LISTS SPFFT_GPU_AOT_PROFILES)
-      if(_idx LESS 0)
-        set(_aot_ns aot_all)
-        set(_aot_target spfft_gpu_aot_all)
-      else()
-        set(_aot_ns aot_p${_idx})
-        set(_aot_target spfft_gpu_aot_p${_idx})
-      endif()
+    foreach(_prof IN LISTS SPFFT_GPU_AOT_PROFILES)
+      set(_aot_ns "aot_${_prof}")
+      set(_aot_target "spfft_gpu_aot_${_prof}")
       add_library(${_aot_target} OBJECT ${_spfft_aot_sources})
       set_target_properties(${_aot_target} PROPERTIES
         CXX_VISIBILITY_PRESET hidden
@@ -204,9 +199,22 @@ if(SPFFT_GPU)
       endif()
       target_compile_definitions(${_aot_target}
         PRIVATE
-          SPFFT_AOT_PROFILE_INDEX=${_idx}
           SPFFT_AOT_NS=${_aot_ns}
       )
+      if(_prof STREQUAL "all")
+        target_compile_definitions(${_aot_target}
+          PRIVATE
+            SPFFT_AOT_ALL_PROFILES=1
+            SPFFT_AOT_PROFILE_ID_STR=""
+        )
+      else()
+        target_compile_definitions(${_aot_target}
+          PRIVATE
+            SPFFT_AOT_PROFILE_HEADER="spfft/gpu/tuning/profiles/${_prof}.hpp"
+            SPFFT_AOT_PROFILE_SYMBOL=${_prof}
+            SPFFT_AOT_PROFILE_ID_STR="${_prof}"
+        )
+      endif()
       target_compile_features(${_aot_target} PRIVATE cxx_std_20)
       target_include_directories(${_aot_target}
         PRIVATE
@@ -221,9 +229,9 @@ if(SPFFT_GPU)
           CUDA_STANDARD_REQUIRED ON
           CUDA_EXTENSIONS OFF
         )
-        if(NOT _idx LESS 0)
+        if(NOT _prof STREQUAL "all")
           set_target_properties(${_aot_target} PROPERTIES
-            CUDA_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_idx}}"
+            CUDA_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_prof}}"
           )
         endif()
       elseif(SPFFT_ROCM)
@@ -232,9 +240,9 @@ if(SPFFT_GPU)
           HIP_STANDARD_REQUIRED ON
           HIP_EXTENSIONS OFF
         )
-        if(NOT _idx LESS 0)
+        if(NOT _prof STREQUAL "all")
           set_target_properties(${_aot_target} PROPERTIES
-            HIP_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_idx}}"
+            HIP_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_prof}}"
           )
         endif()
       endif()
@@ -242,7 +250,7 @@ if(SPFFT_GPU)
       spfft_apply_warnings(${_aot_target})
       target_sources(spfft PRIVATE $<TARGET_OBJECTS:${_aot_target}>)
     endforeach()
-    unset(_idx)
+    unset(_prof)
     unset(_aot_ns)
     unset(_aot_target)
   endif()

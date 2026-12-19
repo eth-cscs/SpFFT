@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <spfft/exceptions.hpp>
+
 #include "spfft/gpu/fft_common.hpp"
-#include "spfft/gpu/tuning/profiles.hpp"
+#include "spfft/gpu/tuning/registry.hpp"
+
 namespace spfft::detail::gpu_fft {
 namespace {
 using Orders = std::span<const RadixOrder>;
@@ -112,7 +115,7 @@ Algorithm plan_length(int n, bool multi, int padded, Orders orders) {
   }
 
   // At 2 x 47, split Rader has just four threads per line doing radix-23
-  // butterflies. Three radix-6 stages keep 36 threads busy on the GH200.
+  // butterflies. Three radix-6 stages keep 36 threads busy.
   if (n == 2 * 47) return {6 * 6 * 6};
 
   // Take the entire smooth cofactor, including factors larger than a single
@@ -170,53 +173,66 @@ void require(bool ok) {
   if (!ok) throw InputError("SpFFT: incompatible GPU FFT tuning parameters");
 }
 
-// A z pass has one line per stick, and a y pass one per occupied x column of a plane, which can
-// leave most of the GPU idle. While the pass has few threads in total, give every butterfly of a
-// smaller radix its own thread: the largest option of few_line_option that keeps lines x
-// threads within the budget. Returns 0 to keep the baseline.
-// - NVIDIA, z only: measured on a GH200 for lengths 48-128, up to 10% for R2C backward z, which
-//   has half the sticks of C2C, and slower beyond about 90k threads in total, about a third of
-//   the 132 x 2048 resident threads. The budget scales with the number of SMs.
-// - AMD: measured on an MI300A for lengths 32-512. z passes gained up to 64k threads in total
-//   (4.6% on average per transform, none slower), beyond 128k some were slower; the budget
-//   scales with the number of CUs. y passes gained 6% on average up to 320 threads in total,
-//   but some were up to 7% slower beyond 512, so they stay within a fixed budget.
-int few_line_threads(const DeviceLimits& dev, const PassRequest& q, const Selection& s, int r,
-                     const Parameters& p) {
+// Select the largest few-line thread variant (1..line_thread_options) whose total thread count
+// stays within the profile's policy budget, or 0 to keep the baseline thread count.
+int few_line_variant(const Policy& policy, const DeviceLimits& dev, const PassRequest& q,
+                     const Selection& s, int r, const Parameters& base) {
   if (s.multi || s.algorithm.length != s.n) return 0;
   long long budget = 0;
-  if (q.axis == 2) {
-    budget =
-        dev.amd ? 64LL * 1024 * dev.multiprocessors / 228 : 90LL * 1024 * dev.multiprocessors / 132;
-  } else if (q.axis == 1 && dev.amd) {
-    budget = amd_y_thread_budget;
+  if (q.axis == 2 && policy.few_line.z_threads_per_mp_den > 0) {
+    budget = static_cast<long long>(policy.few_line.z_threads_per_mp_num) * dev.multiprocessors /
+             policy.few_line.z_threads_per_mp_den;
+  } else if (q.axis == 1) {
+    budget = policy.few_line.y_thread_budget;
   }
+  if (budget <= 0) return 0;
   int best = 0;
-  for (int k = 0; k < line_thread_options(q.axis, dev.amd); ++k) {
-    const int count = few_line_option(p, q.axis, r, k, dev.amd);
-    if (count && count <= dev.threads && 1LL * q.lines * count <= budget) best = count;
+  for (int k = 0; k < line_thread_options(policy, q.axis); ++k) {
+    const int count = few_line_option(policy, base, q.axis, r, k);
+    if (count && count <= dev.threads && 1LL * q.lines * count <= budget) best = k + 1;
   }
   return best;
 }
 
-Stage configure(const DeviceLimits& dev, const PassRequest& q, Selection& s, int r,
-                const Tuning* tuning) {
+Stage configure(const Profile& profile, const DeviceLimits& dev, const PassRequest& q, Selection& s,
+                int r, const Tuning* tuning) {
   const auto& a = s.algorithm;
   const int d = s.multi ? 1 : a.radix;
-  const auto t = traits(dev);
-  auto p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, t.orders)}
-                   : defaults(q.axis, r, q.bytes, d, s.n, t, s.packed);
-  if (const int threads = few_line_threads(dev, q, s, r, p)) {
-    p = defaults(q.axis, r, q.bytes, d, s.n, t, s.packed, threads);
-  }
+  const bool direct_single = !s.multi && d == 1 && r == s.n;
+
+  Parameters p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, profile.orders)}
+                         : defaults(q.axis, r, q.bytes, d, s.n, profile, s.packed);
+  const int variant = few_line_variant(profile.policy, dev, q, s, r, p);
   const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, s, r)
-                                                 : parameter_rule(dev, q, s, r);
+                                                 : parameter_rule(profile, dev, q, s, r);
   if (rule.pad) {
     require(!s.multi && d == 1 && !a.generator && q.axis != 1 &&
             !(q.forward && q.axis == 2 && s.n == r));
   }
   require(rule.outer.empty() || d > max_outer_butterfly);
-  require(apply_rule(p, rule, r, d));
+
+  if (direct_single && !(tuning && tuning->parameters)) {
+    const auto* entry = find_entry(profile.parameters, dev, q, s, r);
+    if (!entry || !entry->match.limits_lines()) {
+      // Exact shared path with the AOT catalog.
+      p = resolve_direct_parameters(profile, q, r, variant);
+    } else {
+      if (variant > 0) {
+        if (const int threads = few_line_option(profile.policy, p, q.axis, r, variant - 1)) {
+          p = defaults(q.axis, r, q.bytes, d, s.n, profile, s.packed, threads);
+        }
+      }
+      require(apply_rule(p, rule, r, d));
+    }
+  } else {
+    if (variant > 0) {
+      if (const int threads = few_line_option(profile.policy, p, q.axis, r, variant - 1)) {
+        p = defaults(q.axis, r, q.bytes, d, s.n, profile, s.packed, threads);
+      }
+    }
+    require(apply_rule(p, rule, r, d));
+  }
+
   const bool interleaved = s.multi || q.axis == 1 || (q.forward && q.axis == 2 && r == s.n);
   const int tile = a.generator ? r + 2 * d : interleaved ? r : p.stride;
   const auto bytes = std::size_t(tile) * q.bytes;
@@ -233,8 +249,9 @@ Stage configure(const DeviceLimits& dev, const PassRequest& q, Selection& s, int
       require(fits);
       s.paired = true;
       shared += extra;
-    } else
+    } else {
       require(!s.paired);
+    }
   }
   return {r, p, shared};
 }
@@ -255,28 +272,16 @@ std::string config_expression(const Parameters& p) {
          order_expression(p.order) + "," + order_expression(p.outer) + ">,";
 }
 
-int catalog_profile_index(const DeviceLimits& device) {
-  const auto* target = find_profile(device);
-  if (!target) return 0;
-  int index = 0;
-  for (const auto& p : profiles) {
-    if (amd_architecture(p.architecture) == device.amd) {
-      ++index;
-      if (&p == target) return index;
-    }
-  }
-  return 0;
-}
-
 Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tuning* tuning) {
   require(q.n > 0 && q.axis >= 0 && q.axis < 3 && (q.bytes == 8 || q.bytes == 16) && q.lines >= 0 &&
           q.planes >= 0);
+  const Profile& profile = active_profile(dev, tuning);
   const auto rule =
-      tuning && tuning->algorithm ? tuning->algorithm(dev, q) : algorithm_rule(dev, q);
+      tuning && tuning->algorithm ? tuning->algorithm(dev, q) : algorithm_rule(profile, dev, q);
   require(rule.method != Method::Full || (q.real && q.axis == 0));
   const auto fits = [&](int length) {
     return std::size_t(length) <= dev.shared_optin / q.bytes &&
-           std::size_t(line_stride(length, q.bytes, dev.amd)) * q.bytes <= dev.shared_optin;
+           std::size_t(line_stride(length, q.bytes, profile.policy)) * q.bytes <= dev.shared_optin;
   };
   const int half = q.n / 2;
   const bool packed = rule.method == Method::Automatic && q.real && q.axis == 0 && q.n >= 4 &&
@@ -284,7 +289,7 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tunin
   const int n = packed ? half : q.n;
   const int padded = fft_length(n);
   bool multi = !fits(padded) || rule.method == Method::Multi;
-  auto a = plan_length(n, multi, padded, traits(dev).orders);
+  auto a = plan_length(n, multi, padded, profile.orders);
   if (rule.method == Method::Bluestein) {
     const int d = rule.split;
     require(d > 0 && d <= max_outer_butterfly && n % d == 0);
@@ -317,7 +322,7 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tunin
     for (int r : parts) {
       require(r > 1 && r <= 1024 && remaining % r == 0 && Factors(r).remainder == 1);
       remaining /= r;
-      result.stages.push_back(configure(dev, q, result, r, tuning));
+      result.stages.push_back(configure(profile, dev, q, result, r, tuning));
     }
     require(remaining == 1);
     // Ping-pong scratch for long chains and the two phases of Bluestein.
@@ -337,7 +342,7 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tunin
     result.scratch_elements = result.scratch_batch * per_line;
   } else {
     require(rule.parts.empty());
-    result.stages.push_back(configure(dev, q, result, a.length, tuning));
+    result.stages.push_back(configure(profile, dev, q, result, a.length, tuning));
     const int batch = result.stages.front().params.batch;
     const auto count = result.paired ? (q.lines + 1LL) / 2 : q.lines;
     const auto blocks = (count + batch - 1) / batch;

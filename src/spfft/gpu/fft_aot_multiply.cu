@@ -4,15 +4,31 @@
 
 namespace spfft::detail::gpu_fft::SPFFT_AOT_NS {
 
+namespace detail {
+
+__global__ void probe_kernel() {}
+
 template <class C>
-static const void* select_multiply_x(int n, bool real, const Parameters& params) {
-  return real ? detail::select_length<C, 0, true, true, true>(n, 0, params)
-              : detail::select_length<C, 0, true, false, true>(n, 0, params);
+static const void* select_multiply_x(const DirectKernelKey& key) {
+  return key.real ? select_length<C, 0, true, true, true>(key.n, 0, key.params)
+                  : select_length<C, 0, true, false, true>(key.n, 0, key.params);
 }
 
-const void* precompiled_multiply_x(int n, bool fp64, bool real, const Parameters& params) {
-  return fp64 ? select_multiply_x<double2>(n, real, params)
-              : select_multiply_x<float2>(n, real, params);
+}  // namespace detail
+
+const void* precompiled_multiply_x(const DirectKernelKey& key) {
+  return key.fp64 ? detail::select_multiply_x<double2>(key)
+                  : detail::select_multiply_x<float2>(key);
+}
+
+const AotCatalog& catalog() noexcept {
+  static const AotCatalog kCatalog{
+      SPFFT_AOT_PROFILE_ID_STR,  reinterpret_cast<const void*>(detail::probe_kernel),
+      precompiled_fp32_backward, precompiled_fp32_forward,
+      precompiled_fp64_backward, precompiled_fp64_forward,
+      precompiled_multiply_x,
+  };
+  return kCatalog;
 }
 
 }  // namespace spfft::detail::gpu_fft::SPFFT_AOT_NS

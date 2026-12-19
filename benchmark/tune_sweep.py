@@ -15,7 +15,7 @@ Each pass runs in one benchmark process (--tune-serve), which initializes the GP
 phase runs all its candidates once per round in shuffled order. Candidates are ranked by the median over
 rounds of the benchmark's median time. A final confirmation compares the best
 configuration with the baseline. If it is faster by more than --min-gain, the script prints
-table entries for src/spfft/gpu/tuning/profiles.hpp.
+table entries for the architecture profile under src/spfft/gpu/tuning/profiles/.
 
 Example, forward x pass of a 270 x 64 x 64 FP64 grid:
 
@@ -280,7 +280,7 @@ def entries(args, base_stage, best_stage, algorithm, parameters):
     match = (f".n = {s['n']}, .axis = {s['axis']}, .bytes = {s['bytes']}, "
              f".forward = {s['forward']}, .real = {s['real']}")
     args.say("\nSuggested entries for the profile of "
-          f"{s['target']} in src/spfft/gpu/tuning/profiles.hpp")
+          f"{s['target']} in src/spfft/gpu/tuning/profiles/")
     args.say(f"(measured with {lines} lines; add .min_lines/.max_lines if the gain depends on it):")
     unsupported = [i for i in algorithm.split(",") if i.split("=")[0] in {"full", "parts"}]
     if unsupported:

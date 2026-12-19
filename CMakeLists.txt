@@ -152,27 +152,29 @@ if(SPFFT_ROCM)
   find_package(hiprtc CONFIG REQUIRED)
 endif()
 
-set(SPFFT_GPU_AOT_VENDOR_PROFILE_COUNT 0)
+include(SpFFTGpuProfiles)
+spfft_gpu_load_profiles(
+  "${PROJECT_SOURCE_DIR}/src/spfft/gpu/tuning/profiles.cmake"
+  "${PROJECT_SOURCE_DIR}/src/spfft/gpu/tuning/profiles"
+)
+
 set(SPFFT_GPU_AOT_PROFILES)
-set(SPFFT_GPU_AOT_GROUP_MACROS "")
+set(_spfft_aot_enabled OFF)
 if(SPFFT_GPU AND SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
-  include(SpFFTGpuProfiles)
-  spfft_gpu_aot_profile_groups(
+  set(_spfft_aot_enabled ON)
+  spfft_gpu_resolve_aot_profiles(
     "${SPFFT_ROCM}"
-    "${PROJECT_SOURCE_DIR}/src/spfft/gpu/tuning/profiles.hpp"
     SPFFT_GPU_AOT_PROFILES
     SPFFT_GPU_AOT_PROFILE_ARCHS
-    SPFFT_GPU_AOT_VENDOR_PROFILE_COUNT
   )
-  foreach(_idx IN LISTS SPFFT_GPU_AOT_PROFILES)
-    if(_idx LESS 0)
-      string(APPEND SPFFT_GPU_AOT_GROUP_MACROS "X(-1, aot_all) ")
-    else()
-      string(APPEND SPFFT_GPU_AOT_GROUP_MACROS "X(${_idx}, aot_p${_idx}) ")
-    endif()
-  endforeach()
-  unset(_idx)
 endif()
+spfft_gpu_generate_profile_headers(
+  "${PROJECT_BINARY_DIR}/src"
+  "${_spfft_aot_enabled}"
+  "${SPFFT_ROCM}"
+  "${SPFFT_GPU_AOT_PROFILES}"
+)
+unset(_spfft_aot_enabled)
 
 include(GNUInstallDirs)
 

@@ -2,38 +2,39 @@
 
 #pragma once
 
+#include <string_view>
+
 #include "spfft/gpu/fft_aot_lengths.hpp"
-#include "spfft/gpu/tuning/defaults.hpp"
+#include "spfft/gpu/tuning/types.hpp"
 
 namespace spfft::detail::gpu_fft {
 
-// The precompiled single-block kernel (gpu/fft_aot_*.cu) of a pass along axis of length n with
-// the given parameters, available on the active device, or nullptr. profile_index is the active
-// device's catalog_profile_index(). band: zero band specialization of the backward C2C x pass
-// (see stockham). real: R2C pass with real input or output (x, and z backward); for x, n is
-// the real length.
-[[nodiscard]] const void* precompiled(int profile_index, int axis, int n, int band, bool fp64,
-                                      bool forward, bool real, const Parameters& params);
+// Identifies a precompiled direct single-block kernel.
+struct DirectKernelKey {
+  int axis;       // 0 = x, 1 = y, 2 = z
+  int n;          // physical length along axis (for packed real x, the full real length)
+  int band;       // backward C2C x zero-band specialization, 0 for general kernel
+  bool fp64;      // true for FP64, false for FP32
+  bool forward;   // true for forward, false for backward
+  bool real;      // R2C pass with real input or output (x, and z backward)
+  bool multiply;  // forward x fused real-space multiplier variant
+  Parameters params;
+};
 
-// Forward x with a real field. Kept in its own translation unit so the extra
-// instantiations do not affect code generation for standalone transforms.
-[[nodiscard]] const void* precompiled_multiply_x(int profile_index, int n, bool fp64, bool real,
-                                                 const Parameters& params);
+// Dispatch table exported by one compiled AOT profile object library.
+struct AotCatalog {
+  std::string_view profile_id;  // profile id (e.g. "sm_90"), or "" for fallback-all builds
+  const void* probe_kernel;     // empty kernel compiled with this catalog's target architectures
+  const void* (*fp32_bwd)(const DirectKernelKey&);
+  const void* (*fp32_fwd)(const DirectKernelKey&);
+  const void* (*fp64_bwd)(const DirectKernelKey&);
+  const void* (*fp64_fwd)(const DirectKernelKey&);
+  const void* (*multiply_x)(const DirectKernelKey&);
+};
 
-#define SPFFT_DECLARE_AOT_GROUP(idx, ns)                                                    \
-  namespace ns {                                                                            \
-  [[nodiscard]] const void* precompiled_fp32_backward(int axis, int n, int band, bool real, \
-                                                      const Parameters& params);            \
-  [[nodiscard]] const void* precompiled_fp32_forward(int axis, int n, int band, bool real,  \
-                                                     const Parameters& params);             \
-  [[nodiscard]] const void* precompiled_fp64_backward(int axis, int n, int band, bool real, \
-                                                      const Parameters& params);            \
-  [[nodiscard]] const void* precompiled_fp64_forward(int axis, int n, int band, bool real,  \
-                                                     const Parameters& params);             \
-  [[nodiscard]] const void* precompiled_multiply_x(int n, bool fp64, bool real,             \
-                                                   const Parameters& params);               \
-  }
-SPFFT_GPU_AOT_FOR_EACH_GROUP(SPFFT_DECLARE_AOT_GROUP)
-#undef SPFFT_DECLARE_AOT_GROUP
+// Look up a precompiled single-block kernel available on device_id, preferring the catalog built
+// for profile_id. Returns nullptr if no runnable precompiled kernel matches key.
+[[nodiscard]] const void* precompiled(std::string_view profile_id, int device_id,
+                                      const DirectKernelKey& key);
 
 }  // namespace spfft::detail::gpu_fft

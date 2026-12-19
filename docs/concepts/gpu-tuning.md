@@ -52,6 +52,7 @@ Use `x` between factors in an ordered list. Specify each setting once.
 | `axis=x`, `axis=y`, `axis=z` | Select one axis. The default is x. |
 | `forward`, `backward` | Apply overrides to one direction. The default is both. The benchmark's `-D` option separately controls which direction it times. |
 | `rtc` | Bypass ahead-of-time (AOT) kernels for the **entire plan**, including the multiply variant. Runtime compilation (RTC) can still reuse a cached specialization. |
+| `profile=<id>` | Select a compiled tuning profile by id (e.g. `profile=cuda_default` or `profile=sm_90`) for the **entire plan**, for direct A/B comparisons on the same device. |
 
 ### Algorithm and decomposition
 
@@ -97,7 +98,8 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
 - Locate the pass by `axis` (0 for x, 1 for y, 2 for z) and `forward` (1 for forward).
   `bytes` counts bytes per complex value, 8 for FP32 and 16 for FP64.
 - Check `target`, `profile`, `algorithm_rule` and `parameter_rule` to see which policies ran.
-  An empty `profile` means no architecture profile matched the device.
+  `profile` names the active profile id (such as `sm_90`, `gfx942`, `cuda_default`, `rocm_wave64`
+  or `rocm_wave32`).
   `n` is the physical length, `fft` the logical length after real packing, `length` the
   direct or convolution length, and `stage` the length of this kernel's tile.
 - Inspect `threads`, `batch`, `order`, `outer`, `paired` and `stride`. Stride counts complex
@@ -229,32 +231,35 @@ that every pass of the group timed. It prints an entry if the choice gains at le
 
 ## Add a persistent architecture rule
 
-The planner combines two layers:
+The planner separates generic formulas from self-contained architecture profiles:
 
-- The **baseline** in `src/spfft/gpu/tuning/defaults.hpp` applies to every device of a backend.
-  It derives thread counts and lines per block from the radix order and depends only on
-  hardware facts: the warp width, and the vendor's shared-memory banks and cache-line size.
-  Two rules also follow the shape of the pass. On NVIDIA GPUs, a packed real x pass uses at
-  least eight threads per line where the radices allow it. A z pass with few sticks gives
-  more butterflies their own thread, as long as the pass has fewer threads in total than a
-  budget proportional to the number of SMs or CUs: about 90,000 on the 132 SMs of a GH200
-  and 65,000 on the 228 CUs of an MI300A. On NVIDIA GPUs, the z rule skips powers of two and
-  wide first radices (11 or more), which did not gain. On AMD GPUs, a y pass with very few
-  lines, at most 320 threads in total, also gives the butterflies of the next smaller radix
-  their own thread. The NVIDIA rules were measured on a GH200, the AMD rules on an MI300A.
-- An **architecture profile** in `src/spfft/gpu/tuning/profiles.hpp` holds the choices
-  measured on one architecture: algorithm rules, parameter rules and radix orders.
+- The **generic baseline** in `src/spfft/gpu/tuning/baseline.hpp` (with data types in
+  `src/spfft/gpu/tuning/types.hpp`) derives thread counts, shared-memory padding and lines per
+  block purely from a profile's `Policy` struct and radix orders.
+- **Profiles** live in one header per profile under `src/spfft/gpu/tuning/profiles/` and are
+  registered in the single manifest `src/spfft/gpu/tuning/profiles.cmake`.
+  - Backend default profiles (`cuda_default.hpp`, `rocm_wave64.hpp`, `rocm_wave32.hpp`) define
+    the default `Policy` knobs for each backend/wavefront class: warp width, FP64 bank-conflict
+    padding, minimum coalesced row widths, packed real x minimum threads, and few-line thread
+    budgets (about 90,000 threads on the 132 SMs of a GH200 for CUDA; about 64,000 threads on the
+    228 CUs of an MI300A for ROCm z passes, plus a 320-thread fixed budget for ROCm y passes).
+  - Architecture profiles (`sm_90.hpp`, `gfx942.hpp`) inherit their backend default `Policy` (and
+    may override any policy knob without affecting other architectures) and add measured algorithm
+    rules, parameter rules and radix orders.
 
-A device without a profile uses the baseline alone. To tune a new architecture, add a
-`Profile` to `profiles` under its base architecture. For example, `gfx942:sramecc+:xnack-`
-matches `gfx942`. The runtime compiler still receives the full target. Every table of a
-profile may be empty. The `sm_90` algorithm table restricts rules by direction, transform
-kind, precision, length and line count:
+To tune a new architecture, add `src/spfft/gpu/tuning/profiles/<id>.hpp` defining
+`spfft::detail::gpu_fft::profiles::<id>` and register it in `src/spfft/gpu/tuning/profiles.cmake`
+with its match rule (`default`, `exact:<arch>`, `family:<arch>`, or `prefix:<p1,p2,...>`). For
+example, `gfx942:sramecc+:xnack-` matches `family:gfx942`, and `gfx1100` matches `rocm_wave32`
+(`prefix:gfx10,gfx11,gfx12`). The runtime compiler still receives the full target. Every table of
+a profile may be empty. Editing an existing profile header recompiles only that profile's AOT
+object library and the host planner without reconfiguring CMake. The `sm_90` algorithm table
+restricts rules by direction, transform kind, precision, length and line count:
 
-```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
+```{literalinclude} ../../src/spfft/gpu/tuning/profiles/sm_90.hpp
 :language: cpp
-:start-at: inline constexpr AlgorithmEntry sm90_algorithms
-:end-before: inline constexpr ParameterEntry sm90_parameters
+:start-at: inline constexpr AlgorithmEntry kSm90Algorithms
+:end-before: inline constexpr ParameterEntry kSm90Parameters
 ```
 
 Each table is searched in order and the first matching entry wins, so put narrow entries
@@ -302,10 +307,10 @@ radix orders instead. A profile has two tables:
 - `orders` apply everywhere, including convolution tiles and the planner's cost estimates
   for padding. The `gfx942` profile uses this table for three lengths:
 
-```{literalinclude} ../../src/spfft/gpu/tuning/profiles.hpp
+```{literalinclude} ../../src/spfft/gpu/tuning/profiles/gfx942.hpp
 :language: cpp
-:start-at: inline constexpr RadixOrder gfx942_orders
-:end-before: // Radix orders for direct FFTs
+:start-at: inline constexpr RadixOrder kGfx942Orders
+:end-before: inline constexpr Profile gfx942
 ```
 
 ### Precompiled kernels

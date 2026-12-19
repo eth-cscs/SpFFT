@@ -1,88 +1,71 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "spfft/gpu/fft_aot.hpp"
+
+#if SPFFT_GPU_AOT_LENGTHS_COUNT > 0
+#include <map>
+#include <mutex>
+#include <utility>
+
+#include "spfft/gpu/fft_aot_catalogs.hpp"
 #include "spfft/gpu/fft_rtc.hpp"
+#endif
 
 namespace spfft::detail::gpu_fft {
 
 #if SPFFT_GPU_AOT_LENGTHS_COUNT == 0
 
-const void* precompiled(int, int, int, int, bool, bool, bool, const Parameters&) { return nullptr; }
-
-const void* precompiled_multiply_x(int, int, bool, bool, const Parameters&) { return nullptr; }
+const void* precompiled(std::string_view, int, const DirectKernelKey&) { return nullptr; }
 
 #else
 
 namespace {
 
-struct AotGroup {
-  int profile;
-  const void* (*fp32_bwd)(int, int, int, bool, const Parameters&);
-  const void* (*fp32_fwd)(int, int, int, bool, const Parameters&);
-  const void* (*fp64_bwd)(int, int, int, bool, const Parameters&);
-  const void* (*fp64_fwd)(int, int, int, bool, const Parameters&);
-  const void* (*multiply_x)(int, bool, bool, const Parameters&);
-};
-
-#define SPFFT_AOT_GROUP_ENTRY(idx, ns) \
-  {idx,                                \
-   ns::precompiled_fp32_backward,      \
-   ns::precompiled_fp32_forward,       \
-   ns::precompiled_fp64_backward,      \
-   ns::precompiled_fp64_forward,       \
-   ns::precompiled_multiply_x},
-
-constexpr AotGroup kAotGroups[] = {SPFFT_GPU_AOT_FOR_EACH_GROUP(SPFFT_AOT_GROUP_ENTRY)};
-
-#undef SPFFT_AOT_GROUP_ENTRY
-
-const void* lookup(const AotGroup& g, int axis, int n, int band, bool fp64, bool forward, bool real,
-                   const Parameters& params) {
-  if (fp64) {
-    return forward ? g.fp64_fwd(axis, n, band, real, params)
-                   : g.fp64_bwd(axis, n, band, real, params);
+// All kernels in an AotCatalog are compiled with the same target architectures, so device
+// compatibility is cached once per (device_id, catalog) via probe_kernel.
+bool catalog_available(const AotCatalog& cat, int device_id) {
+  static std::mutex mutex;
+  static std::map<std::pair<int, const AotCatalog*>, bool> cache;
+  const std::pair<int, const AotCatalog*> key{device_id, &cat};
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (const auto it = cache.find(key); it != cache.end()) {
+      return it->second;
+    }
   }
-  return forward ? g.fp32_fwd(axis, n, band, real, params)
-                 : g.fp32_bwd(axis, n, band, real, params);
+  const bool ok = cat.probe_kernel && precompiled_available(cat.probe_kernel);
+  std::lock_guard<std::mutex> lock(mutex);
+  cache.emplace(key, ok);
+  return ok;
+}
+
+const void* lookup(const AotCatalog& cat, const DirectKernelKey& key) {
+  if (key.multiply) {
+    return key.axis == 0 && key.forward ? cat.multiply_x(key) : nullptr;
+  }
+  if (key.fp64) {
+    return key.forward ? cat.fp64_fwd(key) : cat.fp64_bwd(key);
+  }
+  return key.forward ? cat.fp32_fwd(key) : cat.fp32_bwd(key);
 }
 
 }  // namespace
 
-const void* precompiled(int profile_index, int axis, int n, int band, bool fp64, bool forward,
-                        bool real, const Parameters& params) {
-  // Prefer the group built for the active device's profile (or an all-profiles group).
-  for (const auto& g : kAotGroups) {
-    if (g.profile == profile_index || g.profile < 0) {
-      if (const void* fn = lookup(g, axis, n, band, fp64, forward, real, params);
-          fn && precompiled_available(fn)) {
+const void* precompiled(std::string_view profile_id, int device_id, const DirectKernelKey& key) {
+  // Prefer the catalog built for the active profile (or a fallback-all catalog).
+  for (const AotCatalog* cat : kAotCatalogs) {
+    if ((cat->profile_id == profile_id || cat->profile_id.empty()) &&
+        catalog_available(*cat, device_id)) {
+      if (const void* fn = lookup(*cat, key)) {
         return fn;
       }
     }
   }
-  // Fall back to any other group whose image can run on the active device (e.g. PTX JIT).
-  for (const auto& g : kAotGroups) {
-    if (g.profile != profile_index && g.profile >= 0) {
-      if (const void* fn = lookup(g, axis, n, band, fp64, forward, real, params);
-          fn && precompiled_available(fn)) {
-        return fn;
-      }
-    }
-  }
-  return nullptr;
-}
-
-const void* precompiled_multiply_x(int profile_index, int n, bool fp64, bool real,
-                                   const Parameters& params) {
-  for (const auto& g : kAotGroups) {
-    if (g.profile == profile_index || g.profile < 0) {
-      if (const void* fn = g.multiply_x(n, fp64, real, params); fn && precompiled_available(fn)) {
-        return fn;
-      }
-    }
-  }
-  for (const auto& g : kAotGroups) {
-    if (g.profile != profile_index && g.profile >= 0) {
-      if (const void* fn = g.multiply_x(n, fp64, real, params); fn && precompiled_available(fn)) {
+  // Fall back to any other catalog runnable on this device (e.g. PTX JIT across profiles).
+  for (const AotCatalog* cat : kAotCatalogs) {
+    if (cat->profile_id != profile_id && !cat->profile_id.empty() &&
+        catalog_available(*cat, device_id)) {
+      if (const void* fn = lookup(*cat, key)) {
         return fn;
       }
     }

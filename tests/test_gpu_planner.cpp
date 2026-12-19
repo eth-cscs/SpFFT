@@ -85,6 +85,14 @@ TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
   EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 8);
   y.lines = 41;
   EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 4);
+
+  // AMD y-pass few-line options exceeding the fixed thread budget (320) are omitted from the
+  // catalog and never selected.
+  const Traits amd_traits{64, true};
+  for (int n : {972, 1024}) {
+    const auto p = defaults(1, n, 16, 1, n, amd_traits);
+    EXPECT_EQ(few_line_option(p, 1, n, 0, true), 0) << n;
+  }
 }
 
 TEST(GpuPlanner, ArchitectureFamily) {
@@ -108,12 +116,17 @@ TEST(GpuPlanner, ArchitectureFamily) {
     device.target = target;
     const auto* entry = find_profile(device);
     EXPECT_EQ(entry != nullptr, profiled) << target;
+    EXPECT_EQ(catalog_profile_index(device), profiled ? 1 : 0) << target;
     if (entry) {
       EXPECT_EQ(entry->architecture, "sm_90");
     }
     EXPECT_EQ(select_pass(device, q), profiled ? select_pass(cuda, q) : baseline(cuda, q))
         << target;
   }
+  EXPECT_EQ(catalog_profile_index(amd), 1);
+  auto mi250 = amd;
+  mi250.target = "gfx90a";
+  EXPECT_EQ(catalog_profile_index(mi250), 0);
 }
 
 // Every table entry must be reachable and must plan successfully for each pass it matches.
@@ -190,6 +203,7 @@ TEST(GpuPlanner, CatalogCoversPlans) {
   mi250.target = "gfx90a";
   for (const auto& device : {cuda, amd, sm80, mi250}) {
     const Traits backend{device.amd ? 64 : 32, device.amd};
+    const Profile* profile = catalog_profile(device.amd, catalog_profile_index(device));
     for (int n : aot_lengths)
       for (int axis : {0, 1, 2})
         for (int bytes : {8, 16})
@@ -201,16 +215,16 @@ TEST(GpuPlanner, CatalogCoversPlans) {
                 const bool real_kernel = real && (axis == 0 || (axis == 2 && !forward));
                 if (s.multi || s.algorithm.length != s.n || (real_kernel && axis == 0 && !s.packed))
                   continue;
-                // A complex kernel serves the passes of both kinds of plan.
+                // Only complex y and forward z kernels serve both C2C and R2C plans.
+                const bool shared_r2c = !real_kernel && (axis == 1 || (axis == 2 && forward));
                 bool found = false;
                 for (bool plan_real : {false, true}) {
-                  if (real_kernel && !plan_real) continue;
+                  if (real_kernel ? !plan_real : (!shared_r2c && plan_real)) continue;
                   auto c = q;
                   c.real = plan_real;
-                  for (int i = 0; i < catalog_profiles(device.amd); ++i)
-                    for (int v = 0; v < catalog_variants; ++v)
-                      found |= catalog_parameters(catalog_profile(device.amd, i), backend, c, s.n,
-                                                  v) == s.stages.front().params;
+                  for (int v = 0; v < 1 + line_thread_options(axis, device.amd); ++v)
+                    found |=
+                        catalog_parameters(profile, backend, c, s.n, v) == s.stages.front().params;
                 }
                 EXPECT_TRUE(found)
                     << device.target << " n=" << n << " axis=" << axis << " bytes=" << bytes

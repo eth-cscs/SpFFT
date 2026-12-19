@@ -186,10 +186,10 @@ int few_line_threads(const DeviceLimits& dev, const PassRequest& q, const Select
   if (s.multi || s.algorithm.length != s.n) return 0;
   long long budget = 0;
   if (q.axis == 2) {
-    budget = dev.amd ? 64LL * 1024 * dev.multiprocessors / 228
-                     : 90LL * 1024 * dev.multiprocessors / 132;
+    budget =
+        dev.amd ? 64LL * 1024 * dev.multiprocessors / 228 : 90LL * 1024 * dev.multiprocessors / 132;
   } else if (q.axis == 1 && dev.amd) {
-    budget = 320;
+    budget = amd_y_thread_budget;
   }
   int best = 0;
   for (int k = 0; k < line_thread_options(q.axis, dev.amd); ++k) {
@@ -253,6 +253,19 @@ std::string config_expression(const Parameters& p) {
   return "spfft::detail::gpu_fft::Config<" + std::to_string(p.threads) + "," +
          std::to_string(p.batch) + "," + std::to_string(p.stride) + "," +
          order_expression(p.order) + "," + order_expression(p.outer) + ">,";
+}
+
+int catalog_profile_index(const DeviceLimits& device) {
+  const auto* target = find_profile(device);
+  if (!target) return 0;
+  int index = 0;
+  for (const auto& p : profiles) {
+    if (amd_architecture(p.architecture) == device.amd) {
+      ++index;
+      if (&p == target) return index;
+    }
+  }
+  return 0;
 }
 
 Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tuning* tuning) {

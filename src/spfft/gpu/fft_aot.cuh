@@ -5,7 +5,9 @@
 // Single-block kernels of gpu/fft_kernels.cuh compiled ahead of time for common lengths. Plans
 // with only these lengths need no runtime compilation. Configure SPFFT_GPU_AOT_LENGTHS to change
 // the precompiled direct Stockham lengths. The gpu/fft_aot_*.cu sources instantiate the kernels of
-// one precision and direction each, so that they compile in parallel.
+// one precision and direction each, so that they compile in parallel, and CMake compiles each
+// active architecture profile into its own namespace and kernel tag for only the architectures
+// that select that profile.
 
 // nvcc includes the CUDA runtime header implicitly; HIP compilers do not. fft_kernels.cuh itself
 // stays free of runtime headers for runtime compilation.
@@ -21,25 +23,59 @@
 #include "spfft/gpu/fft_kernels.cuh"
 #include "spfft/gpu/tuning/profiles.hpp"
 
-namespace spfft::detail::gpu_fft::aot {
+#ifndef SPFFT_AOT_PROFILE_INDEX
+#define SPFFT_AOT_PROFILE_INDEX -1
+#endif
+
+#ifndef SPFFT_AOT_NS
+#define SPFFT_AOT_NS aot_all
+#endif
+
+namespace spfft::detail::gpu_fft::SPFFT_AOT_NS::detail {
+
+#if SPFFT_GPU_AOT_VENDOR_PROFILE_COUNT > 0
+static_assert(SPFFT_GPU_AOT_VENDOR_PROFILE_COUNT == catalog_profiles(aot_backend.amd),
+              "CMake GPU profile count does not match profiles.hpp");
+#endif
+
+#if SPFFT_AOT_PROFILE_INDEX >= 0
+static_assert(SPFFT_AOT_PROFILE_INDEX < catalog_profiles(aot_backend.amd),
+              "SPFFT_AOT_PROFILE_INDEX out of range");
+inline constexpr int aot_profile_count = 1;
+inline constexpr int aot_kernel_tag = SPFFT_AOT_PROFILE_INDEX;
+constexpr int aot_profile_id(int) { return SPFFT_AOT_PROFILE_INDEX; }
+#else
+inline constexpr int aot_profile_count = catalog_profiles(aot_backend.amd);
+inline constexpr int aot_kernel_tag = 0;
+constexpr int aot_profile_id(int index) { return index; }
+#endif
+
+// Only complex y and forward z kernels serve both C2C and R2C plans. x kernels and backward z
+// kernels have separate C2C (IsReal = false) and R2C (IsReal = true) instantiations.
+template <int Axis, bool Forward, bool IsReal>
+inline constexpr bool shared_with_r2c = !IsReal && (Axis == 1 || (Axis == 2 && Forward));
+
+template <int Axis, bool Forward, bool IsReal>
+inline constexpr int catalog_plan_kinds = shared_with_r2c<Axis, Forward, IsReal> ? 2 : 1;
 
 // z kernels, and on AMD GPUs y kernels, have variants for passes with few lines.
-template <int Axis>
+template <int Axis, bool Forward, bool IsReal>
 inline constexpr int catalog_entries =
-    2 * catalog_profiles(aot_backend.amd) * (1 + line_thread_options(Axis, aot_backend.amd));
+    catalog_plan_kinds<Axis, Forward, IsReal> * aot_profile_count *
+    (1 + line_thread_options(Axis, aot_backend.amd));
 
-// Configuration I of a pass of physical length N: in a C2C (even I) or R2C plan (odd I), of
-// catalog profile I / 2 % profiles and variant I / 2 / profiles (see catalog_parameters). The
-// y pass and forward z pass of an R2C plan use complex kernels, so both kinds of plan can select
-// them.
+// Configuration I of a pass of physical length N: over the applicable plan kinds (C2C / R2C),
+// active profile(s), and few-line thread variants (see catalog_parameters).
 template <class C, int Axis, int N, bool Forward, bool IsReal, int I>
 struct Catalog {
   static constexpr int tile = IsReal && Axis == 0 && N >= 4 && N % 2 == 0 ? N / 2 : N;
-  static constexpr int profiles = catalog_profiles(aot_backend.amd);
+  static constexpr int kinds = catalog_plan_kinds<Axis, Forward, IsReal>;
+  static constexpr bool req_real = IsReal || (shared_with_r2c<Axis, Forward, IsReal> && I % 2 == 1);
+  static constexpr int profile = aot_profile_id(I / kinds % aot_profile_count);
+  static constexpr int variant = I / kinds / aot_profile_count;
   static constexpr Parameters p = catalog_parameters(
-      catalog_profile(aot_backend.amd, I / 2 % profiles), aot_backend,
-      PassRequest{Axis, N, int(sizeof(C)), 0, 0, 0, IsReal || I % 2 == 1, Forward}, tile,
-      I / 2 / profiles);
+      catalog_profile(aot_backend.amd, profile), aot_backend,
+      PassRequest{Axis, N, int(sizeof(C)), 0, 0, 0, req_real, Forward}, tile, variant);
   template <int... J>
   static auto make(std::integer_sequence<int, J...>)
       -> Config<p.threads, p.batch, p.stride, Order<p.order.radix[J]...>>;
@@ -48,13 +84,13 @@ struct Catalog {
 
 template <class Spec, class C, int Axis, int N, bool Forward>
 const void* specialized(int band) {
-  auto fn = stockham<Spec, C, Axis, N, 0, Forward>;
+  auto fn = stockham<Spec, C, Axis, N, 0, Forward, false, false, aot_kernel_tag>;
   if constexpr (!Forward && Axis == 0 && N >= 64) {
     if (band == 1) {
-      fn = stockham<Spec, C, Axis, N, 1, Forward>;
+      fn = stockham<Spec, C, Axis, N, 1, Forward, false, false, aot_kernel_tag>;
     }
     if (band == 2) {
-      fn = stockham<Spec, C, Axis, N, 2, Forward>;
+      fn = stockham<Spec, C, Axis, N, 2, Forward, false, false, aot_kernel_tag>;
     }
   }
   return reinterpret_cast<const void*>(fn);
@@ -63,9 +99,10 @@ const void* specialized(int band) {
 template <class Spec, class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply>
 const void* kernel(int band) {
   if constexpr (IsReal && Axis == 0 && N >= 4 && N % 2 == 0) {
-    return reinterpret_cast<const void*>(real_x<Spec, C, N / 2, Forward, Multiply>);
+    return reinterpret_cast<const void*>(real_x<Spec, C, N / 2, Forward, Multiply, aot_kernel_tag>);
   } else if constexpr (IsReal || Multiply) {
-    return reinterpret_cast<const void*>(stockham<Spec, C, Axis, N, 0, Forward, IsReal, Multiply>);
+    return reinterpret_cast<const void*>(
+        stockham<Spec, C, Axis, N, 0, Forward, IsReal, Multiply, aot_kernel_tag>);
   } else {
     return specialized<Spec, C, Axis, N, Forward>(band);
   }
@@ -75,7 +112,7 @@ const void* kernel(int band) {
 // configurations instantiate the same kernel.
 template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply, int I = 0>
 const void* select_kernel(int band, const Parameters& params) {
-  if constexpr (I == catalog_entries<Axis>) {
+  if constexpr (I == catalog_entries<Axis, Forward, IsReal>) {
     return nullptr;
   } else {
     using Entry = Catalog<C, Axis, N, Forward, IsReal, I>;
@@ -134,4 +171,4 @@ const void* select(int axis, int n, int band, bool real, const Parameters& param
   return select_axis<C, Forward>(axis, n, band, params);
 }
 
-}  // namespace spfft::detail::gpu_fft::aot
+}  // namespace spfft::detail::gpu_fft::SPFFT_AOT_NS::detail

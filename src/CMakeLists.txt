@@ -111,8 +111,8 @@ if(SPFFT_GPU)
         "${PROJECT_SOURCE_DIR}/include/spfft/spfft_gpu.h"
   )
 
-  # Sources that use the GPU runtime, the GPU kernels or runtime compilation. They form a separate
-  # object library, so only they see the CUDA/HIP headers. Host sources reach the GPU backend
+  # Sources that use the GPU runtime, the GPU kernels or runtime compilation. They form separate
+  # object libraries, so only they see the CUDA/HIP headers. Host sources reach the GPU backend
   # through gpu/engine.hpp and gpu/memory.hpp, which include no GPU runtime headers.
   add_library(spfft_gpu OBJECT
     spfft/gpu/engine.cpp
@@ -122,17 +122,6 @@ if(SPFFT_GPU)
     spfft/gpu/fft_rtc.cpp
     spfft/gpu/memory.cpp
   )
-  # The precompiled FFT kernels, one source per precision and direction to compile in parallel.
-  if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
-    set(_spfft_aot_sources
-      spfft/gpu/fft_aot_fp32_backward.cu
-      spfft/gpu/fft_aot_fp32_forward.cu
-      spfft/gpu/fft_aot_fp64_backward.cu
-      spfft/gpu/fft_aot_fp64_forward.cu
-      spfft/gpu/fft_aot_multiply.cu
-    )
-    target_sources(spfft_gpu PRIVATE ${_spfft_aot_sources})
-  endif()
   # The kernel sources, compiled at runtime for the lengths without precompiled kernels.
   spfft_embed_source(sincos_turns_source spfft/sincos_turns.hpp)
   spfft_embed_source(fft_common_source spfft/gpu/fft_common.hpp)
@@ -140,8 +129,6 @@ if(SPFFT_GPU)
   spfft_embed_source(fft_multi_source spfft/gpu/fft_multi.cuh)
   set_target_properties(spfft_gpu PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    CUDA_VISIBILITY_PRESET hidden
-    HIP_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
   )
   if(SPFFT_IS_STATIC)
@@ -162,27 +149,8 @@ if(SPFFT_GPU)
     target_link_libraries(spfft_gpu PRIVATE MPI::MPI_CXX)
   endif()
   if(SPFFT_CUDA)
-    if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
-      set_target_properties(spfft_gpu PROPERTIES
-        CUDA_STANDARD 20
-        CUDA_STANDARD_REQUIRED ON
-        CUDA_EXTENSIONS OFF
-      )
-      # Uncompressed device code: the first plan does not decompress all precompiled kernels.
-      if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.4)
-        set_source_files_properties(${_spfft_aot_sources} PROPERTIES COMPILE_OPTIONS "--no-compress")
-      endif()
-    endif()
     set(_spfft_gpu_libs CUDA::cudart CUDA::cuda_driver CUDA::nvrtc)
   elseif(SPFFT_ROCM)
-    if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
-      set_source_files_properties(${_spfft_aot_sources} PROPERTIES LANGUAGE HIP)
-      set_target_properties(spfft_gpu PROPERTIES
-        HIP_STANDARD 20
-        HIP_STANDARD_REQUIRED ON
-        HIP_EXTENSIONS OFF
-      )
-    endif()
     set(_spfft_gpu_libs hip::host hiprtc::hiprtc)
   endif()
   target_link_libraries(spfft_gpu PRIVATE ${_spfft_gpu_libs})
@@ -192,6 +160,93 @@ if(SPFFT_GPU)
   # the export set. The GPU libraries are link-only for spfft, so host sources don't get their
   # include directories.
   target_sources(spfft PRIVATE $<TARGET_OBJECTS:spfft_gpu>)
+
+  # The precompiled FFT kernels, one source per precision and direction to compile in parallel,
+  # grouped by active architecture profile so each target architecture compiles only its own
+  # profile.
+  if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
+    set(_spfft_aot_sources
+      spfft/gpu/fft_aot_fp32_backward.cu
+      spfft/gpu/fft_aot_fp32_forward.cu
+      spfft/gpu/fft_aot_fp64_backward.cu
+      spfft/gpu/fft_aot_fp64_forward.cu
+      spfft/gpu/fft_aot_multiply.cu
+    )
+    if(SPFFT_CUDA)
+      # Uncompressed device code: the first plan does not decompress all precompiled kernels.
+      if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.4)
+        set_source_files_properties(${_spfft_aot_sources} PROPERTIES COMPILE_OPTIONS "--no-compress")
+      endif()
+    elseif(SPFFT_ROCM)
+      set_source_files_properties(${_spfft_aot_sources} PROPERTIES LANGUAGE HIP)
+    endif()
+
+    foreach(_idx IN LISTS SPFFT_GPU_AOT_PROFILES)
+      if(_idx LESS 0)
+        set(_aot_ns aot_all)
+        set(_aot_target spfft_gpu_aot_all)
+      else()
+        set(_aot_ns aot_p${_idx})
+        set(_aot_target spfft_gpu_aot_p${_idx})
+      endif()
+      add_library(${_aot_target} OBJECT ${_spfft_aot_sources})
+      set_target_properties(${_aot_target} PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        CUDA_VISIBILITY_PRESET hidden
+        HIP_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+      )
+      if(SPFFT_IS_STATIC)
+        target_compile_definitions(${_aot_target} PRIVATE SPFFT_STATIC_DEFINE)
+      else()
+        set_target_properties(${_aot_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_compile_definitions(${_aot_target} PRIVATE spfft_EXPORTS)
+      endif()
+      target_compile_definitions(${_aot_target}
+        PRIVATE
+          SPFFT_AOT_PROFILE_INDEX=${_idx}
+          SPFFT_AOT_NS=${_aot_ns}
+      )
+      target_compile_features(${_aot_target} PRIVATE cxx_std_20)
+      target_include_directories(${_aot_target}
+        PRIVATE
+          "${PROJECT_SOURCE_DIR}/include"
+          "${PROJECT_BINARY_DIR}/include"
+          "${PROJECT_SOURCE_DIR}/src"
+          "${PROJECT_BINARY_DIR}/src"
+      )
+      if(SPFFT_CUDA)
+        set_target_properties(${_aot_target} PROPERTIES
+          CUDA_STANDARD 20
+          CUDA_STANDARD_REQUIRED ON
+          CUDA_EXTENSIONS OFF
+        )
+        if(NOT _idx LESS 0)
+          set_target_properties(${_aot_target} PROPERTIES
+            CUDA_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_idx}}"
+          )
+        endif()
+      elseif(SPFFT_ROCM)
+        set_target_properties(${_aot_target} PROPERTIES
+          HIP_STANDARD 20
+          HIP_STANDARD_REQUIRED ON
+          HIP_EXTENSIONS OFF
+        )
+        if(NOT _idx LESS 0)
+          set_target_properties(${_aot_target} PROPERTIES
+            HIP_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_idx}}"
+          )
+        endif()
+      endif()
+      target_link_libraries(${_aot_target} PRIVATE ${_spfft_gpu_libs})
+      spfft_apply_warnings(${_aot_target})
+      target_sources(spfft PRIVATE $<TARGET_OBJECTS:${_aot_target}>)
+    endforeach()
+    unset(_idx)
+    unset(_aot_ns)
+    unset(_aot_target)
+  endif()
+
   foreach(_lib IN LISTS _spfft_gpu_libs)
     target_link_libraries(spfft PRIVATE $<LINK_ONLY:${_lib}>)
   endforeach()

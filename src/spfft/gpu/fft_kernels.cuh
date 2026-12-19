@@ -611,7 +611,7 @@ __device__ __forceinline__ void stages(F& line) {
 // backward x pass for a known zero band of the frequencies (1: half_band(N) wide on both sides, 2:
 // the typical wave-function band N / 4).
 template <class Spec, class C, int Axis, int N, int Band, bool Forward = false, bool IsReal = false,
-          bool Multiply = false>
+          bool Multiply = false, int Tag = 0>
 __global__ void __launch_bounds__(Spec::threads* Spec::batch)
     stockham(const C* in, C* out, const int* map, const C* roots, Shape s) {
   constexpr int Threads = Spec::threads, Batch = Spec::batch;
@@ -820,7 +820,7 @@ __global__ void __launch_bounds__(Spec::threads* Spec::batch)
 // A length-2H real transform along x through a length-H complex FFT. The real and imaginary
 // lanes carry the even and odd samples. The grid holds only the nonnegative x frequencies, with a
 // separate Nyquist slot when requested.
-template <class Spec, class C, int H, bool Forward, bool Multiply = false>
+template <class Spec, class C, int H, bool Forward, bool Multiply = false, int Tag = 0>
 __global__ void __launch_bounds__(Spec::threads* Spec::batch)
     real_x(const C* in, C* out, const int* map, const C* roots, Shape s) {
   using T = Real<C>;

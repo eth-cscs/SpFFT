@@ -290,18 +290,20 @@ struct Parameters {
 // more), whose stage would leave most threads idle. On AMD GPUs also the first option of y
 // passes, and both kinds of length gained on an MI300A as long as the pass stays small.
 inline constexpr int max_z_thread_options = 4;
+inline constexpr int amd_y_thread_budget = 320;
 constexpr int line_thread_options(int axis, bool amd) {
   return axis == 2 ? max_z_thread_options : axis == 1 && amd ? 1 : 0;
 }
 constexpr int few_line_option(const Parameters& p, int axis, int n, int option, bool amd) {
   if (option >= line_thread_options(axis, amd)) return 0;
   if (!amd && ((n & (n - 1)) == 0 || p.order.radix[0] >= 11)) return 0;
+  const int max_threads = axis == 1 && amd ? amd_y_thread_budget : 1024;
   int previous = p.threads;
   for (int k = 0; k <= option; ++k) {
     int next = 0;
     for (int i = 0; i < p.order.count; ++i) {
       const int count = n / p.order.radix[i];
-      if (count > previous && count <= 1024 && (!next || count < next)) next = count;
+      if (count > previous && count <= max_threads && (!next || count < next)) next = count;
     }
     if (!next) return 0;
     previous = next;

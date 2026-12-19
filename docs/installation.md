@@ -34,6 +34,7 @@ $ ctest --preset cuda
 | Option | Default | Description |
 | --- | --- | --- |
 | `SPFFT_GPU_BACKEND` | `OFF` | GPU backend: `OFF`, `CUDA` or `ROCM`. |
+| `SPFFT_GPU_AOT_LENGTHS` | `32;64;...;1024` | Semicolon-separated direct Stockham FFT lengths (prime factors up to 31) compiled ahead of time for GPU builds. Set to an empty string or `OFF` to compile all GPU kernels at runtime. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
 | `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
@@ -55,8 +56,9 @@ at installed packages via `CMAKE_PREFIX_PATH`, `hwy_ROOT`, or `GTest_ROOT`.
 For CUDA, SpFFT defaults to `CMAKE_CUDA_ARCHITECTURES=native`, targeting the GPUs visible
 during configuration. When building without a GPU or targeting other machines, set the target
 architectures explicitly, for example `-DCMAKE_CUDA_ARCHITECTURES="80;90"`. Each additional
-architecture increases build time and library size because common FFT lengths are compiled
-ahead of time. Other lengths are compiled with NVRTC at plan creation.
+architecture increases build time and library size because the FFT lengths in
+`SPFFT_GPU_AOT_LENGTHS` are compiled ahead of time (set `-DSPFFT_GPU_AOT_LENGTHS=""` or `OFF` to
+disable ahead-of-time compilation). Other lengths are compiled with NVRTC at plan creation.
 
 ## Using SpFFT from CMake
 

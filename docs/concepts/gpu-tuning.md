@@ -310,8 +310,8 @@ radix orders instead. A profile has two tables:
 
 ### Precompiled kernels
 
-SpFFT precompiles direct single-block kernels for the lengths in `aot_lengths`
-(`src/spfft/gpu/fft_aot.hpp`). For each length, the catalog contains the baseline
+SpFFT precompiles direct single-block kernels for the lengths configured in the CMake option
+`SPFFT_GPU_AOT_LENGTHS` (generated into `aot_lengths`). For each length, the catalog contains the baseline
 configuration and the configuration of each profile of the build's backend. z kernels, and
 y kernels in ROCm builds, also come with every thread count that a pass with few lines may
 use. Identical

@@ -45,6 +45,12 @@ option(SPFFT_MULTI_ARCH
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
 
+set(SPFFT_GPU_AOT_LENGTHS
+  "32;64;90;96;120;125;128;144;160;180;192;200;216;240;250;256;270;300;320;360;375;400;512;540;1024"
+  CACHE STRING
+  "Semicolon-separated FFT lengths for ahead-of-time GPU kernel compilation (empty or OFF to disable)"
+)
+
 option(SPFFT_FETCH_DEPS "Download missing dependencies via FetchContent" ON)
 cmake_dependent_option(SPFFT_FETCH_HIGHWAY
   "Download Google Highway v1.4.0 via FetchContent when not found via find_package"
@@ -76,15 +82,58 @@ if(NOT SPFFT_GPU OR NOT SPFFT_MPI)
   set(SPFFT_GPU_DIRECT OFF)
 endif()
 
+# Validate and normalize SPFFT_GPU_AOT_LENGTHS.
+string(TOUPPER "${SPFFT_GPU_AOT_LENGTHS}" _spfft_aot_upper)
+if(_spfft_aot_upper STREQUAL "" OR _spfft_aot_upper STREQUAL "OFF" OR _spfft_aot_upper STREQUAL "NONE")
+  set(_spfft_aot_lengths)
+else()
+  set(_spfft_aot_lengths ${SPFFT_GPU_AOT_LENGTHS})
+  list(REMOVE_DUPLICATES _spfft_aot_lengths)
+  foreach(_n IN LISTS _spfft_aot_lengths)
+    if(NOT _n MATCHES "^[1-9][0-9]*$" OR _n GREATER 2147483647)
+      message(FATAL_ERROR
+        "Invalid entry '${_n}' in SPFFT_GPU_AOT_LENGTHS: expected a semicolon-separated list of positive integers.")
+    endif()
+    set(_rem "${_n}")
+    foreach(_p IN ITEMS 2 3 5 7 11 13 17 19 23 29 31)
+      math(EXPR _mod "${_rem} % ${_p}")
+      while(_mod EQUAL 0)
+        math(EXPR _rem "${_rem} / ${_p}")
+        math(EXPR _mod "${_rem} % ${_p}")
+      endwhile()
+    endforeach()
+    if(NOT _rem EQUAL 1)
+      message(FATAL_ERROR
+        "Invalid entry '${_n}' in SPFFT_GPU_AOT_LENGTHS: only direct Stockham lengths (prime factors up to 31) can be precompiled.")
+    endif()
+  endforeach()
+  unset(_n)
+  unset(_rem)
+  unset(_p)
+  unset(_mod)
+endif()
+unset(_spfft_aot_upper)
+
+list(LENGTH _spfft_aot_lengths SPFFT_GPU_AOT_LENGTHS_COUNT)
+if(SPFFT_GPU_AOT_LENGTHS_COUNT EQUAL 0)
+  set(SPFFT_GPU_AOT_LENGTHS_INIT "{}")
+else()
+  list(JOIN _spfft_aot_lengths ", " _spfft_aot_csv)
+  set(SPFFT_GPU_AOT_LENGTHS_INIT "{{${_spfft_aot_csv}}}")
+  unset(_spfft_aot_csv)
+endif()
+
 if(SPFFT_CUDA)
-  # enable_language(CUDA) initializes CMAKE_CUDA_ARCHITECTURES from the CUDAARCHS environment
-  # variable, which takes precedence over the default below.
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND "$ENV{CUDAARCHS}" STREQUAL "")
-    # Target visible GPUs by default. Each additional architecture requires another copy
-    # of the ahead-of-time FFT kernels for common lengths.
-    set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures")
+  if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0 OR SPFFT_BUILD_BENCHMARKS)
+    # enable_language(CUDA) initializes CMAKE_CUDA_ARCHITECTURES from the CUDAARCHS environment
+    # variable, which takes precedence over the default below.
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND "$ENV{CUDAARCHS}" STREQUAL "")
+      # Target visible GPUs by default. Each additional architecture requires another copy
+      # of the ahead-of-time FFT kernels for common lengths.
+      set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures")
+    endif()
+    enable_language(CUDA)
   endif()
-  enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
   if(CUDAToolkit_VERSION VERSION_LESS 12.8)
     # Older nvcc versions reject the constexpr launch bounds of the FFT kernels in C++20 mode
@@ -94,7 +143,9 @@ if(SPFFT_CUDA)
 endif()
 
 if(SPFFT_ROCM)
-  enable_language(HIP)
+  if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0 OR SPFFT_BUILD_BENCHMARKS)
+    enable_language(HIP)
+  endif()
   find_package(hip CONFIG REQUIRED)
   # Use the package (not a bare library path) so the target can be re-found by the installed
   # SpFFTConfig.cmake for static builds.
@@ -205,6 +256,12 @@ endif()
 configure_file(
   "${PROJECT_SOURCE_DIR}/include/spfft/config.h.in"
   "${PROJECT_BINARY_DIR}/include/spfft/config.h"
+)
+
+configure_file(
+  "${PROJECT_SOURCE_DIR}/src/spfft/gpu/fft_aot_lengths.hpp.in"
+  "${PROJECT_BINARY_DIR}/src/spfft/gpu/fft_aot_lengths.hpp"
+  @ONLY
 )
 
 add_subdirectory(src)

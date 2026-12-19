@@ -123,14 +123,16 @@ if(SPFFT_GPU)
     spfft/gpu/memory.cpp
   )
   # The precompiled FFT kernels, one source per precision and direction to compile in parallel.
-  set(_spfft_aot_sources
-    spfft/gpu/fft_aot_fp32_backward.cu
-    spfft/gpu/fft_aot_fp32_forward.cu
-    spfft/gpu/fft_aot_fp64_backward.cu
-    spfft/gpu/fft_aot_fp64_forward.cu
-    spfft/gpu/fft_aot_multiply.cu
-  )
-  target_sources(spfft_gpu PRIVATE ${_spfft_aot_sources})
+  if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
+    set(_spfft_aot_sources
+      spfft/gpu/fft_aot_fp32_backward.cu
+      spfft/gpu/fft_aot_fp32_forward.cu
+      spfft/gpu/fft_aot_fp64_backward.cu
+      spfft/gpu/fft_aot_fp64_forward.cu
+      spfft/gpu/fft_aot_multiply.cu
+    )
+    target_sources(spfft_gpu PRIVATE ${_spfft_aot_sources})
+  endif()
   # The kernel sources, compiled at runtime for the lengths without precompiled kernels.
   spfft_embed_source(sincos_turns_source spfft/sincos_turns.hpp)
   spfft_embed_source(fft_common_source spfft/gpu/fft_common.hpp)
@@ -154,28 +156,33 @@ if(SPFFT_GPU)
       "${PROJECT_SOURCE_DIR}/include"
       "${PROJECT_BINARY_DIR}/include"
       "${PROJECT_SOURCE_DIR}/src"
+      "${PROJECT_BINARY_DIR}/src"
   )
   if(SPFFT_MPI)
     target_link_libraries(spfft_gpu PRIVATE MPI::MPI_CXX)
   endif()
   if(SPFFT_CUDA)
-    set_target_properties(spfft_gpu PROPERTIES
-      CUDA_STANDARD 20
-      CUDA_STANDARD_REQUIRED ON
-      CUDA_EXTENSIONS OFF
-    )
-    set(_spfft_gpu_libs CUDA::cudart CUDA::cuda_driver CUDA::nvrtc)
-    # Uncompressed device code: the first plan does not decompress all precompiled kernels.
-    if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.4)
-      set_source_files_properties(${_spfft_aot_sources} PROPERTIES COMPILE_OPTIONS "--no-compress")
+    if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
+      set_target_properties(spfft_gpu PROPERTIES
+        CUDA_STANDARD 20
+        CUDA_STANDARD_REQUIRED ON
+        CUDA_EXTENSIONS OFF
+      )
+      # Uncompressed device code: the first plan does not decompress all precompiled kernels.
+      if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.4)
+        set_source_files_properties(${_spfft_aot_sources} PROPERTIES COMPILE_OPTIONS "--no-compress")
+      endif()
     endif()
+    set(_spfft_gpu_libs CUDA::cudart CUDA::cuda_driver CUDA::nvrtc)
   elseif(SPFFT_ROCM)
-    set_source_files_properties(${_spfft_aot_sources} PROPERTIES LANGUAGE HIP)
-    set_target_properties(spfft_gpu PROPERTIES
-      HIP_STANDARD 20
-      HIP_STANDARD_REQUIRED ON
-      HIP_EXTENSIONS OFF
-    )
+    if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
+      set_source_files_properties(${_spfft_aot_sources} PROPERTIES LANGUAGE HIP)
+      set_target_properties(spfft_gpu PROPERTIES
+        HIP_STANDARD 20
+        HIP_STANDARD_REQUIRED ON
+        HIP_EXTENSIONS OFF
+      )
+    endif()
     set(_spfft_gpu_libs hip::host hiprtc::hiprtc)
   endif()
   target_link_libraries(spfft_gpu PRIVATE ${_spfft_gpu_libs})

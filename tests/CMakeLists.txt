@@ -120,7 +120,11 @@ endif()
 
 # The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
 add_executable(test_gpu_planner test_gpu_planner.cpp ../src/spfft/gpu/fft_planner.cpp)
-target_include_directories(test_gpu_planner PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_include_directories(test_gpu_planner
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_BINARY_DIR}/src"
+)
 target_link_libraries(test_gpu_planner PRIVATE SpFFT::spfft GTest::gtest_main)
 spfft_apply_warnings(test_gpu_planner)
 gtest_discover_tests(test_gpu_planner)

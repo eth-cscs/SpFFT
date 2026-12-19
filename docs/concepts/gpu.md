@@ -96,8 +96,9 @@ A length with both small factors and a large prime is split into interleaved Rad
 transforms of the prime length, followed by a Stockham stage over the small factors. A line is
 transformed by one block where it fits in the block's shared memory, and by a sequence of
 multi-block Cooley–Tukey stages through a scratch buffer of a few MiB otherwise (Stockham or
-Bluestein, never Rader). Kernels of common lengths (a selection of the 2, 3, 5-smooth lengths from
-32 to 1024 that plane-wave codes use) are compiled ahead of time; the others are compiled with
+Bluestein, never Rader). Kernels of common lengths (by default, a selection of 2, 3, 5-smooth
+lengths from 32 to 1024 configurable via `SPFFT_GPU_AOT_LENGTHS`) are compiled ahead of time; the
+others are compiled with
 NVRTC or hipRTC when a plan is created, and cached for the lifetime of the process, so later plans
 with the same lengths do not compile again.
 

@@ -2,14 +2,10 @@
 
 #pragma once
 
+#include "spfft/gpu/fft_aot_lengths.hpp"
 #include "spfft/gpu/tuning/defaults.hpp"
 
 namespace spfft::detail::gpu_fft {
-
-// Physical lengths with precompiled direct single-block kernels.
-inline constexpr int aot_lengths[] = {32,  64,  90,  96,  120, 125, 128, 144, 160,
-                                      180, 192, 200, 216, 240, 250, 256, 270, 300,
-                                      320, 360, 375, 400, 512, 540, 1024};
 
 // The precompiled single-block kernel (gpu/fft_aot_*.cu) of a pass along axis of length n with
 // the given parameters, or nullptr. band: zero band specialization of the backward C2C x pass

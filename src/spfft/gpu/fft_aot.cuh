@@ -3,9 +3,9 @@
 #pragma once
 
 // Single-block kernels of gpu/fft_kernels.cuh compiled ahead of time for common lengths. Plans
-// with only these lengths need no runtime compilation. Add a length to aot_lengths
-// (gpu/fft_aot.hpp) to precompile another direct Stockham length. The gpu/fft_aot_*.cu sources
-// instantiate the kernels of one precision and direction each, so that they compile in parallel.
+// with only these lengths need no runtime compilation. Configure SPFFT_GPU_AOT_LENGTHS to change
+// the precompiled direct Stockham lengths. The gpu/fft_aot_*.cu sources instantiate the kernels of
+// one precision and direction each, so that they compile in parallel.
 
 // nvcc includes the CUDA runtime header implicitly; HIP compilers do not. fft_kernels.cuh itself
 // stays free of runtime headers for runtime compilation.
@@ -34,7 +34,7 @@ inline constexpr int catalog_entries =
 // them.
 template <class C, int Axis, int N, bool Forward, bool IsReal, int I>
 struct Catalog {
-  static constexpr int tile = IsReal && Axis == 0 && N % 2 == 0 ? N / 2 : N;
+  static constexpr int tile = IsReal && Axis == 0 && N >= 4 && N % 2 == 0 ? N / 2 : N;
   static constexpr int profiles = catalog_profiles(aot_backend.amd);
   static constexpr Parameters p = catalog_parameters(
       catalog_profile(aot_backend.amd, I / 2 % profiles), aot_backend,
@@ -62,7 +62,7 @@ const void* specialized(int band) {
 
 template <class Spec, class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply>
 const void* kernel(int band) {
-  if constexpr (IsReal && Axis == 0 && N % 2 == 0) {
+  if constexpr (IsReal && Axis == 0 && N >= 4 && N % 2 == 0) {
     return reinterpret_cast<const void*>(real_x<Spec, C, N / 2, Forward, Multiply>);
   } else if constexpr (IsReal || Multiply) {
     return reinterpret_cast<const void*>(stockham<Spec, C, Axis, N, 0, Forward, IsReal, Multiply>);
@@ -88,11 +88,19 @@ const void* select_kernel(int band, const Parameters& params) {
 
 template <class C, int Axis, bool Forward, bool IsReal, bool Multiply, std::size_t... L>
 const void* select_length(int n, int band, const Parameters& params, std::index_sequence<L...>) {
-  const void* fn = nullptr;
-  ((n == aot_lengths[L] &&
-    (fn = select_kernel<C, Axis, aot_lengths[L], Forward, IsReal, Multiply>(band, params), true)) ||
-   ...);
-  return fn;
+  if constexpr (sizeof...(L) == 0) {
+    (void)n;
+    (void)band;
+    (void)params;
+    return nullptr;
+  } else {
+    const void* fn = nullptr;
+    ((n == aot_lengths[L] &&
+      (fn = select_kernel<C, Axis, aot_lengths[L], Forward, IsReal, Multiply>(band, params),
+       true)) ||
+     ...);
+    return fn;
+  }
 }
 
 template <class C, int Axis, bool Forward, bool IsReal, bool Multiply = false>

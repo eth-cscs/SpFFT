@@ -132,6 +132,7 @@ if(SPFFT_GPU)
   )
   target_sources(spfft_gpu PRIVATE ${_spfft_aot_sources})
   # The kernel sources, compiled at runtime for the lengths without precompiled kernels.
+  spfft_embed_source(sincos_turns_source spfft/sincos_turns.hpp)
   spfft_embed_source(fft_common_source spfft/gpu/fft_common.hpp)
   spfft_embed_source(fft_kernels_source spfft/gpu/fft_kernels.cuh)
   spfft_embed_source(fft_multi_source spfft/gpu/fft_multi.cuh)

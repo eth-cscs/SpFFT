@@ -34,6 +34,7 @@ endif()
 
 add_executable(test_local test_local.cpp)
 target_link_libraries(test_local PRIVATE SpFFT::spfft GTest::gtest_main)
+target_include_directories(test_local PRIVATE "${PROJECT_SOURCE_DIR}/src")
 spfft_apply_warnings(test_local)
 gtest_discover_tests(test_local PROPERTIES ${_spfft_gpu_test_properties})
 

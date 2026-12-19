@@ -5,14 +5,14 @@
 #include <spfft/exceptions.hpp>
 #include <spfft/types.hpp>
 
+#include "spfft/sincos_turns.hpp"
+
 #include <algorithm>
-#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <numbers>
 #include <span>
 #include <utility>
 #include <vector>
@@ -246,12 +246,11 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType factor_n, bool
       const std::size_t count = static_cast<std::size_t>((r - 1) * s);
       st.tw_bwd.resize(count * kTwiddleStride<T>);
       st.tw_fwd.resize(count * kTwiddleStride<T>);
-      const double base = 2.0 * std::numbers::pi / static_cast<double>(r * s);
       for (int k = 0; k < s; ++k) {
         for (int p = 1; p < r; ++p) {
-          const double ang = base * static_cast<double>(p) * static_cast<double>(k);
-          const T c = static_cast<T>(std::cos(ang));
-          const T sn = static_cast<T>(std::sin(ang));
+          const auto w = sincos_turns(1LL * p * k, 1LL * r * s);
+          const T c = static_cast<T>(w.c);
+          const T sn = static_cast<T>(w.s);
           const std::size_t idx = (static_cast<std::size_t>(k) * static_cast<std::size_t>(r - 1) +
                                    static_cast<std::size_t>(p - 1)) *
                                   kTwiddleStride<T>;
@@ -281,11 +280,10 @@ inline void execute_stockham_setup_fwd(const std::vector<SimdFftStage<double>>& 
     const std::size_t su = static_cast<std::size_t>(st.s);
     const std::size_t ms = static_cast<std::size_t>(st.m) * su;
     std::complex<double> wr_mat[16][16];
-    const double base = -2.0 * std::numbers::pi / static_cast<double>(r);
     for (int q = 0; q < r; ++q) {
       for (int p = 0; p < r; ++p) {
-        const double ang = base * static_cast<double>(p * q);
-        wr_mat[q][p] = std::complex<double>(std::cos(ang), std::sin(ang));
+        const auto w = sincos_turns(-p * q, r);
+        wr_mat[q][p] = std::complex<double>(w.c, w.s);
       }
     }
     std::complex<double> x[16];
@@ -366,9 +364,9 @@ public:
     for (std::size_t j = 0; j < pu; ++j) {
       const std::uint64_t j2 =
           (static_cast<std::uint64_t>(j) * static_cast<std::uint64_t>(j)) % two_p;
-      const double ang = std::numbers::pi * static_cast<double>(j2) / static_cast<double>(p_);
-      const double cr = std::cos(ang);
-      const double ci = std::sin(ang);
+      const auto w = sincos_turns(static_cast<long long>(j2), static_cast<long long>(two_p));
+      const double cr = w.c;
+      const double ci = w.s;
       chirp_r_[j] = static_cast<T>(cr);
       chirp_i_[j] = static_cast<T>(ci);
       h[j] = std::complex<double>(cr, -ci);
@@ -433,11 +431,10 @@ public:
       const std::size_t half = static_cast<std::size_t>(m_ / 2 + 1);
       tw_bwd_.resize(half * kTwiddleStride<T>);
       tw_fwd_.resize(half * kTwiddleStride<T>);
-      const double base = 2.0 * std::numbers::pi / static_cast<double>(n_);
       for (std::size_t k = 0; k < half; ++k) {
-        const double ang = base * static_cast<double>(k);
-        const T c = static_cast<T>(std::cos(ang));
-        const T sn = static_cast<T>(std::sin(ang));
+        const auto w = sincos_turns(static_cast<long long>(k), static_cast<long long>(n_));
+        const T c = static_cast<T>(w.c);
+        const T sn = static_cast<T>(w.s);
         store_twiddle(tw_bwd_.data() + k * kTwiddleStride<T>, c, sn);
         store_twiddle(tw_fwd_.data() + k * kTwiddleStride<T>, c, -sn);
       }

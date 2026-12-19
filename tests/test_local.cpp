@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 #include <spfft/spfft.hpp>
 
-#include "../src/spfft/gpu/fft_common.hpp"
+#include "spfft/gpu/fft_common.hpp"
 #include "test_util.hpp"
 
 #include <algorithm>

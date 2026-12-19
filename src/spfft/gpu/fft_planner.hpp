@@ -43,6 +43,8 @@ struct Tuning {
   std::function<void(const DeviceLimits&, const PassRequest&, const Selection&, bool)> trace;
 };
 
+Selection select_pass(const DeviceLimits&, const PassRequest&, const Profile&,
+                      const Tuning* = nullptr);
 Selection select_pass(const DeviceLimits&, const PassRequest&, const Tuning* = nullptr);
 std::string config_expression(const Parameters&);
 

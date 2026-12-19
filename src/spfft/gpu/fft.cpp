@@ -483,11 +483,12 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     const std::string precision = fp64 ? "double2" : "float2";
     const std::string direction = forward ? "true" : "false";
     const int lines[] = {dim_y * planes, nx, static_cast<int>(ns)};
+    const auto& profile = gpu_fft::active_profile(limits, ctx.tuning.get());
     for (int a = 0; a < 3; ++a) {
       const int band = a == 0 ? x_band : 0;
       const gpu_fft::PassRequest request{a,   dims[a], int(complex_bytes), lines[a], planes, band,
                                          R2C, forward};
-      selections.push_back(gpu_fft::select_pass(limits, request, ctx.tuning.get()));
+      selections.push_back(gpu_fft::select_pass(limits, request, profile, ctx.tuning.get()));
       const auto& selection = selections.back();
       const auto& plan = selection.algorithm;
       const int n = selection.n;
@@ -564,7 +565,6 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         pass.blocks = static_cast<int>(
             (std::int64_t{pass.transforms(num_lines)} + geometry.batch - 1) / geometry.batch);
         const auto config = gpu_fft::config_expression(geometry);
-        const auto& profile = gpu_fft::active_profile(limits, ctx.tuning.get());
         auto select_kernel = [&](KernelPart& part, bool multiply) {
           // The catalog holds the configurations of the targeted architecture profiles. Other
           // passes (convolved, unpacked even real x, or batch-reduced) use RTC.

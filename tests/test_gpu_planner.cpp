@@ -18,9 +18,10 @@ const DeviceLimits amd{
 
 // The plan using only the backend default profile (no architecture-specific rules).
 Selection baseline(const DeviceLimits& device, const PassRequest& q) {
-  Tuning base;
-  base.profile = device.amd ? (device.warp == 32 ? "rocm_wave32" : "rocm_wave64") : "cuda_default";
-  return select_pass(device, q, &base);
+  const Profile& prof = device.amd
+                            ? (device.warp == 32 ? profiles::rocm_wave32 : profiles::rocm_wave64)
+                            : profiles::cuda_default;
+  return select_pass(device, q, prof);
 }
 
 TEST(GpuPlanner, ArchitectureAndBackendFallback) {
@@ -137,7 +138,16 @@ TEST(GpuPlanner, ProfileOverride) {
   auto sm80 = cuda;
   sm80.target = "sm_80";
   EXPECT_EQ(select_pass(cuda, q, &override_base), select_pass(sm80, q));
+  EXPECT_EQ(select_pass(cuda, q, profiles::cuda_default), select_pass(sm80, q));
   EXPECT_NE(select_pass(cuda, q, &override_base), select_pass(cuda, q));
+
+  // Direct Profile overload also supports synthetic/unregistered profiles for isolated testing.
+  Profile no_bank_pad = profiles::cuda_default;
+  no_bank_pad.id = "custom_no_pad";
+  no_bank_pad.policy.pad_fp64_bank_conflicts = false;
+  const PassRequest q96{0, 96, 16, 4096, 64, 0, false, true};
+  EXPECT_GT(select_pass(cuda, q96, profiles::cuda_default).stages.front().params.stride, 96);
+  EXPECT_EQ(select_pass(cuda, q96, no_bank_pad).stages.front().params.stride, 96);
 
   Tuning unknown;
   unknown.profile = "does_not_exist";

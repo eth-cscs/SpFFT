@@ -272,10 +272,10 @@ std::string config_expression(const Parameters& p) {
          order_expression(p.order) + "," + order_expression(p.outer) + ">,";
 }
 
-Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tuning* tuning) {
+Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profile& profile,
+                      const Tuning* tuning) {
   require(q.n > 0 && q.axis >= 0 && q.axis < 3 && (q.bytes == 8 || q.bytes == 16) && q.lines >= 0 &&
           q.planes >= 0);
-  const Profile& profile = active_profile(dev, tuning);
   const auto rule =
       tuning && tuning->algorithm ? tuning->algorithm(dev, q) : algorithm_rule(profile, dev, q);
   require(rule.method != Method::Full || (q.real && q.axis == 0));
@@ -349,5 +349,9 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tunin
     require(blocks <= dev.grid_x && blocks * batch <= 1LL + INT_MAX);
   }
   return result;
+}
+
+Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Tuning* tuning) {
+  return select_pass(dev, q, active_profile(dev, tuning), tuning);
 }
 }  // namespace spfft::detail::gpu_fft

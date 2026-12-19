@@ -23,7 +23,8 @@ const void* precompiled_multiply_x(const DirectKernelKey& key) {
 
 const AotCatalog& catalog() noexcept {
   static const AotCatalog kCatalog{
-      SPFFT_AOT_PROFILE_ID_STR,  reinterpret_cast<const void*>(detail::probe_kernel),
+      SPFFT_AOT_PROFILE_ID_STR,  SPFFT_AOT_NATIVE_TARGETS_STR,
+      reinterpret_cast<const void*>(detail::probe_kernel),
       precompiled_fp32_backward, precompiled_fp32_forward,
       precompiled_fp64_backward, precompiled_fp64_forward,
       precompiled_multiply_x,

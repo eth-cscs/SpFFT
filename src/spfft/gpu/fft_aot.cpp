@@ -21,22 +21,47 @@ const void* precompiled(std::string_view, int, const DirectKernelKey&) { return 
 
 namespace {
 
-// All kernels in an AotCatalog are compiled with the same target architectures, so device
-// compatibility is cached once per (device_id, catalog) via probe_kernel.
-bool catalog_available(const AotCatalog& cat, int device_id) {
-  static std::mutex mutex;
-  static std::map<std::pair<int, const AotCatalog*>, bool> cache;
-  const std::pair<int, const AotCatalog*> key{device_id, &cat};
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (const auto it = cache.find(key); it != cache.end()) {
-      return it->second;
+// One boolean per (device_id, catalog). All kernels in an AotCatalog are compiled with the same
+// target architectures, so the answer holds for every kernel in it.
+class CatalogCache {
+public:
+  template <class Compute>
+  bool get(const AotCatalog& cat, int device_id, Compute&& compute) {
+    const Key key{device_id, &cat};
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (const auto it = values_.find(key); it != values_.end()) {
+        return it->second;
+      }
     }
+    const bool value = compute();
+    std::lock_guard<std::mutex> lock(mutex_);
+    values_.emplace(key, value);
+    return value;
   }
-  const bool ok = cat.probe_kernel && precompiled_available(cat.probe_kernel);
-  std::lock_guard<std::mutex> lock(mutex);
-  cache.emplace(key, ok);
-  return ok;
+
+private:
+  using Key = std::pair<int, const AotCatalog*>;
+  std::mutex mutex_;
+  std::map<Key, bool> values_;
+};
+
+// The probe kernel loads on the device, natively or through PTX JIT.
+bool catalog_available(const AotCatalog& cat, int device_id) {
+  static CatalogCache cache;
+  return cache.get(cat, device_id, [&] {
+    return cat.probe_kernel && precompiled_available(cat.probe_kernel);
+  });
+}
+
+// The catalog has machine code for the device's architecture. Checked before probing, so a
+// catalog without it never triggers PTX JIT or a missing code object error.
+bool catalog_native(const AotCatalog& cat, int device_id) {
+  static CatalogCache cache;
+  return cache.get(cat, device_id, [&] {
+    const DeviceLimits device = device_limits(device_id);
+    return has_native_code(cat.native_targets, device.architecture(), device.amd);
+  });
 }
 
 const void* lookup(const AotCatalog& cat, const DirectKernelKey& key) {
@@ -61,10 +86,11 @@ const void* precompiled(std::string_view profile_id, int device_id, const Direct
       }
     }
   }
-  // Fall back to any other catalog runnable on this device (e.g. PTX JIT across profiles).
+  // Fall back to another profile's catalog only if it has machine code for this device. Probing
+  // any other catalog would trigger PTX JIT of its module or fail for a missing code object.
   for (const AotCatalog* cat : kAotCatalogs) {
     if (cat->profile_id != profile_id && !cat->profile_id.empty() &&
-        catalog_available(*cat, device_id)) {
+        catalog_native(*cat, device_id) && catalog_available(*cat, device_id)) {
       if (const void* fn = lookup(*cat, key)) {
         return fn;
       }

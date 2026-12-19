@@ -156,6 +156,10 @@ endfunction()
 #   <out_profiles>       List of active profile ids (e.g. "cuda_default;sm_90"), or "all" if the
 #                        target architectures cannot be resolved at configure time.
 #   <out_prefix>_<id>    List of target architecture tokens assigned to profile <id>.
+#   <out_prefix>_<id>_NATIVE
+#                        Comma-separated architectures with machine code (not PTX) in profile <id>,
+#                        e.g. "sm_80,sm_90a" or "gfx942". Runtime uses it to skip catalogs that
+#                        would need PTX JIT or have no code object for the device.
 function(spfft_gpu_resolve_aot_profiles is_rocm out_profiles out_prefix)
   if(is_rocm)
     set(_vendor "ROCM")
@@ -195,10 +199,16 @@ function(spfft_gpu_resolve_aot_profiles is_rocm out_profiles out_prefix)
         set(${out_profiles} "all" PARENT_SCOPE)
         return()
       endif()
+      set(_native "${_base}")
     else()
       string(TOLOWER "${_tok}" _tok_lower)
-      if(_tok_lower MATCHES "^([0-9]+)[a-z]?(-real|-virtual)?$")
+      if(_tok_lower MATCHES "^([0-9]+)([a-z]?)(-real|-virtual)?$")
         set(_base "sm_${CMAKE_MATCH_1}")
+        if(CMAKE_MATCH_3 STREQUAL "-virtual")
+          set(_native "")
+        else()
+          set(_native "sm_${CMAKE_MATCH_1}${CMAKE_MATCH_2}")
+        endif()
       else()
         set(${out_profiles} "all" PARENT_SCOPE)
         return()
@@ -209,6 +219,9 @@ function(spfft_gpu_resolve_aot_profiles is_rocm out_profiles out_prefix)
       list(APPEND _active "${_id}")
     endif()
     list(APPEND _group_${_id} "${_tok}")
+    if(NOT _native STREQUAL "" AND NOT _native IN_LIST _native_${_id})
+      list(APPEND _native_${_id} "${_native}")
+    endif()
   endforeach()
 
   list(LENGTH _active _active_len)
@@ -221,6 +234,8 @@ function(spfft_gpu_resolve_aot_profiles is_rocm out_profiles out_prefix)
   set(${out_profiles} "${_active}" PARENT_SCOPE)
   foreach(_id IN LISTS _active)
     set(${out_prefix}_${_id} "${_group_${_id}}" PARENT_SCOPE)
+    string(REPLACE ";" "," _native_csv "${_native_${_id}}")
+    set(${out_prefix}_${_id}_NATIVE "${_native_csv}" PARENT_SCOPE)
   endforeach()
 endfunction()
 

@@ -206,6 +206,7 @@ if(SPFFT_GPU)
           PRIVATE
             SPFFT_AOT_ALL_PROFILES=1
             SPFFT_AOT_PROFILE_ID_STR=""
+            SPFFT_AOT_NATIVE_TARGETS_STR=""
         )
       else()
         target_compile_definitions(${_aot_target}
@@ -213,6 +214,7 @@ if(SPFFT_GPU)
             SPFFT_AOT_PROFILE_HEADER="spfft/gpu/tuning/profiles/${_prof}.hpp"
             SPFFT_AOT_PROFILE_SYMBOL=${_prof}
             SPFFT_AOT_PROFILE_ID_STR="${_prof}"
+            SPFFT_AOT_NATIVE_TARGETS_STR="${SPFFT_GPU_AOT_PROFILE_ARCHS_${_prof}_NATIVE}"
         )
       endif()
       target_compile_features(${_aot_target} PRIVATE cxx_std_20)

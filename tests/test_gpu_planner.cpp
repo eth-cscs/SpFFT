@@ -24,6 +24,28 @@ Selection baseline(const DeviceLimits& device, const PassRequest& q) {
   return select_pass(device, q, prof);
 }
 
+TEST(GpuPlanner, NativeCodeMatching) {
+  // CUDA machine code runs on the same major version at an equal or higher minor version.
+  EXPECT_TRUE(has_native_code("sm_80", "sm_80", false));
+  EXPECT_TRUE(has_native_code("sm_80", "sm_86", false));
+  EXPECT_FALSE(has_native_code("sm_86", "sm_80", false));
+  EXPECT_FALSE(has_native_code("sm_80", "sm_90", false));
+  EXPECT_TRUE(has_native_code("sm_100", "sm_103", false));
+  EXPECT_FALSE(has_native_code("sm_90", "sm_100", false));
+  // Arch-specific targets run only on their exact architecture, family targets like plain ones.
+  EXPECT_TRUE(has_native_code("sm_90a", "sm_90", false));
+  EXPECT_FALSE(has_native_code("sm_100a", "sm_103", false));
+  EXPECT_TRUE(has_native_code("sm_100f", "sm_103", false));
+  // Lists, and catalogs with PTX only (empty list).
+  EXPECT_TRUE(has_native_code("sm_70,sm_90", "sm_90", false));
+  EXPECT_FALSE(has_native_code("", "sm_90", false));
+  // ROCm code objects run only on their exact architecture.
+  EXPECT_TRUE(has_native_code("gfx90a,gfx942", "gfx942", true));
+  EXPECT_FALSE(has_native_code("gfx90a", "gfx942", true));
+  EXPECT_FALSE(has_native_code("gfx942", "gfx94", true));
+  EXPECT_FALSE(has_native_code("", "gfx942", true));
+}
+
 TEST(GpuPlanner, ArchitectureAndBackendFallback) {
   EXPECT_EQ(amd.architecture(), "gfx942");
   PassRequest q{0, 314, 16, 4096, 64, 0, false, true};

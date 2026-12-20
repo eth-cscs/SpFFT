@@ -269,9 +269,19 @@ inline constexpr RadixOrder kSm90DirectOrders[] = {
     {90, {3, 5, 6}}, {99, {11, 9}}, {110, {11, 10}},
 };
 
+// A first radix of 17 or more with at most 16 butterflies per line uses one thread per
+// butterfly, e.g. 16 instead of 46 threads for 372 = 31 x 12: up to 2.6x faster backward and 2x
+// forward transforms, FP64 and FP32. Lines shorter than 100 and pairs of a radix of 17 or 19
+// with one of 11 or 13 were up to 30% slower. Radices 11 and 13 gained nothing.
+inline constexpr Policy kSm90Policy = [] {
+  Policy policy = kCudaDefaultPolicy;
+  policy.compact_wide = {.min_radix = 17, .min_length = 100, .min_paired_radix = 23};
+  return policy;
+}();
+
 inline constexpr Profile sm_90{
     .id = "sm_90",
-    .policy = kCudaDefaultPolicy,
+    .policy = kSm90Policy,
     .algorithms = kSm90Algorithms,
     .parameters = kSm90Parameters,
     .orders = {},

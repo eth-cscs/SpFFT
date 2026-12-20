@@ -142,6 +142,17 @@ struct FewLinePolicy {
   int max_first_radix = 31;
 };
 
+// Thread count of direct FFTs that start with a wide butterfly. The wide butterfly sets the
+// register count of every thread, so threads added for the smaller stages idle in the wide stage
+// and reduce the blocks per multiprocessor. A matching length uses one thread per wide butterfly,
+// rounded up to a power of two, if the line has at most 16 of them.
+struct CompactWidePolicy {
+  int min_radix = 0;  // smallest first radix, 0 disables
+  int min_length = 0;
+  // Smallest first radix if the remaining factor has a radix of 11 or more.
+  int min_paired_radix = 0;
+};
+
 // Hardware and heuristic policy for one architecture profile. Every knob is explicit data so
 // profiles can specialize behavior without affecting other architectures.
 struct Policy {
@@ -151,6 +162,7 @@ struct Policy {
   int min_z_row_bytes = 64;
   int min_z_row_elements = 0;
   int packed_real_min_threads = 1;
+  CompactWidePolicy compact_wide{};
   FewLinePolicy few_line{};
 };
 

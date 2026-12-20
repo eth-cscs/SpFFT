@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <span>
 
 #include "spfft/gpu/tuning/types.hpp"
@@ -79,6 +80,15 @@ struct Geometry {
                           radix == 1 && n == transform_length ? profile.direct_orders
                                                               : std::span<const RadixOrder>{});
     const bool rader = n < transform_length;
+    if (const auto& wide = policy.compact_wide; wide.min_radix > 0 && radix == 1 &&
+                                                n == transform_length && n >= wide.min_length &&
+                                                factors.radix[0] >= wide.min_radix) {
+      const int count = n / factors.radix[0];
+      const bool paired = Factors(count).radix[0] >= 11;
+      if (count <= 16 && (!paired || factors.radix[0] >= wide.min_paired_radix)) {
+        threads = std::bit_ceil(static_cast<unsigned>(count));
+      }
+    }
     // The packed real x kernel loads and stores each row in runs of one value per thread before
     // and after the FFT. When policy.packed_real_min_threads > 1, raise threads to the smallest
     // butterfly count meeting that floor (skipping wide first butterflies of radix >= 11).

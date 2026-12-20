@@ -200,6 +200,7 @@ __device__ __forceinline__ void butterfly(C* a) {
 
 struct NoChirp {
   static constexpr int length = 0;
+  static constexpr bool backward_z = false;
 };
 
 // One line of a pass: its sparse or dense input and output, and its slots in the shared tile.
@@ -216,6 +217,7 @@ template <class C, int Axis, int N, int Threads, int Batch, bool SharedInput = f
           bool Multiply = false, class ChirpIO = NoChirp, bool PairRows = false, int Stride = N>
 struct Line {
   static constexpr int length = N;
+  static constexpr bool backward_z = Axis == 2 && !Forward;
   using T = Real<C>;
 
   const C* input;
@@ -515,12 +517,28 @@ struct Line {
     }
   }
 
+  // Backward z: store the sticks of this block from the transposed tile, so that adjacent lanes
+  // write adjacent sticks. Requires a barrier after the tile is written.
+  __device__ void store_transposed() {
+    const int stick = blockIdx.x * Batch + threadIdx.x % Batch;
+#pragma unroll
+    for (int k = 0; k < N; k += Threads) {
+      const int z = threadIdx.x / Batch + k;
+      if (stick < ns && z < N) {
+        store_stick(stick, z, sm[transposed(z, threadIdx.x % Batch)]);
+      }
+    }
+  }
+
   // Stockham autosort stage of radix R. M is the product of the preceding radices. All operands
   // are read into registers before the same shared tile is reused.
   template <int R, int M, int Offset>
   __device__ __forceinline__ void stage() {
     constexpr bool fused = ChirpIO::length != 0;
     constexpr bool transpose_z = Axis == 2 && !Forward && !fused;
+    // The last stage of a fused convolution on a backward z pass also transposes, through the
+    // tile of the outer line (ChirpIO).
+    constexpr bool transpose_chirp = fused && ChirpIO::backward_z && !SharedOutput && M * R == N;
     constexpr int groups = (N / R + Threads - 1) / Threads;
     C v[groups][R];
 #pragma unroll
@@ -557,7 +575,8 @@ struct Line {
       }
     }
     // A stage needs a read barrier only when it reuses its input tile.
-    if constexpr ((SharedInput || M > 1) && (SharedOutput || M * R < N || transpose_z)) {
+    if constexpr ((SharedInput || M > 1) &&
+                  (SharedOutput || M * R < N || transpose_z || transpose_chirp)) {
       __syncthreads();
     }
 #pragma unroll
@@ -567,7 +586,11 @@ struct Line {
 #pragma unroll
         for (int j = 0; j < R; ++j) {
           const int i = (b / M) * M * R + b % M + j * M;
-          if constexpr (fused && !SharedOutput && M * R == N) {
+          if constexpr (transpose_chirp) {
+            if (i < ChirpIO::length) {
+              chirp_io->sm[ChirpIO::transposed(i, lane)] = mul(v[g][j], chirp[i]);
+            }
+          } else if constexpr (fused && !SharedOutput && M * R == N) {
             if (i < ChirpIO::length) chirp_io->store(i, mul(v[g][j], chirp[i]));
           } else if constexpr (SharedOutput) {
             sm[slot(i)] = v[g][j];
@@ -581,19 +604,13 @@ struct Line {
         }
       }
     }
-    if constexpr (SharedOutput || M * R < N || transpose_z) {
+    if constexpr (SharedOutput || M * R < N || transpose_z || transpose_chirp) {
       __syncthreads();
     }
     if constexpr (!SharedOutput && M * R == N && transpose_z) {
-      // Transpose within the block so adjacent lanes write adjacent sticks.
-      const int stick = blockIdx.x * Batch + threadIdx.x % Batch;
-#pragma unroll
-      for (int k = 0; k < N; k += Threads) {
-        const int z = threadIdx.x / Batch + k;
-        if (stick < ns && z < N) {
-          store_stick(stick, z, sm[transposed(z, threadIdx.x % Batch)]);
-        }
-      }
+      store_transposed();
+    } else if constexpr (transpose_chirp) {
+      chirp_io->store_transposed();
     }
   }
 };
@@ -786,12 +803,31 @@ __global__ void __launch_bounds__(Spec::threads* Spec::batch)
     }
     __syncthreads();
     stages<typename Spec::outer, N, P>(outer);
-    for (int i = t; i < N; i += Threads) {
-      io.store(i, sm[outer.slot(i)]);
+    if constexpr (decltype(io)::backward_z) {
+      // Store through the transposed tile, which holds N + D values per line.
+      constexpr int count = (N + Threads - 1) / Threads;
+      C results[count];
+#pragma unroll
+      for (int k = 0; k < count; ++k) {
+        const int i = t + k * Threads;
+        if (i < N) results[k] = sm[outer.slot(i)];
+      }
+      __syncthreads();
+#pragma unroll
+      for (int k = 0; k < count; ++k) {
+        const int i = t + k * Threads;
+        if (i < N) sm[io.transposed(i, lane)] = results[k];
+      }
+      __syncthreads();
+      io.store_transposed();
+    } else {
+      for (int i = t; i < N; i += Threads) {
+        io.store(i, sm[outer.slot(i)]);
+      }
     }
   } else {
-    for (int i = t; i < P; i += Threads) {
-      C v[D];
+    // The D results of index i of the P-point subtransforms: x[i + j P] for j = 0 .. D - 1.
+    auto results = [&](int i, C(&v)[D]) {
 #pragma unroll
       for (int j = 0; j < D; ++j) {
         fft.lane = interleave ? j * Batch + lane : lane * D + j;
@@ -810,7 +846,40 @@ __global__ void __launch_bounds__(Spec::threads* Spec::batch)
       }
 #pragma unroll
       for (int j = 0; j < D; ++j) {
-        io.store(i + j * P, Rader ? v[j] : mul(v[j], kernel[i]));
+        if constexpr (!Rader) v[j] = mul(v[j], kernel[i]);
+      }
+    };
+    if constexpr (decltype(io)::backward_z) {
+      // Hold all results in registers while the tile is still read, then store them through the
+      // transposed tile (N + D values per line for Rader, M >= N for Bluestein).
+      constexpr int count = (P + Threads - 1) / Threads;
+      C v[count][D];
+#pragma unroll
+      for (int k = 0; k < count; ++k) {
+        const int i = t + k * Threads;
+        if (i < P) results(i, v[k]);
+      }
+      __syncthreads();
+#pragma unroll
+      for (int k = 0; k < count; ++k) {
+        const int i = t + k * Threads;
+        if (i < P) {
+#pragma unroll
+          for (int j = 0; j < D; ++j) {
+            sm[io.transposed(i + j * P, lane)] = v[k][j];
+          }
+        }
+      }
+      __syncthreads();
+      io.store_transposed();
+    } else {
+      for (int i = t; i < P; i += Threads) {
+        C v[D];
+        results(i, v);
+#pragma unroll
+        for (int j = 0; j < D; ++j) {
+          io.store(i + j * P, v[j]);
+        }
       }
     }
   }

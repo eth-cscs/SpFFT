@@ -266,9 +266,14 @@ struct Line {
   static constexpr bool paired = PairRows || (IsReal && Axis == 0 && !Forward && N % 2 == 1);
   __device__ void select_rows(int rows) {
     if constexpr (paired) {
-      line *= 2;
-      valid = line < rows;
-      second_row = line + 1 < rows;
+      const int pairs = rows / 2 + rows % 2;
+      valid = line < pairs;
+      if (valid) {
+        line *= 2;
+        second_row = line + 1 < rows;
+      } else {
+        second_row = false;
+      }
     }
   }
 

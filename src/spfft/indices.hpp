@@ -92,9 +92,11 @@ struct LocalStickData {
   const std::int64_t xy_plane_size =
       static_cast<std::int64_t>(dim_y) * static_cast<std::int64_t>(dim_x_freq);
   constexpr std::int64_t kDirectTableMax = 16'777'216;
+  const std::int64_t direct_table_limit = std::min(
+      kDirectTableMax, std::max<std::int64_t>(4096, 16 * static_cast<std::int64_t>(num_elems)));
 
   std::vector<IntType> elem_z(num_elems_sz);
-  if (xy_plane_size <= kDirectTableMax) {
+  if (xy_plane_size <= direct_table_limit) {
     // O(num_elems + dim_x_freq * dim_y) path avoiding O(num_elems log num_elems) sort/search.
     std::vector<IntType> elem_xy(num_elems_sz);
     std::vector<IntType> xy_table(static_cast<std::size_t>(xy_plane_size), 0);

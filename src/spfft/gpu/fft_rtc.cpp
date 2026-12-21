@@ -160,9 +160,11 @@ struct Cache {
   std::map<std::pair<int, std::string>, const void*> kernels;  // (device, expression)
 };
 
+// The cache is never destroyed: unloading at program exit could run after the GPU runtime has
+// shut down.
 Cache& cache() {
-  static Cache c;
-  return c;
+  static auto* c = new Cache();
+  return *c;
 }
 
 }  // namespace

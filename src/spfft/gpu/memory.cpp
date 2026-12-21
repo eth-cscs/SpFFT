@@ -299,8 +299,8 @@ private:
 // program exit could run after the GPU runtime has shut down, and every block is freed when its
 // last user goes away.
 std::mutex& pools_mutex() noexcept {
-  static std::mutex mutex;
-  return mutex;
+  static auto* mutex = new std::mutex();
+  return *mutex;
 }
 
 std::unordered_map<int, std::unique_ptr<DevicePool>>& pools() noexcept {

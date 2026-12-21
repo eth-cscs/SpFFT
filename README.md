@@ -103,9 +103,10 @@ program with error handling.
 
 ## Applying a real field in space
 
-Both C++ plan types support a combined backward transform, pointwise real multiplication
-and forward transform. The plan manages the intermediate grid. The multiplier contains one
-real value per local grid point in `[z][y][x]` order and is shared across batches.
+Both plan types (`Plan3DSparseC2C`, `Plan3DSparseR2C`, and their C API equivalents) support a
+combined backward transform, pointwise real multiplication and forward transform. The plan manages
+the intermediate grid. The multiplier contains one real value per local grid point in `[z][y][x]`
+order and is shared across batches.
 
 ```cpp
 std::vector<double> field(plan.dense_buffer_size() / plan.batch_size(), 1.0);

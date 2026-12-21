@@ -45,7 +45,7 @@ namespace spfft::mpi {
  *
  * @param comm A valid intra-communicator (not `MPI_COMM_NULL`).
  * @return Communicator owning the duplicated communicator.
- * @throws InputError If @p comm is `MPI_COMM_NULL`.
+ * @throws InputError If @p comm is `MPI_COMM_NULL` or an inter-communicator.
  * @throws MPIError   If MPI is not initialized or an MPI call fails.
  */
 [[nodiscard]] SPFFT_EXPORT Communicator make_communicator(MPI_Comm comm);

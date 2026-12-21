@@ -24,8 +24,8 @@ namespace spfft {
  * when the last copy and plan referencing it are destroyed, which must happen before
  * `MPI_Finalize` is called.
  *
- * A moved-from Communicator may only be destroyed or assigned to; calling member functions on
- * a moved-from instance is undefined behavior.
+ * A moved-from Communicator may only be destroyed or assigned to; calling member or free functions
+ * on a moved-from instance is undefined behavior.
  */
 class SPFFT_EXPORT Communicator {
 public:

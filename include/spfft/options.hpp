@@ -34,8 +34,8 @@ enum class ProcessingUnit {
  * Options that only apply to GPU builds are set through free functions in `<spfft/gpu.hpp>`,
  * which only exists in builds with GPU support.
  *
- * A moved-from Options object may only be destroyed or assigned to; calling member functions on
- * a moved-from instance is undefined behavior.
+ * A moved-from Options object may only be destroyed or assigned to; calling member or free
+ * functions on a moved-from instance is undefined behavior.
  */
 class SPFFT_EXPORT Options {
 public:

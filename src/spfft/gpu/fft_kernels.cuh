@@ -66,14 +66,19 @@ SPFFT_FFT_HD constexpr UnitRoots<R> unit_roots() {
 // rounded.
 template <class C, int N>
 __device__ __forceinline__ C root_turns(int k) {
+  using T = Real<C>;
   const long long q = (8LL * k + N) / (2LL * N);
   const int r = int(4LL * k - q * N);
-  double s, c;
-  sincospi(0.5 * r / N, &s, &c);
+  T s, c;
+  if constexpr (sizeof(T) == sizeof(float)) {
+    sincospif(0.5f * static_cast<float>(r) / static_cast<float>(N), &s, &c);
+  } else {
+    sincospi(0.5 * r / N, &s, &c);
+  }
   const int quadrant = int(q % 4);
-  const double x = quadrant == 0 ? c : quadrant == 1 ? -s : quadrant == 2 ? -c : s;
-  const double y = quadrant == 0 ? s : quadrant == 1 ? c : quadrant == 2 ? -s : -c;
-  return C{Real<C>(x), Real<C>(y)};
+  const T x = quadrant == 0 ? c : quadrant == 1 ? -s : quadrant == 2 ? -c : s;
+  const T y = quadrant == 0 ? s : quadrant == 1 ? c : quadrant == 2 ? -s : -c;
+  return C{x, y};
 }
 
 // Weights of the odd butterfly of radix R, indexed by h = 1 .. R / 2: cos(2 pi h / R) - base and

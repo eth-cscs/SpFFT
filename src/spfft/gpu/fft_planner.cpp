@@ -233,7 +233,8 @@ Stage configure(const Profile& profile, const DeviceLimits& dev, const PassReque
     require(apply_rule(p, rule, r, d));
   }
 
-  const bool interleaved = s.multi || q.axis == 1 || (q.forward && q.axis == 2 && r == s.n);
+  const bool interleaved =
+      s.multi || q.axis == 1 || (q.forward && q.axis == 2 && r == s.n) || (r != s.n && d > 1);
   const int tile = a.generator ? r + 2 * d : interleaved ? r : p.stride;
   const auto bytes = std::size_t(tile) * q.bytes;
   const int max_batch = std::min(dev.threads / p.threads, int(dev.shared_optin / bytes));
@@ -306,8 +307,12 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profi
     require(a.generator && std::size_t(a.length + 2 * a.radix) * q.bytes <= dev.shared_optin);
     multi = false;
   }
-  if (!multi &&
-      (std::size_t(a.length + 2 * (a.generator ? a.radix : 0)) * q.bytes > dev.shared_optin)) {
+  const bool padded_tile =
+      !a.generator && a.radix == 1 && q.axis != 1 && !(q.forward && q.axis == 2 && a.length == n);
+  const int tile_length =
+      a.generator ? a.length + 2 * a.radix
+                  : (padded_tile ? line_stride(a.length, q.bytes, profile.policy) : a.length);
+  if (!multi && std::size_t(tile_length) * q.bytes > dev.shared_optin) {
     require(rule.method == Method::Automatic);
     multi = true;
     a = {padded};

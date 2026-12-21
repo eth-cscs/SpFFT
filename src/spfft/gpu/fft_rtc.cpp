@@ -8,7 +8,6 @@
 #include "spfft/gpu/runtime.hpp"
 
 #if defined(SPFFT_CUDA)
-#include <cuda.h>
 #include <cuda_runtime.h>
 #include <nvrtc.h>
 #elif defined(SPFFT_ROCM)
@@ -50,16 +49,6 @@ std::string embedded(const unsigned char* data, std::size_t size) {
 using RtcProgram = nvrtcProgram;
 using RtcResult = nvrtcResult;
 constexpr RtcResult kRtcSuccess = NVRTC_SUCCESS;
-
-void driver_check(CUresult result, const char* context) {
-  if (result == CUDA_SUCCESS) {
-    return;
-  }
-  const char* msg = nullptr;
-  cuGetErrorString(result, &msg);
-  throw GPUError(std::string("SpFFT: CUDA driver error in ") + context + ": " +
-                 (msg ? msg : "unknown error"));
-}
 
 void rtc_check(RtcResult result, const char* context) {
   if (result != kRtcSuccess) {
@@ -126,8 +115,8 @@ public:
 #if defined(SPFFT_CUDA)
     // Context independent: the kernels can be launched in the primary context of any device
     // (of the architecture compiled for), from any thread.
-    driver_check(cuLibraryLoadData(&lib_, code.data(), nullptr, nullptr, 0, nullptr, nullptr, 0),
-                 "cuLibraryLoadData");
+    gpu_check(cudaLibraryLoadData(&lib_, code.data(), nullptr, nullptr, 0, nullptr, nullptr, 0),
+              "LibraryLoadData");
 #else
     gpu_check(hipModuleLoadData(&lib_, code.data()), "ModuleLoadData");
 #endif
@@ -135,7 +124,7 @@ public:
 
   ~Library() {
 #if defined(SPFFT_CUDA)
-    cuLibraryUnload(lib_);
+    gpu_ignore(cudaLibraryUnload(lib_));
 #else
     gpu_ignore(hipModuleUnload(lib_));
 #endif
@@ -146,8 +135,8 @@ public:
 
   [[nodiscard]] const void* function(const char* lowered_name) const {
 #if defined(SPFFT_CUDA)
-    CUkernel kernel = nullptr;
-    driver_check(cuLibraryGetKernel(&kernel, lib_, lowered_name), "cuLibraryGetKernel");
+    cudaKernel_t kernel = nullptr;
+    gpu_check(cudaLibraryGetKernel(&kernel, lib_, lowered_name), "LibraryGetKernel");
     return static_cast<const void*>(kernel);
 #else
     hipFunction_t fn = nullptr;
@@ -158,7 +147,7 @@ public:
 
 private:
 #if defined(SPFFT_CUDA)
-  CUlibrary lib_ = nullptr;
+  cudaLibrary_t lib_ = nullptr;
 #else
   hipModule_t lib_ = nullptr;
 #endif
@@ -284,11 +273,10 @@ std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, in
 void set_max_dynamic_shared(const Kernel& kernel, int bytes, [[maybe_unused]] int device_id) {
 #if defined(SPFFT_CUDA)
   if (kernel.runtime) {
-    CUdevice dev = 0;
-    driver_check(cuDeviceGet(&dev, device_id), "cuDeviceGet");
-    driver_check(cuKernelSetAttribute(CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes,
-                                      static_cast<CUkernel>(const_cast<void*>(kernel.fn)), dev),
-                 "cuKernelSetAttribute");
+    gpu_check(cudaKernelSetAttributeForDevice(
+                  static_cast<cudaKernel_t>(const_cast<void*>(kernel.fn)),
+                  cudaFuncAttributeMaxDynamicSharedMemorySize, bytes, device_id),
+              "KernelSetAttributeForDevice");
   } else {
     gpu_check(cudaFuncSetAttribute(kernel.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes),
               "FuncSetAttribute");
@@ -303,7 +291,7 @@ void set_max_dynamic_shared(const Kernel& kernel, int bytes, [[maybe_unused]] in
 void launch(const Kernel& kernel, unsigned grid_x, unsigned grid_y, unsigned block, unsigned shared,
             GpuStream stream, void** args) {
 #if defined(SPFFT_CUDA)
-  // The runtime launches context-independent kernels (CUkernel) like its own.
+  // The runtime launches context-independent kernels (cudaKernel_t) like its own.
   gpu_check(cudaLaunchKernel(kernel.fn, dim3(grid_x, grid_y), dim3(block), args, shared, stream),
             "LaunchKernel");
 #else

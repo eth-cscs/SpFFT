@@ -236,10 +236,46 @@ HWY_INLINE void store_packed_to_space_strip(const std::complex<T>* src,
       }
     }
   } else {
-    for (IntType l = 0; l < rows; ++l) {
-      Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
-      for (IntType j = 0; j < row_c; ++j) {
-        store_scalar_elem(dst, j, src[static_cast<std::size_t>(j) * kV + l]);
+    IntType j = 0;
+    for (; j <= row_c - kV; j += kV) {
+      Vec v[kV];
+      for (IntType k = 0; k < kV; ++k) {
+        v[k] = Vec::load(src + static_cast<std::size_t>(j + k) * kV);
+      }
+      Vec::transpose(v);
+      for (IntType l = 0; l < rows; ++l) {
+        if (stream_dense) {
+          v[l].storeu(staging + static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c) + j);
+        } else {
+          Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
+          if constexpr (R2C) {
+            v[l].storeu_scalars(dst + static_cast<std::size_t>(j) * 2);
+          } else {
+            v[l].storeu(dst + j);
+          }
+        }
+      }
+    }
+    for (; j < row_c; ++j) {
+      const Complex* s = src + static_cast<std::size_t>(j) * kV;
+      for (IntType l = 0; l < rows; ++l) {
+        if (stream_dense) {
+          staging[static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c) +
+                  static_cast<std::size_t>(j)] = s[l];
+        } else {
+          store_scalar_elem(plane_out + static_cast<std::size_t>(y + l) * row_s, j, s[l]);
+        }
+      }
+    }
+    if (stream_dense) {
+      for (IntType l = 0; l < rows; ++l) {
+        Space* dst = plane_out + static_cast<std::size_t>(y + l) * row_s;
+        const Complex* st = staging + static_cast<std::size_t>(l) * static_cast<std::size_t>(row_c);
+        if constexpr (R2C) {
+          stream_copy_scalars(dst, reinterpret_cast<const T*>(st), row_s);
+        } else {
+          stream_copy_wide(dst, st, row_s);
+        }
       }
     }
   }

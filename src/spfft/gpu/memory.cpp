@@ -23,6 +23,8 @@
 #define SPFFT_RT(name) cuda##name
 #elif defined(SPFFT_ROCM)
 #define SPFFT_RT(name) hip##name
+#else
+#error "Expected SPFFT_CUDA or SPFFT_ROCM to be defined"
 #endif
 
 namespace spfft::detail {

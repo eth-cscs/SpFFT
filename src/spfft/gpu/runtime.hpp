@@ -12,6 +12,8 @@
 #elif defined(SPFFT_ROCM)
 #include <hip/hip_runtime_api.h>
 #define SPFFT_GPU_PREFIX(val) hip##val
+#else
+#error "Expected SPFFT_CUDA or SPFFT_ROCM to be defined"
 #endif
 
 #include <cstddef>

@@ -19,6 +19,8 @@ Backend backend() noexcept {
   return Backend::CUDA;
 #elif defined(SPFFT_ROCM)
   return Backend::ROCm;
+#else
+#error "Expected SPFFT_CUDA or SPFFT_ROCM to be defined"
 #endif
 }
 

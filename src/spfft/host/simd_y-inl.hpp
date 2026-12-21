@@ -19,13 +19,13 @@ void fft_y_signed_kernel(const SimdFftPlanData<T>& plan, std::complex<T>* work, 
     const IntType x_end = x0 + xlen;
     if (prefetch_work) {
       for (; x + kV <= x_end; x += kV) {
-        Exec::template execute_strided<Sign, false, true>(plan, work + x, ld_work, work + x,
-                                                          ld_work, buf0, buf1);
+        Exec::template execute_strided<Sign, false, true, true>(plan, work + x, ld_work, work + x,
+                                                                ld_work, buf0, buf1);
       }
     } else {
       for (; x + kV <= x_end; x += kV) {
-        Exec::template execute_strided<Sign, false, false>(plan, work + x, ld_work, work + x,
-                                                           ld_work, buf0, buf1);
+        Exec::template execute_strided<Sign, false, false, true>(plan, work + x, ld_work, work + x,
+                                                                 ld_work, buf0, buf1);
       }
     }
     if (x < x_end) {

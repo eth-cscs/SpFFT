@@ -95,6 +95,19 @@ struct Stockham {
     }
   }
 
+  template <int R, int Sign>
+  HWY_NOINLINE static void single_stage_strided_inplace_impl(Complex* data,
+                                                             std::size_t stride) noexcept {
+    Vec x[R];
+    for (int p = 0; p < R; ++p) {
+      x[p] = Vec::loadu(data + static_cast<std::size_t>(p) * stride);
+    }
+    simd_bfly::apply<Vec, R, Sign>(x);
+    for (int q = 0; q < R; ++q) {
+      x[q].storeu(data + static_cast<std::size_t>(q) * stride);
+    }
+  }
+
   template <int R, int Sign, bool First, bool StreamOut, bool PrefetchIn>
   HWY_NOINLINE static void stage_strided_impl(const Complex* HWY_RESTRICT in, std::size_t in_stride,
                                               Complex* HWY_RESTRICT out, std::size_t out_stride,
@@ -195,6 +208,55 @@ struct Stockham {
         break;
       case 19:
         stage_packed_impl<19, Sign, First>(in, out, st.s, st.m, tw);
+        break;
+    }
+  }
+
+  template <int Sign>
+  static void run_single_stage_strided_inplace(const SimdFftStage<T>& st, Complex* data,
+                                               std::size_t stride) noexcept {
+    switch (st.radix) {
+      case 2:
+        single_stage_strided_inplace_impl<2, Sign>(data, stride);
+        break;
+      case 3:
+        single_stage_strided_inplace_impl<3, Sign>(data, stride);
+        break;
+      case 4:
+        single_stage_strided_inplace_impl<4, Sign>(data, stride);
+        break;
+      case 5:
+        single_stage_strided_inplace_impl<5, Sign>(data, stride);
+        break;
+      case 6:
+        single_stage_strided_inplace_impl<6, Sign>(data, stride);
+        break;
+      case 7:
+        single_stage_strided_inplace_impl<7, Sign>(data, stride);
+        break;
+      case 8:
+        single_stage_strided_inplace_impl<8, Sign>(data, stride);
+        break;
+      case 9:
+        single_stage_strided_inplace_impl<9, Sign>(data, stride);
+        break;
+      case 10:
+        single_stage_strided_inplace_impl<10, Sign>(data, stride);
+        break;
+      case 11:
+        single_stage_strided_inplace_impl<11, Sign>(data, stride);
+        break;
+      case 13:
+        single_stage_strided_inplace_impl<13, Sign>(data, stride);
+        break;
+      case 16:
+        single_stage_strided_inplace_impl<16, Sign>(data, stride);
+        break;
+      case 17:
+        single_stage_strided_inplace_impl<17, Sign>(data, stride);
+        break;
+      case 19:
+        single_stage_strided_inplace_impl<19, Sign>(data, stride);
         break;
     }
   }

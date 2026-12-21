@@ -43,11 +43,17 @@ struct SimdFftExec {
     return res;
   }
 
-  template <int Sign, bool StreamOut = false, bool PrefetchIn = false>
+  template <int Sign, bool StreamOut = false, bool PrefetchIn = false, bool InPlace = false>
   static void execute_strided(const SimdFftPlanData<T>& plan, const Complex* in,
                               std::size_t in_stride, Complex* out, std::size_t out_stride,
                               Complex* buf0, Complex* buf1) noexcept {
     if (plan.length() <= 1) {
+      if constexpr (InPlace) {
+        return;
+      }
+      if (in == out) {
+        return;
+      }
       const Vec v = Vec::loadu(in);
       if constexpr (StreamOut) {
         v.stream(out);
@@ -91,6 +97,17 @@ struct SimdFftExec {
     const auto stages = plan.stages();
     const std::size_t ns = stages.size();
     if (ns == 1) {
+      if constexpr (InPlace) {
+        static_assert(!StreamOut);
+        Stockham<T>::template run_single_stage_strided_inplace<Sign>(stages[0], out, out_stride);
+        return;
+      }
+      if constexpr (!StreamOut) {
+        if (in == out && in_stride == out_stride) {
+          Stockham<T>::template run_single_stage_strided_inplace<Sign>(stages[0], out, out_stride);
+          return;
+        }
+      }
       Stockham<T>::template run_stage_strided<Sign, true, StreamOut, PrefetchIn>(
           stages[0], in, in_stride, out, out_stride);
       return;

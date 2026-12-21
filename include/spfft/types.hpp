@@ -46,6 +46,10 @@ struct Version {
 /** @brief Return @c true if the library was built with GPU (CUDA or HIP) support. */
 [[nodiscard]] SPFFT_EXPORT bool has_gpu() noexcept;
 
+/** @brief Return @c true if the library was built with GPU support and at least one GPU device is
+ *         available at runtime. */
+[[nodiscard]] SPFFT_EXPORT bool has_gpu_device() noexcept;
+
 namespace detail {
 /** @brief Internal accessor granting the library implementation access to opaque types. */
 struct Access;

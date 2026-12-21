@@ -14,6 +14,14 @@
 
 namespace spfft::gpu {
 
+Backend backend() noexcept {
+#if defined(SPFFT_CUDA)
+  return Backend::CUDA;
+#elif defined(SPFFT_ROCM)
+  return Backend::ROCm;
+#endif
+}
+
 namespace {
 
 template <SupportedFloat T, bool R2C>

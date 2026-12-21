@@ -218,6 +218,8 @@ int spfft_has_mpi(void) { return spfft::has_mpi() ? 1 : 0; }
 
 int spfft_has_gpu(void) { return spfft::has_gpu() ? 1 : 0; }
 
+int spfft_has_gpu_device(void) { return spfft::has_gpu_device() ? 1 : 0; }
+
 /* ============================================================
  * Communicator
  * ============================================================ */

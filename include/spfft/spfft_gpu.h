@@ -37,6 +37,19 @@
 extern "C" {
 #endif
 
+/** @brief GPU backend compiled into the library. */
+enum SpfftGpuBackend {
+  SPFFT_GPU_BACKEND_CUDA = 1, /**< NVIDIA CUDA backend. */
+  SPFFT_GPU_BACKEND_ROCM = 2  /**< AMD ROCm / HIP backend. */
+};
+
+#ifndef __cplusplus
+typedef enum SpfftGpuBackend SpfftGpuBackend;
+#endif
+
+/** @brief Return the GPU backend compiled into the linked SpFFT library. */
+SPFFT_EXPORT SpfftGpuBackend spfft_gpu_backend(void);
+
 /* ============================================================
  * Options
  *

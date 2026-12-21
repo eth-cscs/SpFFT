@@ -65,6 +65,12 @@ SpfftError plan_gpu_direct_impl(const HandleStruct* plan, int* enable, int* has_
 
 extern "C" {
 
+SpfftGpuBackend spfft_gpu_backend(void) {
+  static_assert(static_cast<int>(spfft::gpu::Backend::CUDA) == SPFFT_GPU_BACKEND_CUDA);
+  static_assert(static_cast<int>(spfft::gpu::Backend::ROCm) == SPFFT_GPU_BACKEND_ROCM);
+  return static_cast<SpfftGpuBackend>(spfft::gpu::backend());
+}
+
 /* ============================================================
  * GPU Options & Plan Queries
  * ============================================================ */

@@ -3,6 +3,10 @@
 #include <spfft/config.h>
 #include <spfft/types.hpp>
 
+#ifdef SPFFT_GPU
+#include "spfft/gpu/engine.hpp"
+#endif
+
 namespace spfft {
 
 Version version() noexcept {
@@ -20,6 +24,14 @@ bool has_mpi() noexcept {
 bool has_gpu() noexcept {
 #ifdef SPFFT_GPU
   return true;
+#else
+  return false;
+#endif
+}
+
+bool has_gpu_device() noexcept {
+#ifdef SPFFT_GPU
+  return detail::has_gpu_device();
 #else
   return false;
 #endif

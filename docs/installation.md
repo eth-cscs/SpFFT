@@ -100,5 +100,6 @@ A `pkg-config` file (`spfft.pc`) is installed as well.
 | `<spfft/spfft_gpu.h>` | C API for GPU options. Only installed in builds with GPU support. |
 
 Including a feature header from a build without that feature fails at compile time. Code that
-should work with any build can check the features at runtime with `spfft::has_mpi()` and
-`spfft::has_gpu()`, and select the processing unit with `spfft::ProcessingUnit::Auto`.
+should work with any build can check the features at runtime with `spfft::has_mpi()`,
+`spfft::has_gpu()`, and `spfft::has_gpu_device()`, and select the processing unit with
+`spfft::ProcessingUnit::Auto`.

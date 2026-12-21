@@ -62,6 +62,10 @@ SPFFT_EXPORT int spfft_has_mpi(void);
 /** @brief Return 1 if the library was built with GPU (CUDA or HIP) support, 0 otherwise. */
 SPFFT_EXPORT int spfft_has_gpu(void);
 
+/** @brief Return 1 if the library was built with GPU support and at least one GPU device is
+ *         available at runtime, 0 otherwise. */
+SPFFT_EXPORT int spfft_has_gpu_device(void);
+
 /* ============================================================
  * Custom Allocator
  * ============================================================ */

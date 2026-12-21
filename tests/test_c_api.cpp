@@ -47,8 +47,11 @@ TEST(CApi, VersionCapabilitiesAndErrors) {
   EXPECT_EQ(ver.patch, SPFFT_VERSION_PATCH);
 #ifdef SPFFT_GPU
   EXPECT_EQ(spfft_has_gpu(), 1);
+  EXPECT_EQ(spfft_has_gpu_device(), spfft::has_gpu_device() ? 1 : 0);
 #else
   EXPECT_EQ(spfft_has_gpu(), 0);
+  EXPECT_FALSE(spfft::has_gpu_device());
+  EXPECT_EQ(spfft_has_gpu_device(), 0);
 #endif
 #ifdef SPFFT_MPI
   EXPECT_EQ(spfft_has_mpi(), 1);

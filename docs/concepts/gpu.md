@@ -13,8 +13,11 @@ The processing unit is a runtime option, available in every build:
 | `Host` | The host. |
 | `GPU` | The GPU. Throws `spfft::NotImplementedError` in builds without GPU support. |
 
-`plan.processing_unit()` returns what was selected (`Host` or `GPU`, never `Auto`). Code that
-uses `Auto` and only host pointers works unchanged with any build.
+`plan.processing_unit()` returns what was selected (`Host` or `GPU`, never `Auto`).
+`spfft::has_gpu()` reports compile-time GPU support, `spfft::has_gpu_device()` checks whether a
+GPU device is available at runtime, and `spfft::gpu::backend()` (in `<spfft/gpu.hpp>`) reports
+whether the library was built with `CUDA` or `ROCm`. Code that uses `Auto` and only host pointers
+works unchanged with any build.
 
 ## Host and device pointers
 

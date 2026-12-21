@@ -49,6 +49,12 @@ argument. To use the standard settings, declare `const spfft::Options opts;` and
 
 Declared in `<spfft/gpu.hpp>`, which is only installed in builds with GPU support.
 
+```{doxygenenum} spfft::gpu::Backend
+```
+
+```{doxygenfunction} spfft::gpu::backend
+```
+
 ```{doxygenfunction} spfft::gpu::set_device_id
 ```
 
@@ -154,4 +160,7 @@ See [Errors](../concepts/errors.md) for how errors are reported.
 ```
 
 ```{doxygenfunction} spfft::has_gpu
+```
+
+```{doxygenfunction} spfft::has_gpu_device
 ```

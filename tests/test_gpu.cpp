@@ -1102,6 +1102,17 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   static_assert(!spfft::gpu::StreamHandle<spfft::Options*>);
   static_assert(!spfft::gpu::StreamHandle<spfft::Plan3DSparseC2C<double>*>);
 
+  EXPECT_TRUE(spfft::has_gpu());
+  EXPECT_TRUE(spfft::has_gpu_device());
+  EXPECT_EQ(spfft_has_gpu_device(), 1);
+#if defined(SPFFT_CUDA)
+  EXPECT_EQ(spfft::gpu::backend(), spfft::gpu::Backend::CUDA);
+  EXPECT_EQ(spfft_gpu_backend(), SPFFT_GPU_BACKEND_CUDA);
+#elif defined(SPFFT_ROCM)
+  EXPECT_EQ(spfft::gpu::backend(), spfft::gpu::Backend::ROCm);
+  EXPECT_EQ(spfft_gpu_backend(), SPFFT_GPU_BACKEND_ROCM);
+#endif
+
   spfft::Options opts;
   EXPECT_FALSE(spfft::gpu::device_id(opts).has_value());
   EXPECT_FALSE(spfft::gpu::stream(opts).has_value());

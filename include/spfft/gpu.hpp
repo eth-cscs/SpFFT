@@ -46,6 +46,15 @@
 
 namespace spfft::gpu {
 
+/** @brief GPU backend compiled into the library. */
+enum class Backend {
+  CUDA = 1, /**< NVIDIA CUDA backend. */
+  ROCm = 2  /**< AMD ROCm / HIP backend. */
+};
+
+/** @brief Return the GPU backend compiled into the linked SpFFT library. */
+[[nodiscard]] SPFFT_EXPORT Backend backend() noexcept;
+
 namespace detail {
 SPFFT_EXPORT Options& set_stream_raw(Options& opts, void* stream) noexcept;
 }  // namespace detail

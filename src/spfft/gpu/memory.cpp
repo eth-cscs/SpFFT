@@ -9,6 +9,7 @@
 
 #include "spfft/allocator_util.hpp"
 
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -91,15 +92,39 @@ public:
     void* ptr = nullptr;
     GpuStatus status = allocate_block(&ptr, bytes);
     if (status == kGpuErrorMemoryAllocation) {
-      // Out of memory: return the cached blocks to the runtime and retry.
+      // Out of memory: return cached blocks to the runtime and wait for any concurrent reclaim
+      // already in flight before retrying.
       gpu_ignore(status);
-      std::vector<Block> cached;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        cached.swap(cached_);
+      for (;;) {
+        std::vector<Block> cached;
+        {
+          std::unique_lock<std::mutex> lock(mutex_);
+          if (!cached_.empty()) {
+            cached.swap(cached_);
+            ++reclaiming_;
+          } else if (reclaiming_ > 0) {
+            reclaim_cv_.wait(lock, [&] { return reclaiming_ == 0 || !cached_.empty(); });
+            if (!cached_.empty()) {
+              continue;
+            }
+          } else {
+            break;
+          }
+        }
+        if (!cached.empty()) {
+          free_blocks(cached);
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            --reclaiming_;
+          }
+          reclaim_cv_.notify_all();
+        }
+        status = allocate_block(&ptr, bytes);
+        if (status != kGpuErrorMemoryAllocation) {
+          break;
+        }
+        gpu_ignore(status);
       }
-      free_blocks(cached);
-      status = allocate_block(&ptr, bytes);
     }
     gpu_check(status, pinned_ ? "HostMalloc" : "Malloc");
     try {
@@ -290,6 +315,8 @@ private:
   bool pinned_ = false;
   int device_ = 0;
   std::mutex mutex_;
+  std::condition_variable reclaim_cv_;
+  std::size_t reclaiming_ = 0;
   std::size_t num_users_ = 0;
   std::unordered_map<void*, Block> in_use_;
   std::vector<Block> cached_;

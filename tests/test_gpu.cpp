@@ -1240,6 +1240,29 @@ TEST(GpuEdgeAndOptions, ForeignDeviceMemoryRejected) {
   EXPECT_EQ(TEST_GPU_PREFIX(Free)(foreign), TEST_GPU_PREFIX(Success));
 }
 
+// A non-null user stream created on another GPU is rejected at plan creation.
+TEST(GpuEdgeAndOptions, ForeignStreamRejected) {
+  int num_devices = 0;
+  ASSERT_EQ(TEST_GPU_PREFIX(GetDeviceCount)(&num_devices), TEST_GPU_PREFIX(Success));
+  if (num_devices < 2) {
+    GTEST_SKIP() << "needs at least 2 visible GPUs";
+  }
+  int device = 0;
+  ASSERT_EQ(TEST_GPU_PREFIX(GetDevice)(&device), TEST_GPU_PREFIX(Success));
+  const int other = device == 0 ? 1 : 0;
+
+  ASSERT_EQ(TEST_GPU_PREFIX(SetDevice)(other), TEST_GPU_PREFIX(Success));
+  TestStreamGuard foreign_stream;
+  ASSERT_EQ(TEST_GPU_PREFIX(SetDevice)(device), TEST_GPU_PREFIX(Success));
+
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  spfft::gpu::set_device_id(opts, device);
+  spfft::gpu::set_stream(opts, foreign_stream.get());
+  const std::vector<spfft::IntType> idx = {0, 0, 0, 1, 1, 1};
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, idx, opts)), spfft::InputError);
+}
+
 // Plans of the same problem used side by side compute the same transforms.
 TYPED_TEST(GpuTransformTest, PlansSideBySideAgree) {
   using T = TypeParam;

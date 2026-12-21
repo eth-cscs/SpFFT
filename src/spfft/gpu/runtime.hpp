@@ -159,6 +159,33 @@ inline void gpu_init_context() {
   return device;
 }
 
+// Verify that a non-null user-provided stream belongs to device_id (the active device). Throws
+// InputError if the stream belongs to another GPU, or GPUError if the runtime query fails.
+inline void gpu_check_stream_device(GpuStream stream, int device_id) {
+  if (!stream) {
+    return;
+  }
+#if defined(SPFFT_CUDA)
+  int stream_device = 0;
+  gpu_check(cudaStreamGetDevice(stream, &stream_device), "StreamGetDevice");
+  if (stream_device != device_id) {
+    throw InputError("SpFFT: GPU stream belongs to GPU " + std::to_string(stream_device) +
+                     ", not to the plan's GPU " + std::to_string(device_id));
+  }
+#elif defined(SPFFT_ROCM) && \
+    (HIP_VERSION_MAJOR > 5 || (HIP_VERSION_MAJOR == 5 && HIP_VERSION_MINOR >= 6))
+  hipDevice_t stream_device = 0;
+  gpu_check(hipStreamGetDevice(stream, &stream_device), "StreamGetDevice");
+  if (static_cast<int>(stream_device) != device_id) {
+    throw InputError("SpFFT: GPU stream belongs to GPU " +
+                     std::to_string(static_cast<int>(stream_device)) + ", not to the plan's GPU " +
+                     std::to_string(device_id));
+  }
+#else
+  (void)device_id;
+#endif
+}
+
 inline void gpu_memcpy_async(void* dst, const void* src, std::size_t bytes, GpuMemcpyKind kind,
                              GpuStream stream) {
   if (bytes == 0) {

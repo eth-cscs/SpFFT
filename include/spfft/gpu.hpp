@@ -102,8 +102,9 @@ SPFFT_EXPORT Options& clear_device_id(Options& opts) noexcept;
  * work previously enqueued on the default stream, and synchronizes before `backward()` /
  * `forward()` returns.
  *
- * Any non-null stream passed here must remain valid for the lifetime of all plans created with
- * @p opts (and any pending execution on those plans).
+ * Any non-null stream passed here must belong to the plan's GPU device (passing a stream from
+ * another device throws @c InputError at plan creation) and must remain valid for the lifetime of
+ * all plans created with @p opts (and any pending execution on those plans).
  *
  * @return Reference to @p opts.
  */

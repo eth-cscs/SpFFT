@@ -311,6 +311,7 @@ private:
 
     if (opt_impl.gpu.stream.has_value()) {
       stream_ = static_cast<GpuStream>(*opt_impl.gpu.stream);
+      gpu_check_stream_device(stream_, device_id_);
       sync_on_return_ = false;
     } else {
       owned_stream_ = GpuStreamHandle(device_id_);

@@ -49,8 +49,9 @@ spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, op
 **Stream set** (including `nullptr` for the default stream).
 : Work on device pointers is submitted to that stream and the call returns without waiting. Device
   inputs must be ready in stream order. The host waits only where it must: for host input or
-  output pointers and around MPI communication. The stream must stay valid as long as any plan
-  created with these options exists and has work pending.
+  output pointers and around MPI communication. The stream must belong to the plan's device (a
+  stream from another GPU throws `spfft::InputError` at plan creation) and stay valid as long as
+  any plan created with these options exists and has work pending.
 
 `spfft::gpu::clear_stream()` returns to the default behavior. `spfft::gpu::stream(opts)` tells the
 two apart: `std::nullopt` means no stream is set, `nullptr` means the default stream.

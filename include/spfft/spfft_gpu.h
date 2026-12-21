@@ -67,8 +67,9 @@ SPFFT_EXPORT SpfftError spfft_gpu_options_device_id(SpfftConstOptions opts, int3
  * pointers and around MPI collectives. When unset (default), the library manages its own stream
  * and synchronizes before the transform functions return.
  *
- * Any non-NULL stream passed here must remain valid for the lifetime of all plans created with
- * these options (and any pending execution on those plans).
+ * Any non-NULL stream passed here must belong to the plan's GPU device (passing a stream from
+ * another device makes plan creation return SPFFT_INPUT_ERROR) and must remain valid for the
+ * lifetime of all plans created with these options (and any pending execution on those plans).
  *
  * @param[in] opts   Options handle.
  * @param[in] stream GPU stream handle (`cudaStream_t` or `hipStream_t` cast to `void*`,

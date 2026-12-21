@@ -211,11 +211,11 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     separate_spectrum =
         R2C && 2 * static_cast<std::size_t>(bwd.stride) != static_cast<std::size_t>(dim_x_);
 
-    GpuStreamSyncGuard uploads(ctx.stream);
     roots = ctx.alloc_gpu<Complex>(roots_host.size());
-    gpu_memcpy_async(roots.data(), roots_host.data(), roots.bytes(), kMemcpyH2D, ctx.stream);
     // Normalized spectra for the Rader and Bluestein convolutions.
     GpuBuffer<Complex> scratch = ctx.alloc_gpu<Complex>(scratch_size);
+    GpuStreamSyncGuard uploads(ctx.stream, ctx.device_id);
+    gpu_memcpy_async(roots.data(), roots_host.data(), roots.bytes(), kMemcpyH2D, ctx.stream);
     for (Direction* d : {&bwd, &fwd}) {
       for (const Pass& pass : d->pass) {
         if (pass.spectrum_offset.has_value()) {

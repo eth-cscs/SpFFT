@@ -157,13 +157,15 @@ private:
 // Loaded device code of one compiled program.
 class Library {
 public:
-  explicit Library(const std::vector<char>& code) {
+  Library(const std::vector<char>& code, [[maybe_unused]] int device_id) {
 #if defined(SPFFT_CUDA)
     // Context independent: the kernels can be launched in the primary context of any device
     // (of the architecture compiled for), from any thread.
     gpu_check(cudaLibraryLoadData(&lib_, code.data(), nullptr, nullptr, 0, nullptr, nullptr, 0),
               "LibraryLoadData");
 #else
+    device_id_ = device_id;
+    GpuDeviceGuard guard(device_id_);
     gpu_check(hipModuleLoadData(&lib_, code.data()), "ModuleLoadData");
 #endif
   }
@@ -172,6 +174,7 @@ public:
 #if defined(SPFFT_CUDA)
     gpu_ignore(cudaLibraryUnload(lib_));
 #else
+    NoThrowGpuDeviceGuard guard(device_id_);
     gpu_ignore(hipModuleUnload(lib_));
 #endif
   }
@@ -185,6 +188,7 @@ public:
     gpu_check(cudaLibraryGetKernel(&kernel, lib_, lowered_name), "LibraryGetKernel");
     return static_cast<const void*>(kernel);
 #else
+    GpuDeviceGuard guard(device_id_);
     hipFunction_t fn = nullptr;
     gpu_check(hipModuleGetFunction(&fn, lib_, lowered_name), "ModuleGetFunction");
     return static_cast<const void*>(fn);
@@ -195,15 +199,34 @@ private:
 #if defined(SPFFT_CUDA)
   cudaLibrary_t lib_ = nullptr;
 #else
+  int device_id_ = 0;
   hipModule_t lib_ = nullptr;
 #endif
 };
+
+#if defined(SPFFT_CUDA)
+// CUDA libraries are context independent, so identical architectures share compiled kernels.
+using CacheKey = std::pair<std::string, std::string>;  // (target, expression)
+
+CacheKey make_cache_key(int /*device_id*/, const std::string& target,
+                        const std::string& expression) {
+  return {target, expression};
+}
+#else
+// HIP modules are bound to the device they were loaded on.
+using CacheKey = std::pair<int, std::string>;  // (device_id, expression)
+
+CacheKey make_cache_key(int device_id, const std::string& /*target*/,
+                        const std::string& expression) {
+  return {device_id, expression};
+}
+#endif
 
 struct Cache {
   std::mutex mutex;
   // Keeps the libraries loaded as long as the process runs.
   std::vector<std::unique_ptr<Library>> libraries;
-  std::map<std::pair<int, std::string>, const void*> kernels;  // (device, expression)
+  std::map<CacheKey, const void*> kernels;
 };
 
 // The cache is never destroyed: unloading at program exit could run after the GPU runtime has
@@ -240,7 +263,8 @@ DeviceLimits device_limits(int device_id) {
           target};
 }
 
-bool precompiled_available(const void* fn) {
+bool precompiled_available(const void* fn, int device_id) {
+  GpuDeviceGuard guard(device_id);
 #if defined(SPFFT_CUDA)
   cudaFuncAttributes attr{};
   const cudaError_t status = cudaFuncGetAttributes(&attr, fn);
@@ -262,69 +286,92 @@ std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, in
     return result;
   }
   Cache& c = cache();
-  std::lock_guard<std::mutex> lock(c.mutex);
 
   std::vector<std::string> missing;
-  for (const auto& e : expressions) {
-    if (!c.kernels.contains({device_id, e}) &&
-        std::find(missing.begin(), missing.end(), e) == missing.end()) {
-      missing.push_back(e);
+  {
+    std::lock_guard<std::mutex> lock(c.mutex);
+    for (const auto& e : expressions) {
+      if (!c.kernels.contains(make_cache_key(device_id, target, e)) &&
+          std::find(missing.begin(), missing.end(), e) == missing.end()) {
+        missing.push_back(e);
+      }
+    }
+    if (missing.empty()) {
+      for (std::size_t i = 0; i < expressions.size(); ++i) {
+        result[i] = Kernel{c.kernels.at(make_cache_key(device_id, target, expressions[i])), true};
+      }
+      return result;
     }
   }
 
-  if (!missing.empty()) {
-    const std::string source = embedded(fft_kernels_source, fft_kernels_source_size) +
-                               embedded(fft_multi_source, fft_multi_source_size);
-    const Program prog(source, embedded(fft_common_source, fft_common_source_size),
-                       embedded(sincos_turns_source, sincos_turns_source_size));
-    for (const auto& e : missing) {
-      rtc_check(SPFFT_RTC(AddNameExpression)(prog.get(), e.c_str()), "AddNameExpression");
-    }
+  // Compile and load without holding the cache mutex so independent plan creations run in
+  // parallel. If another thread compiled the same kernel concurrently, discard the duplicate
+  // library after releasing the lock.
+  const std::string source = embedded(fft_kernels_source, fft_kernels_source_size) +
+                             embedded(fft_multi_source, fft_multi_source_size);
+  const Program prog(source, embedded(fft_common_source, fft_common_source_size),
+                     embedded(sincos_turns_source, sincos_turns_source_size));
+  for (const auto& e : missing) {
+    rtc_check(SPFFT_RTC(AddNameExpression)(prog.get(), e.c_str()), "AddNameExpression");
+  }
 #if defined(SPFFT_CUDA)
-    const NvrtcTarget rtc_target = select_nvrtc_target(target);
-    const std::string arch = "--gpu-architecture=" + rtc_target.arch;
+  const NvrtcTarget rtc_target = select_nvrtc_target(target);
+  const std::string arch = "--gpu-architecture=" + rtc_target.arch;
 #else
-    const std::string arch = "--gpu-architecture=" + target;
+  const std::string arch = "--gpu-architecture=" + target;
 #endif
-    const char* options[] = {arch.c_str(), "-std=c++20"};
-    if (SPFFT_RTC(CompileProgram)(prog.get(), 2, options) != kRtcSuccess) {
-      throw GPUFFTError("SpFFT: Runtime compilation of the FFT kernels failed:\n" + prog.log());
-    }
-    std::size_t size = 0;
-    std::vector<char> code;
+  const char* options[] = {arch.c_str(), "-std=c++20"};
+  if (SPFFT_RTC(CompileProgram)(prog.get(), 2, options) != kRtcSuccess) {
+    throw GPUFFTError("SpFFT: Runtime compilation of the FFT kernels failed:\n" + prog.log());
+  }
+  std::size_t size = 0;
+  std::vector<char> code;
 #if defined(SPFFT_CUDA)
-    if (rtc_target.ptx) {
-      rtc_check(nvrtcGetPTXSize(prog.get(), &size), "GetPTXSize");
-      code.resize(size);
-      rtc_check(nvrtcGetPTX(prog.get(), code.data()), "GetPTX");
-    } else {
-      rtc_check(nvrtcGetCUBINSize(prog.get(), &size), "GetCUBINSize");
-      code.resize(size);
-      rtc_check(nvrtcGetCUBIN(prog.get(), code.data()), "GetCUBIN");
-    }
-#else
-    rtc_check(hiprtcGetCodeSize(prog.get(), &size), "GetCodeSize");
+  if (rtc_target.ptx) {
+    rtc_check(nvrtcGetPTXSize(prog.get(), &size), "GetPTXSize");
     code.resize(size);
-    rtc_check(hiprtcGetCode(prog.get(), code.data()), "GetCode");
+    rtc_check(nvrtcGetPTX(prog.get(), code.data()), "GetPTX");
+  } else {
+    rtc_check(nvrtcGetCUBINSize(prog.get(), &size), "GetCUBINSize");
+    code.resize(size);
+    rtc_check(nvrtcGetCUBIN(prog.get(), code.data()), "GetCUBIN");
+  }
+#else
+  rtc_check(hiprtcGetCodeSize(prog.get(), &size), "GetCodeSize");
+  code.resize(size);
+  rtc_check(hiprtcGetCode(prog.get(), code.data()), "GetCode");
 #endif
-    // HIP modules are loaded on the active device: device_id.
-    auto lib = std::make_unique<Library>(code);
-    std::vector<const void*> fns;
-    for (const auto& e : missing) {
-      const char* lowered = nullptr;
-      rtc_check(SPFFT_RTC(GetLoweredName)(prog.get(), e.c_str(), &lowered), "GetLoweredName");
-      fns.push_back(lib->function(lowered));
-    }
-    // Nothing below throws: the cache stays consistent.
-    c.libraries.reserve(c.libraries.size() + 1);
-    for (std::size_t i = 0; i < missing.size(); ++i) {
-      c.kernels[{device_id, missing[i]}] = fns[i];
-    }
-    c.libraries.push_back(std::move(lib));
+  auto lib = std::make_unique<Library>(code, device_id);
+  std::vector<const void*> fns;
+  fns.reserve(missing.size());
+  for (const auto& e : missing) {
+    const char* lowered = nullptr;
+    rtc_check(SPFFT_RTC(GetLoweredName)(prog.get(), e.c_str(), &lowered), "GetLoweredName");
+    fns.push_back(lib->function(lowered));
   }
 
-  for (std::size_t i = 0; i < expressions.size(); ++i) {
-    result[i] = Kernel{c.kernels.at({device_id, expressions[i]}), true};
+  {
+    std::lock_guard<std::mutex> lock(c.mutex);
+    c.libraries.reserve(c.libraries.size() + 1);
+    bool inserted_any = false;
+    try {
+      for (std::size_t i = 0; i < missing.size(); ++i) {
+        if (c.kernels.try_emplace(make_cache_key(device_id, target, missing[i]), fns[i]).second) {
+          inserted_any = true;
+        }
+      }
+    } catch (...) {
+      if (inserted_any) {
+        c.libraries.push_back(std::move(lib));
+      }
+      throw;
+    }
+    if (inserted_any) {
+      c.libraries.push_back(std::move(lib));
+    }
+    for (std::size_t i = 0; i < expressions.size(); ++i) {
+      result[i] = Kernel{c.kernels.at(make_cache_key(device_id, target, expressions[i])), true};
+    }
   }
   return result;
 }
@@ -337,6 +384,7 @@ void set_max_dynamic_shared(const Kernel& kernel, int bytes, [[maybe_unused]] in
                   cudaFuncAttributeMaxDynamicSharedMemorySize, bytes, device_id),
               "KernelSetAttributeForDevice");
   } else {
+    GpuDeviceGuard guard(device_id);
     gpu_check(cudaFuncSetAttribute(kernel.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes),
               "FuncSetAttribute");
   }

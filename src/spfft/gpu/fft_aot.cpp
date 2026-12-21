@@ -50,7 +50,7 @@ private:
 bool catalog_available(const AotCatalog& cat, int device_id) {
   static CatalogCache cache;
   return cache.get(cat, device_id, [&] {
-    return cat.probe_kernel && precompiled_available(cat.probe_kernel);
+    return cat.probe_kernel && precompiled_available(cat.probe_kernel, device_id);
   });
 }
 

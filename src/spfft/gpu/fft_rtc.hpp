@@ -25,8 +25,8 @@ struct Kernel {
 
 [[nodiscard]] DeviceLimits device_limits(int device_id);
 
-// Whether the precompiled kernel fn has an image for the active device.
-[[nodiscard]] bool precompiled_available(const void* fn);
+// Whether the precompiled kernel fn has an image for device_id.
+[[nodiscard]] bool precompiled_available(const void* fn, int device_id);
 
 // Compile the kernels named by the C++ name expressions (e.g. "&ns::kernel<float2, 3>") of the
 // embedded FFT sources for device device_id, or take them from the cache. Throws GPUFFTError if
@@ -34,7 +34,7 @@ struct Kernel {
 [[nodiscard]] std::vector<Kernel> compile_kernels(std::span<const std::string> expressions,
                                                   int device_id, const std::string& target);
 
-// Allow the kernel bytes of dynamic shared memory on device_id (the active device).
+// Allow the kernel bytes of dynamic shared memory on device_id.
 void set_max_dynamic_shared(const Kernel& kernel, int bytes, int device_id);
 
 // Launch the kernel on a grid of grid_x * grid_y blocks of block threads.

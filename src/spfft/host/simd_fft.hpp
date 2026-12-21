@@ -478,6 +478,7 @@ struct SimdZContext {
   std::size_t ld_sticks = 0;
   bool is_distributed_exchange = false;
   bool stream_sticks = false;
+  bool prefetch_sticks = false;
   bool stream_sparse_out = false;
   T scale = T{1};
 };

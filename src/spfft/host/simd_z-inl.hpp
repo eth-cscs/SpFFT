@@ -125,7 +125,7 @@ void z_forward_block_kernel(const SimdFftPlanData<T>& plan, const SimdZContext<T
     // Local rows have padding, but forward packing only initializes the occupied sticks.
     // Mask the tail on every backend so unused lanes cannot raise FP exceptions.
     if (cnt == kV) {
-      if (ctx.stream_sticks) {
+      if (ctx.prefetch_sticks) {
         res =
             Exec::template execute_strided_to_packed<-1, true>(plan, sticks_t + k0, ld, buf0, buf1);
       } else {

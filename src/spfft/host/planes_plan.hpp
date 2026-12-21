@@ -374,8 +374,8 @@ private:
     // the lines before writing them, which for lines last held by another core's cache also costs
     // a cross-core transfer. Smaller sticks_t are better kept in cache. Streaming stores of whole
     // cache lines need the padded rows of local plans.
-    stream_sticks_ = simd_has_streaming_stores() && !is_distributed_exchange_ &&
-                     sticks_bytes >= kStreamSticksMinBytes;
+    prefetch_sticks_ = sticks_bytes >= kStreamSticksMinBytes;
+    stream_sticks_ = simd_has_streaming_stores() && !is_distributed_exchange_ && prefetch_sticks_;
 
     // A single cache line of sticks runs directly in L1d without needing an L2 staging block.
     block_size_ = std::min(kMinBlock, std::max<IntType>(1, num_local_sticks_));
@@ -673,6 +673,7 @@ private:
     ctx.ld_sticks = static_cast<std::size_t>(ld_sticks_);
     ctx.is_distributed_exchange = is_distributed_exchange_;
     ctx.stream_sticks = stream_sticks_;
+    ctx.prefetch_sticks = prefetch_sticks_;
     ctx.stream_sparse_out = stream_sparse_out_;
     ctx.scale = scale_;
     return ctx;
@@ -1229,6 +1230,7 @@ private:
   IntType block_size_ = 1;
   IntType ld_sticks_ = 0;  // leading dimension of sticks_t
   bool stream_sticks_ = false;
+  bool prefetch_sticks_ = false;
   bool stream_dense_ = false;
   bool stream_sparse_out_ = false;
   bool prefetch_work_ = false;

@@ -26,7 +26,9 @@ void gpu_deallocate(void* ptr, MemoryType memory_type, void* gpu_stream) noexcep
 class GpuPoolUser {
 public:
   GpuPoolUser() noexcept = default;
-  explicit GpuPoolUser(int device_id);
+  // retired_stream: if non-null, a plan-owned stream that will be destroyed right after this
+  // GpuPoolUser; cached events recorded on it are synchronized and cleared on destruction.
+  explicit GpuPoolUser(int device_id, void* retired_stream = nullptr);
   ~GpuPoolUser() noexcept;
 
   GpuPoolUser(const GpuPoolUser&) = delete;
@@ -38,6 +40,7 @@ private:
   void reset() noexcept;
 
   int device_id_ = -1;  // -1: none
+  void* retired_stream_ = nullptr;
 };
 
 }  // namespace spfft::detail

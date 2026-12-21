@@ -60,12 +60,25 @@ public:
     ++num_users_;
   }
 
-  void remove_user() noexcept {
+  void remove_user(GpuStream retired_stream = nullptr) noexcept {
     std::vector<Block> unused;
+    std::vector<GpuEventHandle> retired_events;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       --num_users_;
       unused = take_unused();
+      if (retired_stream != nullptr && unused.empty()) {
+        for (Block& block : cached_) {
+          if (block.stream == retired_stream) {
+            try {
+              retired_events.push_back(std::move(block.event));
+            } catch (...) {
+              block.event.reset();
+            }
+            block.stream = nullptr;
+          }
+        }
+      }
     }
     free_blocks(unused);
   }
@@ -226,48 +239,50 @@ private:
       in_use_.try_emplace(ptr).first->second = std::move(*best);
       cached_.erase(best);
     }
-    // Order the new use after the work that used the block before, unless that work is done.
-    // Equal stream handles do not suffice: a destroyed stream's handle can be reused by a new
-    // stream while the old work is still running. The block is in use meanwhile, so its event
-    // stays valid.
-    try {
-      const GpuStatus done = SPFFT_RT(EventQuery)(event);
-      if (done == SPFFT_RT(ErrorNotReady)) {
-        // ROCm before 7.0 also sets the last error for a pending event.
-        gpu_ignore(done);
-        if (pinned_) {
-          gpu_check(SPFFT_RT(EventSynchronize)(event), "EventSynchronize");
+    if (event != nullptr) {
+      // Order the new use after the work that used the block before, unless that work is done.
+      // Equal stream handles do not suffice: a destroyed stream's handle can be reused by a new
+      // stream while the old work is still running. The block is in use meanwhile, so its event
+      // stays valid.
+      try {
+        const GpuStatus done = SPFFT_RT(EventQuery)(event);
+        if (done == SPFFT_RT(ErrorNotReady)) {
+          // ROCm before 7.0 also sets the last error for a pending event.
+          gpu_ignore(done);
+          if (pinned_) {
+            gpu_check(SPFFT_RT(EventSynchronize)(event), "EventSynchronize");
+          } else {
+            gpu_check(SPFFT_RT(StreamWaitEvent)(stream, event, 0), "StreamWaitEvent");
+          }
         } else {
-          gpu_check(SPFFT_RT(StreamWaitEvent)(stream, event, 0), "StreamWaitEvent");
+          gpu_check(done, "EventQuery");
         }
-      } else {
-        gpu_check(done, "EventQuery");
-      }
-    } catch (...) {
-      // Not usable on stream: back to the cache, or freed if caching fails. A user may have gone
-      // away meanwhile, which only returns the cached blocks if none is in use.
-      std::optional<Block> uncached;
-      std::vector<Block> unused;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = in_use_.find(ptr);
-        uncached.emplace(std::move(it->second));
-        in_use_.erase(it);
-        try {
-          cached_.push_back(std::move(*uncached));
-          uncached.reset();
-        } catch (...) {
+      } catch (...) {
+        // Not usable on stream: back to the cache, or freed if caching fails. A user may have gone
+        // away meanwhile, which only returns the cached blocks if none is in use.
+        std::optional<Block> uncached;
+        std::vector<Block> unused;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          const auto it = in_use_.find(ptr);
+          uncached.emplace(std::move(it->second));
+          in_use_.erase(it);
+          try {
+            cached_.push_back(std::move(*uncached));
+            uncached.reset();
+          } catch (...) {
+          }
+          unused = take_unused();
         }
-        unused = take_unused();
-      }
-      if (uncached) {
-        if (uncached->event.get() != nullptr) {
-          gpu_ignore(SPFFT_RT(EventSynchronize)(uncached->event.get()));
+        if (uncached) {
+          if (uncached->event.get() != nullptr) {
+            gpu_ignore(SPFFT_RT(EventSynchronize)(uncached->event.get()));
+          }
+          free_block(uncached->ptr);
         }
-        free_block(uncached->ptr);
+        free_blocks(unused);
+        throw;
       }
-      free_blocks(unused);
-      throw;
     }
     return ptr;
   }
@@ -347,7 +362,8 @@ void release_to_pool(void* ptr, MemoryType type, GpuStream stream) noexcept {
 
 }  // namespace
 
-GpuPoolUser::GpuPoolUser(int device_id) : device_id_(device_id) {
+GpuPoolUser::GpuPoolUser(int device_id, void* retired_stream)
+    : device_id_(device_id), retired_stream_(retired_stream) {
   DevicePool& gpu = device_pool(device_id_, MemoryType::GPU);
   DevicePool& pinned = device_pool(device_id_, MemoryType::Pinned);
   gpu.add_user();
@@ -357,12 +373,14 @@ GpuPoolUser::GpuPoolUser(int device_id) : device_id_(device_id) {
 GpuPoolUser::~GpuPoolUser() noexcept { reset(); }
 
 GpuPoolUser::GpuPoolUser(GpuPoolUser&& other) noexcept
-    : device_id_(std::exchange(other.device_id_, -1)) {}
+    : device_id_(std::exchange(other.device_id_, -1)),
+      retired_stream_(std::exchange(other.retired_stream_, nullptr)) {}
 
 GpuPoolUser& GpuPoolUser::operator=(GpuPoolUser&& other) noexcept {
   if (this != &other) {
     reset();
     device_id_ = std::exchange(other.device_id_, -1);
+    retired_stream_ = std::exchange(other.retired_stream_, nullptr);
   }
   return *this;
 }
@@ -370,13 +388,18 @@ GpuPoolUser& GpuPoolUser::operator=(GpuPoolUser&& other) noexcept {
 void GpuPoolUser::reset() noexcept {
   if (device_id_ >= 0) {
     NoThrowGpuDeviceGuard guard(device_id_);
+    const auto retired = static_cast<GpuStream>(retired_stream_);
+    if (retired != nullptr) {
+      gpu_ignore(SPFFT_RT(StreamSynchronize)(retired));
+    }
     // The constructor created both pools.
     for (MemoryType type : {MemoryType::GPU, MemoryType::Pinned}) {
       if (DevicePool* pool = find_device_pool(device_id_, type)) {
-        pool->remove_user();
+        pool->remove_user(retired);
       }
     }
     device_id_ = -1;
+    retired_stream_ = nullptr;
   }
 }
 

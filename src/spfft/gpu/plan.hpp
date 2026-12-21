@@ -307,10 +307,6 @@ private:
 
     GpuDeviceGuard guard(device_id_);
     gpu_init_context();
-    // Keeps the default allocator's pools of the device cached while the plan exists.
-    if (allocator_ == default_allocator() && num_global_sticks_ > 0) {
-      pool_user_ = GpuPoolUser(device_id_);
-    }
 
     if (opt_impl.gpu.stream.has_value()) {
       stream_ = static_cast<GpuStream>(*opt_impl.gpu.stream);
@@ -320,6 +316,12 @@ private:
       owned_stream_ = GpuStreamHandle(device_id_);
       stream_ = owned_stream_.get();
       sync_on_return_ = true;
+    }
+
+    // Keeps the default allocator's pools of the device cached while the plan exists. Pass the
+    // plan-owned stream so its cached events are retired before owned_stream_ is destroyed.
+    if (allocator_ == default_allocator() && num_global_sticks_ > 0) {
+      pool_user_ = GpuPoolUser(device_id_, owned_stream_.get());
     }
 
     if (opt_impl.gpu.gpu_direct.has_value()) {
@@ -767,10 +769,11 @@ private:
 #endif
   }
 
-  // Declared first so owned_stream_ is destroyed LAST (after the FFT and all GPU buffers).
+  // Declared first so owned_stream_ is destroyed LAST (after the FFT, all GPU buffers, and
+  // pool_user_, which synchronizes and retires events recorded on owned_stream_).
   int device_id_ = 0;
-  GpuPoolUser pool_user_;  // keeps the default device memory pool cached while the plan exists
   GpuStreamHandle owned_stream_;
+  GpuPoolUser pool_user_;  // keeps the default device memory pool cached while the plan exists
   GpuStream stream_ = nullptr;
   bool sync_on_return_ = true;
   bool use_gpu_direct_ = false;

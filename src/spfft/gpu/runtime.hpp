@@ -341,6 +341,7 @@ public:
   void reset() noexcept {
     if (owns_) {
       NoThrowGpuDeviceGuard guard(device_id_);
+      gpu_ignore(SPFFT_GPU_PREFIX(StreamSynchronize)(stream_));
       gpu_ignore(SPFFT_GPU_PREFIX(StreamDestroy)(stream_));
       stream_ = nullptr;
       owns_ = false;

@@ -147,6 +147,9 @@ public:
     if (SPFFT_RTC(GetProgramLog)(prog_, log.data()) != kRtcSuccess) {
       return {};
     }
+    while (!log.empty() && log.back() == '\0') {
+      log.pop_back();
+    }
     return log;
   }
 

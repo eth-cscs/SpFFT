@@ -1194,4 +1194,62 @@ TEST(ThreadSafety, ConcurrentDistinctPlans) {
   EXPECT_EQ(errors.load(), 0);
 }
 
+TEST(LocalBatchParallel, ThinGridLargeBatchC2CAndR2C) {
+  auto alloc = std::make_shared<TrackingAllocator>();
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(4).set_allocator(alloc);
+
+  // Thin grid (dim_z = 2, few sticks) with batch_size = 8 > num_threads = 4 triggers batch-parallel
+  // execution across threads.
+  const spfft::IntType batch = 8, dx = 12, dy = 10, dz = 2;
+  {
+    const std::vector<spfft::IntType> idx{0, 0, 0, 1, 0, 1, -1, 2, 0, 2, -1, 1};
+    spfft::Plan3DSparseC2C<double> plan(batch, dx, dy, dz, idx, opts);
+    std::vector<std::complex<double>> sparse(plan.sparse_buffer_size());
+    for (std::size_t i = 0; i < sparse.size(); ++i) {
+      sparse[i] = {0.5 + 0.1 * static_cast<double>(i), -0.3 * static_cast<double>(i % 7)};
+    }
+    std::vector<std::complex<double>> space(plan.dense_buffer_size());
+    std::vector<std::complex<double>> back(plan.sparse_buffer_size());
+    plan.backward(sparse.data(), space.data());
+    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    EXPECT_LT(test_util::rel_l2_error_complex(back.data(), sparse.data(), sparse.size()), 1e-12);
+
+    std::vector<double> field(static_cast<std::size_t>(dx * dy * dz));
+    for (std::size_t i = 0; i < field.size(); ++i) {
+      field[i] = 1.0 + 0.05 * static_cast<double>(i % 13);
+    }
+    std::vector<std::complex<double>> bmf(plan.sparse_buffer_size());
+    plan.backward_multiply_forward(sparse.data(), field.data(), bmf.data(),
+                                   spfft::ScalingType::Full);
+    for (spfft::IntType b = 0; b < batch; ++b) {
+      for (std::size_t i = 0; i < field.size(); ++i) {
+        space[static_cast<std::size_t>(b) * field.size() + i] *= field[i];
+      }
+    }
+    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    EXPECT_LT(test_util::rel_l2_error_complex(bmf.data(), back.data(), back.size()), 1e-12);
+  }
+  {
+    const auto problem =
+        test_util::make_random_r2c_problem<double>(dx, dy, dz, batch, 0.4, true, true, 77);
+    spfft::Plan3DSparseR2C<double> plan(batch, dx, dy, dz, problem.indices, opts);
+    std::vector<double> space(plan.dense_buffer_size());
+    std::vector<std::complex<double>> back(plan.sparse_buffer_size());
+    plan.backward(problem.values.data(), space.data());
+    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    EXPECT_LT(test_util::rel_l2_error_complex(back.data(), problem.values.data(), back.size()),
+              1e-12);
+
+    std::vector<double> field(static_cast<std::size_t>(dx * dy * dz), 2.5);
+    std::vector<std::complex<double>> bmf(plan.sparse_buffer_size());
+    plan.backward_multiply_forward(problem.values.data(), field.data(), bmf.data(),
+                                   spfft::ScalingType::Full);
+    for (std::size_t i = 0; i < back.size(); ++i) {
+      EXPECT_LT(std::abs(bmf[i] - 2.5 * problem.values[i]), 1e-11);
+    }
+  }
+  EXPECT_TRUE(alloc->ok());
+}
+
 }  // namespace

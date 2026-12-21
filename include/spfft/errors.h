@@ -9,7 +9,11 @@ extern "C" {
 #endif
 
 /** @brief Error codes returned by C API functions and by C++ GenericError::error_code(). */
+#ifdef __cplusplus
+enum SpfftError : int {
+#else
 enum SpfftError {
+#endif
   /**
    * Success. No error.
    */

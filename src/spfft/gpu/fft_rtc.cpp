@@ -286,7 +286,7 @@ std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, in
 #else
     const std::string arch = "--gpu-architecture=" + target;
 #endif
-    const char* options[] = {arch.c_str(), "-std=c++17"};
+    const char* options[] = {arch.c_str(), "-std=c++20"};
     if (SPFFT_RTC(CompileProgram)(prog.get(), 2, options) != kRtcSuccess) {
       throw GPUFFTError("SpFFT: Runtime compilation of the FFT kernels failed:\n" + prog.log());
     }

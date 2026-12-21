@@ -280,16 +280,19 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profi
   const auto rule =
       tuning && tuning->algorithm ? tuning->algorithm(dev, q) : algorithm_rule(profile, dev, q);
   require(rule.method != Method::Full || (q.real && q.axis == 0));
-  const auto fits = [&](int length) {
+  const auto fits = [&](int length, bool direct_pass) {
+    const auto direct = direct_pass ? profile.direct_orders : std::span<const RadixOrder>{};
     return std::size_t(length) <= dev.shared_optin / q.bytes &&
-           std::size_t(line_stride(length, q.bytes, profile.policy)) * q.bytes <= dev.shared_optin;
+           std::size_t(line_stride(length, q.bytes, profile.policy, profile.orders, direct)) *
+                   q.bytes <=
+               dev.shared_optin;
   };
   const int half = q.n / 2;
   const bool packed = rule.method == Method::Automatic && q.real && q.axis == 0 && q.n >= 4 &&
-                      q.n % 2 == 0 && Factors(half).remainder == 1 && fits(half);
+                      q.n % 2 == 0 && Factors(half).remainder == 1 && fits(half, true);
   const int n = packed ? half : q.n;
   const int padded = fft_length(n);
-  bool multi = !fits(padded) || rule.method == Method::Multi;
+  bool multi = !fits(padded, padded == n) || rule.method == Method::Multi;
   auto a = plan_length(n, multi, padded, profile.orders);
   if (rule.method == Method::Bluestein) {
     const int d = rule.split;
@@ -297,7 +300,7 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profi
     const int m = rule.padding ? rule.padding : padded;
     require(m > n && m % d == 0 && m / d >= 2LL * (n / d) - 1 && Factors(m / d).remainder == 1 &&
             m <= INT_MAX - n);
-    multi = !fits(m);
+    multi = !fits(m, false);
     require(!multi || d == 1);
     a = {m, d};
   } else if (rule.method == Method::Rader) {
@@ -309,9 +312,12 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profi
   }
   const bool padded_tile =
       !a.generator && a.radix == 1 && q.axis != 1 && !(q.forward && q.axis == 2 && a.length == n);
-  const int tile_length =
-      a.generator ? a.length + 2 * a.radix
-                  : (padded_tile ? line_stride(a.length, q.bytes, profile.policy) : a.length);
+  const auto tile_direct = a.length == n ? profile.direct_orders : std::span<const RadixOrder>{};
+  const int tile_length = a.generator
+                              ? a.length + 2 * a.radix
+                              : (padded_tile ? line_stride(a.length, q.bytes, profile.policy,
+                                                           profile.orders, tile_direct)
+                                             : a.length);
   if (!multi && std::size_t(tile_length) * q.bytes > dev.shared_optin) {
     require(rule.method == Method::Automatic);
     multi = true;

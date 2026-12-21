@@ -17,9 +17,11 @@ namespace spfft::detail::gpu_fft {
 // R values: for 16-byte values, a gcd(R, 8)-way bank conflict. When Policy::pad_fp64_bank_conflicts
 // is enabled, lengths with a first radix of 4 or 8 (other than powers of two, which use an XOR
 // swizzle) are padded by one value every 128 bytes.
-inline constexpr int line_stride(int n, int complex_bytes, const Policy& policy) {
+inline constexpr int line_stride(int n, int complex_bytes, const Policy& policy,
+                                 std::span<const RadixOrder> orders = {},
+                                 std::span<const RadixOrder> direct = {}) {
   if (!policy.pad_fp64_bank_conflicts || complex_bytes != 16 || (n & (n - 1)) == 0 ||
-      Factors(n).radix[0] % 4 != 0) {
+      Factors(n, orders, direct).radix[0] % 4 != 0) {
     return n;
   }
   return n + n / 8;
@@ -148,7 +150,10 @@ struct Geometry {
         axis == 1 ? policy.min_y_row_bytes
                   : std::max(policy.min_z_row_bytes, policy.min_z_row_elements * complex_bytes);
     // Each Rader subtransform saves x[0] and the DC value alongside the tile.
-    const int tile = rader ? n + 2 * radix : line_stride(n, complex_bytes, policy);
+    const auto direct =
+        radix == 1 && n == transform_length ? profile.direct_orders : std::span<const RadixOrder>{};
+    const int tile =
+        rader ? n + 2 * radix : line_stride(n, complex_bytes, policy, profile.orders, direct);
     if (axis != 0 && batch * complex_bytes < min_row_bytes) {
       const int wide = min_row_bytes / complex_bytes;
       if (wide * threads <= 1024 && tile * wide * complex_bytes <= 64 * 1024) {
@@ -194,7 +199,7 @@ constexpr Parameters defaults(int axis, int n, int bytes, int radix, int length,
   const Geometry g(axis, n, bytes, radix, length, profile, packed, threads);
   const auto direct =
       radix == 1 && n == length ? profile.direct_orders : std::span<const RadixOrder>{};
-  return {g.threads, g.batch, line_stride(n, bytes, profile.policy),
+  return {g.threads, g.batch, line_stride(n, bytes, profile.policy, profile.orders, direct),
           Factors(n / radix, profile.orders, direct), Factors(radix, profile.orders)};
 }
 

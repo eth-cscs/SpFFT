@@ -202,10 +202,11 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
     init_sticks(local, exchange);
     std::vector<Complex> roots_host;
+    GpuBuffer<Complex> scratch;
+    GpuStreamSyncGuard uploads(ctx.stream, ctx.device_id);
     build(bwd, false, roots_host);
     build(fwd, true, roots_host);
     compile();
-    host_maps.clear();
 
     // R2C backward: the half spectrum fits in the real output where its rows have the same size.
     separate_spectrum =
@@ -213,8 +214,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
 
     roots = ctx.alloc_gpu<Complex>(roots_host.size());
     // Normalized spectra for the Rader and Bluestein convolutions.
-    GpuBuffer<Complex> scratch = ctx.alloc_gpu<Complex>(scratch_size);
-    GpuStreamSyncGuard uploads(ctx.stream, ctx.device_id);
+    scratch = ctx.alloc_gpu<Complex>(scratch_size);
     gpu_memcpy_async(roots.data(), roots_host.data(), roots.bytes(), kMemcpyH2D, ctx.stream);
     for (Direction* d : {&bwd, &fwd}) {
       for (const Pass& pass : d->pass) {
@@ -224,6 +224,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       }
     }
     uploads.synchronize();
+    host_maps.clear();
   }
 
   // Sticks of this rank and their (x, y) columns.
@@ -272,9 +273,10 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       }
     }
     auto buffer = std::make_shared<GpuBuffer<int>>(ctx.alloc_gpu<int>(map.size()));
-    gpu_memcpy_async(buffer->data(), map.data(), buffer->bytes(), kMemcpyH2D, ctx.stream);
-    gpu_stream_synchronize(ctx.stream);
     host_maps.emplace_back(map, buffer);
+    // Keep the host copy in host_maps alive until the single uploads.synchronize() at setup end.
+    gpu_memcpy_async(buffer->data(), host_maps.back().first.data(), buffer->bytes(), kMemcpyH2D,
+                     ctx.stream);
     return buffer;
   }
 

@@ -34,7 +34,11 @@ using GpuPointerAttributes = hipPointerAttribute_t;
 #endif
 
 inline constexpr GpuStatus kGpuSuccess = SPFFT_GPU_PREFIX(Success);
-inline constexpr GpuStatus kGpuErrorMemoryAllocation = SPFFT_GPU_PREFIX(ErrorMemoryAllocation);
+#if defined(SPFFT_CUDA)
+inline constexpr GpuStatus kGpuErrorMemoryAllocation = cudaErrorMemoryAllocation;
+#elif defined(SPFFT_ROCM)
+inline constexpr GpuStatus kGpuErrorMemoryAllocation = hipErrorOutOfMemory;
+#endif
 inline constexpr GpuStatus kGpuErrorInvalidValue = SPFFT_GPU_PREFIX(ErrorInvalidValue);
 
 inline constexpr GpuMemcpyKind kMemcpyH2D = SPFFT_GPU_PREFIX(MemcpyHostToDevice);

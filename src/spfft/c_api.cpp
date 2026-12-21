@@ -52,12 +52,10 @@ std::span<const int32_t> make_indices_span(int32_t num_elements, const int32_t* 
   return {indices, static_cast<std::size_t>(num_elements) * 3};
 }
 
-// extra: plan constructor arguments between the indices and the options.
-template <typename HandleStruct, typename PlanType, typename... Extra>
+template <typename HandleStruct, typename PlanType>
 SpfftError create_local_plan_impl(HandleStruct** out_plan, int32_t batch_size, int32_t dim_x,
                                   int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                  const int32_t* indices, SpfftConstOptions opts,
-                                  Extra... extra) noexcept {
+                                  const int32_t* indices, SpfftConstOptions opts) noexcept {
   return run_c_api([&] {
     require_non_null(out_plan, "plan");
     *out_plan = nullptr;
@@ -65,18 +63,17 @@ SpfftError create_local_plan_impl(HandleStruct** out_plan, int32_t batch_size, i
     const spfft::Options default_opts;
     const spfft::Options& effective_opts = opts ? opts->opts : default_opts;
     auto handle = std::make_unique<HandleStruct>(
-        HandleStruct{PlanType(batch_size, dim_x, dim_y, dim_z, span, extra..., effective_opts)});
+        HandleStruct{PlanType(batch_size, dim_x, dim_y, dim_z, span, effective_opts)});
     *out_plan = handle.release();
   });
 }
 
-// extra: plan constructor arguments between the indices and the options.
-template <typename HandleStruct, typename PlanType, typename... Extra>
+template <typename HandleStruct, typename PlanType>
 SpfftError create_distributed_plan_impl(HandleStruct** out_plan, SpfftConstComm comm,
                                         int32_t batch_size, int32_t dim_x, int32_t dim_y,
                                         int32_t dim_z, int32_t dim_z_local,
                                         int32_t num_local_elements, const int32_t* indices,
-                                        SpfftConstOptions opts, Extra... extra) noexcept {
+                                        SpfftConstOptions opts) noexcept {
   return run_c_api([&] {
 #ifndef SPFFT_MPI
     require_non_null(out_plan, "plan");
@@ -90,7 +87,6 @@ SpfftError create_distributed_plan_impl(HandleStruct** out_plan, SpfftConstComm 
     (void)num_local_elements;
     (void)indices;
     (void)opts;
-    ((void)extra, ...);
     throw spfft::NotImplementedError("SpFFT: Library was built without MPI support");
 #else
     // A null comm cannot be agreed on. Fail on all ranks if the other arguments are invalid on any,
@@ -112,8 +108,7 @@ SpfftError create_distributed_plan_impl(HandleStruct** out_plan, SpfftConstComm 
     });
     agreement.agree();
     const spfft::Options& effective_opts = opts ? opts->opts : *default_opts;
-    PlanType plan(comm->comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, span, extra...,
-                  effective_opts);
+    PlanType plan(comm->comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, span, effective_opts);
     std::unique_ptr<HandleStruct> handle;
     agreement.run([&] { handle = std::make_unique<HandleStruct>(std::move(plan)); });
     agreement.agree();

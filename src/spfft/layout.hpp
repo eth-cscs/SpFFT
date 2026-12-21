@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -367,27 +368,18 @@ struct PlanSetup {
     const IntType comm_size = comm.size();
     const auto num_ranks = static_cast<std::size_t>(comm_size);
 
-    struct RankParams {
-      IntType batch_size;
-      IntType dim_x;
-      IntType dim_y;
-      IntType dim_z;
-      IntType dim_z_local;
-      IntType num_local_sticks;
-      IntType num_local_elements;
-    };
+    using RankParams = std::array<IntType, 7>;
+    static_assert(sizeof(RankParams) == 7 * sizeof(IntType));
 
-    // Allocate the receive buffer and prepare the datatype before agreeing to enter Allgather.
+    // Allocate the receive buffer before agreeing to enter Allgather.
     RankAgreement agreement(mpi_comm, "Distributed plan creation");
     std::vector<RankParams> all_params;
-    MpiDatatypeHandle param_type;
     agreement.run([&] {
       layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z_local);
       layout.comm_ = comm;
       setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
       layout.init_local_counts(setup.local);
       all_params.resize(num_ranks);
-      param_type = MpiDatatypeHandle::create_contiguous(7, MPI_INT32_T);
     });
     agreement.agree();
     const RankParams local_params{batch_size,
@@ -397,8 +389,8 @@ struct PlanSetup {
                                   dim_z_local,
                                   layout.num_local_sticks_,
                                   layout.num_local_elements_};
-    mpi_check(MPI_Allgather(&local_params, 1, param_type.get(), all_params.data(), 1,
-                            param_type.get(), mpi_comm),
+    mpi_check(MPI_Allgather(local_params.data(), 7, MPI_INT32_T, all_params.data(), 7, MPI_INT32_T,
+                            mpi_comm),
               "MPI_Allgather");
 
     std::vector<int> stick_counts_int;
@@ -412,19 +404,18 @@ struct PlanSetup {
 
       for (std::size_t r = 0; r < num_ranks; ++r) {
         const auto& p = all_params[r];
-        if (p.batch_size != batch_size || p.dim_x != dim_x || p.dim_y != dim_y ||
-            p.dim_z != dim_z) {
+        if (p[0] != batch_size || p[1] != dim_x || p[2] != dim_y || p[3] != dim_z) {
           throw InputError("SpFFT: Distributed plan parameters mismatch across MPI ranks");
         }
         if (total_z > dim_z) {
           throw InputError("SpFFT: Sum of dim_z_local across MPI ranks must equal dim_z");
         }
         ranks.z_offsets[r] = static_cast<IntType>(total_z);
-        ranks.z_per_rank[r] = p.dim_z_local;
-        ranks.stick_counts[r] = p.num_local_sticks;
-        total_z += p.dim_z_local;
-        total_sticks += p.num_local_sticks;
-        total_elems += p.num_local_elements;
+        ranks.z_per_rank[r] = p[4];
+        ranks.stick_counts[r] = p[5];
+        total_z += p[4];
+        total_sticks += p[5];
+        total_elems += p[6];
       }
 
       if (total_z != dim_z) {
@@ -432,9 +423,11 @@ struct PlanSetup {
       }
       const std::int64_t max_possible_sticks =
           static_cast<std::int64_t>(layout.dim_x_freq_) * static_cast<std::int64_t>(dim_y);
-      if (total_sticks > max_possible_sticks ||
-          total_sticks > static_cast<std::int64_t>(std::numeric_limits<IntType>::max())) {
+      if (total_sticks > max_possible_sticks) {
         throw InputError("SpFFT: Total z-stick count exceeds grid plane size");
+      }
+      if (total_sticks > static_cast<std::int64_t>(std::numeric_limits<IntType>::max())) {
+        throw InputError("SpFFT: Total z-stick count exceeds IntType range");
       }
 
       layout.local_z_offset_ = ranks.z_offsets[static_cast<std::size_t>(comm_rank)];

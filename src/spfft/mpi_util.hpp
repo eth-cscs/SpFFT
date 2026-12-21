@@ -100,8 +100,7 @@ private:
   void reset() noexcept {
     if (type_ != MPI_DATATYPE_NULL) {
       int finalized = 0;
-      MPI_Finalized(&finalized);
-      if (!finalized) {
+      if (MPI_Finalized(&finalized) == MPI_SUCCESS && !finalized) {
         MPI_Type_free(&type_);
       }
       type_ = MPI_DATATYPE_NULL;
@@ -148,8 +147,7 @@ private:
   void reset() noexcept {
     if (comm_ != MPI_COMM_NULL) {
       int finalized = 0;
-      MPI_Finalized(&finalized);
-      if (!finalized) {
+      if (MPI_Finalized(&finalized) == MPI_SUCCESS && !finalized) {
         MPI_Comm_free(&comm_);
       }
       comm_ = MPI_COMM_NULL;

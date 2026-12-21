@@ -60,12 +60,21 @@ namespace spfft::detail {
   }
 }
 
+class RemoteUnknownError final : public GenericError {
+public:
+  using GenericError::GenericError;
+
+  SpfftError error_code() const noexcept override { return SPFFT_UNKNOWN_ERROR; }
+};
+
 // Throw the exception type of error_code, reporting that operation failed on another MPI rank.
 [[noreturn]] inline void throw_error_of_rank(IntType error_code, IntType rank,
                                              const char* operation) {
   const std::string msg =
       std::string("SpFFT: ") + operation + " failed on MPI rank " + std::to_string(rank);
   switch (error_code) {
+    case SPFFT_UNKNOWN_ERROR:
+      throw RemoteUnknownError(msg);
     case SPFFT_INPUT_ERROR:
       throw InputError(msg);
     case SPFFT_MEMORY_ALLOC_ERROR:

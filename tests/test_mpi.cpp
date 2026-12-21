@@ -1440,4 +1440,55 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
   }
 }
 
+TEST(MpiEdgeCases, RankAgreementUnknownErrorCode) {
+  GTEST_MPI_GUARD;
+  int rank = 0, size = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  MPI_Comm_size(MPI_COMM_WORLD, &size);
+  if (size < 2) {
+    GTEST_SKIP() << "Requires at least 2 MPI ranks";
+  }
+
+  struct ThrowingHostAllocator final : public spfft::Allocator {
+    bool should_throw = false;
+    void* allocate(std::size_t size_bytes, std::size_t alignment, spfft::MemoryType /*type*/,
+                   void* /*gpu_stream*/) override {
+      if (should_throw) {
+        throw std::runtime_error("custom non-SpFFT failure");
+      }
+      const std::size_t align = std::max(alignment, alignof(void*));
+      const std::size_t rounded = ((size_bytes + align - 1) / align) * align;
+      return std::aligned_alloc(align, rounded);
+    }
+    void deallocate(void* ptr, std::size_t /*size_bytes*/, std::size_t /*alignment*/,
+                    spfft::MemoryType /*type*/, void* /*gpu_stream*/) noexcept override {
+      std::free(ptr);
+    }
+  };
+
+  auto alloc = std::make_shared<ThrowingHostAllocator>();
+  auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_allocator(alloc);
+
+  const int dz_local = compute_dim_z_local(8, rank, size, 0);
+  const std::vector<spfft::IntType> idx =
+      (rank == 0) ? std::vector<spfft::IntType>{0, 0, 0} : std::vector<spfft::IntType>{};
+  spfft::Plan3DSparseC2C<double> plan(comm, 1, 4, 4, 8, dz_local, idx, opts);
+  std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(), {1.0, 0.0});
+  std::vector<std::complex<double>> space(plan.dense_buffer_size());
+
+  // Make rank 0 throw a non-SpFFT std::runtime_error during backward workspace allocation.
+  alloc->should_throw = (rank == 0);
+  SpfftError observed = SPFFT_SUCCESS;
+  try {
+    plan.backward(sparse.empty() ? nullptr : sparse.data(), space.empty() ? nullptr : space.data());
+  } catch (const spfft::GenericError& e) {
+    observed = e.error_code();
+  } catch (const std::runtime_error&) {
+    observed = SPFFT_UNKNOWN_ERROR;
+  }
+  EXPECT_EQ(observed, SPFFT_UNKNOWN_ERROR);
+}
+
 }  // namespace

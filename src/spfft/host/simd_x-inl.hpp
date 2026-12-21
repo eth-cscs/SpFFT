@@ -48,8 +48,8 @@ void x_backward_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y,
     return;
   }
 
-  for (IntType y = 0; y < dim_y; y += kV) {
-    const IntType rows = std::min(kV, dim_y - y);
+  for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+    rows = std::min(kV, dim_y - y);
     load_work_strip_to_packed(work, ld_work, dim_x, x_runs, x_gaps, y, rows, buf0);
     Complex* res = Exec::template execute_packed<+1>(plan, buf0, buf1);
     store_packed_to_space_strip<T, false>(res, plane_out, dim_x, y, rows, stream_dense, buf2);
@@ -88,8 +88,8 @@ void x_backward_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y,
       }
       return;
     }
-    for (IntType y = 0; y < dim_y; y += kV) {
-      const IntType rows = std::min(kV, dim_y - y);
+    for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+      rows = std::min(kV, dim_y - y);
       load_work_strip_to_packed(work, ld_work, dim_x_freq, x_runs, x_gaps, y, rows, buf2);
       Complex* res = Exec::execute_c2r(plan, buf2, buf0, buf1);
       Complex* staging = (res == buf0) ? buf1 : buf0;
@@ -100,8 +100,8 @@ void x_backward_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y,
 
   // Odd dim_x (including dim_x == 1): full complex IDFT with Hermitian completion.
   const std::size_t row_s = static_cast<std::size_t>(dim_x);
-  for (IntType y = 0; y < dim_y; y += kV) {
-    const IntType rows = std::min(kV, dim_y - y);
+  for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+    rows = std::min(kV, dim_y - y);
     load_work_strip_to_packed(work, ld_work, dim_x_freq, x_runs, x_gaps, y, rows, buf0);
     for (IntType l = 0; l < rows; ++l) {
       buf0[l] = Complex(buf0[l].real(), T{0});
@@ -154,8 +154,8 @@ void x_forward_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y,
     return;
   }
 
-  for (IntType y = 0; y < dim_y; y += kV) {
-    const IntType rows = std::min(kV, dim_y - y);
+  for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+    rows = std::min(kV, dim_y - y);
     load_space_strip_to_packed<T, false>(plane_in, dim_x, y, rows, buf0);
     Complex* res = Exec::template execute_packed<-1>(plan, buf0, buf1);
     store_packed_to_work_strip(res, work, ld_work, x_runs, y, rows);
@@ -188,8 +188,8 @@ void x_forward_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y, con
       }
       return;
     }
-    for (IntType y = 0; y < dim_y; y += kV) {
-      const IntType rows = std::min(kV, dim_y - y);
+    for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+      rows = std::min(kV, dim_y - y);
       load_space_strip_to_packed<T, true>(plane_in, dim_x, y, rows, buf0);
       Exec::execute_r2c(plan, buf0, buf1, buf2);
       store_packed_to_work_strip(buf2, work, ld_work, x_runs, y, rows);
@@ -199,8 +199,8 @@ void x_forward_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y, con
 
   // Odd dim_x (including dim_x == 1): pack real inputs into full complex DFT.
   const std::size_t row_s = static_cast<std::size_t>(dim_x);
-  for (IntType y = 0; y < dim_y; y += kV) {
-    const IntType rows = std::min(kV, dim_y - y);
+  for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+    rows = std::min(kV, dim_y - y);
     if (rows < kV) {
       std::fill_n(buf0, static_cast<std::size_t>(dim_x) * kV, Complex{});
     }
@@ -229,13 +229,13 @@ void x_bmf_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y, std::comple
   Complex* buf0 = simd_slice;
   Complex* buf1 = simd_slice + simd_buf_stride;
 
-  for (IntType y = 0; y < dim_y; y += kV) {
-    const IntType rows = std::min(kV, dim_y - y);
+  for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+    rows = std::min(kV, dim_y - y);
     load_work_strip_to_packed(work, ld_work, dim_x, x_runs, x_gaps, y, rows, buf0);
     Complex* cur = Exec::template execute_packed<+1>(plan, buf0, buf1);
     if (rows == kV) {
       IntType x = 0;
-      for (; x + kV <= dim_x; x += kV) {
+      for (; x <= dim_x - kV; x += kV) {
         Vec m[kV];
         Vec::load_real_dup(field_plane + static_cast<std::size_t>(y) * row_s + x, row_s, m);
         for (IntType k = 0; k < kV; ++k) {
@@ -281,13 +281,13 @@ void x_bmf_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y, std::co
   Complex* buf2 = simd_slice + 2 * simd_buf_stride;
 
   if (plan.is_even()) {
-    for (IntType y = 0; y < dim_y; y += kV) {
-      const IntType rows = std::min(kV, dim_y - y);
+    for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+      rows = std::min(kV, dim_y - y);
       load_work_strip_to_packed(work, ld_work, dim_x_freq, x_runs, x_gaps, y, rows, buf2);
       Complex* cur = Exec::execute_c2r(plan, buf2, buf0, buf1);
       if (rows == kV) {
         IntType j = 0;
-        for (; j + kV <= half_x; j += kV) {
+        for (; j <= half_x - kV; j += kV) {
           Vec m[kV];
           for (IntType l = 0; l < kV; ++l) {
             m[l] = Vec::loadu_scalars(field_plane + static_cast<std::size_t>(y + l) * row_s +
@@ -323,8 +323,8 @@ void x_bmf_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y, std::co
   }
 
   // Odd dim_x (including dim_x == 1): fused full-complex C2R -> real multiply -> R2C.
-  for (IntType y = 0; y < dim_y; y += kV) {
-    const IntType rows = std::min(kV, dim_y - y);
+  for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
+    rows = std::min(kV, dim_y - y);
     load_work_strip_to_packed(work, ld_work, dim_x_freq, x_runs, x_gaps, y, rows, buf0);
     for (IntType l = 0; l < rows; ++l) {
       buf0[l] = Complex(buf0[l].real(), T{0});

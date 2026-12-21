@@ -12,5 +12,5 @@ of a sphere of frequencies are dealt out to the ranks round-robin. See
 Run it on any number of ranks:
 
 ```console
-$ mpiexec -n 3 ./build/default/examples/example_c2c_mpi
+$ mpiexec -n 3 ./build/default/bin/example_c2c_mpi
 ```

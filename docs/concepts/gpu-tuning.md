@@ -22,7 +22,7 @@ For a 314 × 64 × 64 double-precision C2C transform, compare the default plan w
 to compute the forward x pass. Then change only the number of lines per block for Rader.
 
 ```sh
-bench=build/benchmark/bench_spfft_v2
+bench=build/bin/bench_spfft_v2
 for tune in '' 'axis=x,forward,bluestein=729' 'axis=x,forward,rader' 'axis=x,forward,rader,batch=4'
 do
   SPFFT_BENCH_TUNE="$tune" "$bench" --gpu --json -d 314,64,64 -w 10 -n 100
@@ -145,7 +145,7 @@ then sweeps in up to three phases, each starting from the winner of the previous
 3. **geometry**: thread counts from the stage radices, combined with lines per block.
 
 ```sh
-benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --axis x --direction forward \
+benchmark/tune_sweep.py build/bin/bench_spfft_v2 --axis x --direction forward \
   -- -d 270,64,64 -P double
 ```
 
@@ -190,7 +190,7 @@ ranking. The script prints each job's report when the job finishes, then a summa
 suggested entries.
 
 ```sh
-benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --gpus 0,1,2,3 \
+benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \
   --job '-d 270,64,64' --job '-d 360,64,64' --job '-d 400,64,64 -P float' \
   --job '--axis z --direction backward -d 64,64,250'
 ```

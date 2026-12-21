@@ -17,6 +17,12 @@ if(PROJECT_IS_TOP_LEVEL)
   endif()
 
   option(BUILD_SHARED_LIBS "Build shared libraries" ON)
+
+  # Collect executables (and DLLs on Windows) in one directory, mirroring the install layout.
+  # Only when top-level, so a parent project's output layout is left alone.
+  if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+  endif()
 endif()
 
 # Directory-scoped defaults for all SpFFT targets. Normal variables, so they do not leak into a

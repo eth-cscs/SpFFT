@@ -19,12 +19,12 @@ table entries for the architecture profile under src/spfft/gpu/tuning/profiles/.
 
 Example, forward x pass of a 270 x 64 x 64 FP64 grid:
 
-  benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --axis x --direction forward \\
+  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --axis x --direction forward \\
       -- -d 270,64,64 -P double
 
 Several passes, tuned in parallel on four GPUs, one pass per GPU at a time:
 
-  benchmark/tune_sweep.py build/benchmark/bench_spfft_v2 --gpus 0,1,2,3 \\
+  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \\
       --job '-d 270,64,64' --job '-d 360,64,64' --job '--axis z -d 64,64,250'
 
 Each benchmark process sees only its GPU, which also shortens GPU initialization.

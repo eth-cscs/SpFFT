@@ -15,5 +15,5 @@ tests when the tests are built too:
 ```console
 $ cmake --preset default
 $ cmake --build --preset default
-$ ./build/default/examples/example_c2c_local
+$ ./build/default/bin/example_c2c_local
 ```

@@ -124,7 +124,7 @@ For example, compare the two call patterns on the SIRIUS Si512 wave-function gri
 using eight CPU threads with pooled scratch memory or a GPU with device buffers.
 
 ```sh
-bench=build/benchmark/bench_spfft_v2
+bench=build/bin/bench_spfft_v2
 "$bench" --compare-product --case Si512-wf -t c2c -T 8 --pool -w 10 -n 100
 "$bench" --compare-product --case Si512-wf -t c2c --gpu -w 10 -n 100
 ```

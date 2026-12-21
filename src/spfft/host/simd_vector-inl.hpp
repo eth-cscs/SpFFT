@@ -329,6 +329,8 @@ struct ComplexVecImpl<T, true> {
       xpose4(t0, t2, t4, t6, r[0], r[2], r[4], r[6]);
       xpose4(t1, t3, t5, t7, r[1], r[3], r[5], r[7]);
     }
+#else
+    static_assert(sizeof(T) == 0, "Unsupported Highway fixed vector width");
 #endif
   }
 
@@ -446,6 +448,8 @@ struct ComplexVecImpl<T, true> {
         out[i] = hn::InterleaveWholeLower(d, e, e);
       }
     }
+#else
+    static_assert(sizeof(T) == 0, "Unsupported Highway fixed vector width");
 #endif
   }
 };

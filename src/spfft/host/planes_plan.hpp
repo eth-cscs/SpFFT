@@ -319,11 +319,6 @@ private:
     std::ignore =
         checked_mul(checked_mul(static_cast<std::size_t>(xy_workers()), work_stride_, kOverflow),
                     sizeof(Complex), kOverflow);
-    // The exchange buffer of distributed plans, in bytes (see make_workspace).
-    std::ignore = checked_mul(checked_mul(static_cast<std::size_t>(dim_z_local_),
-                                          static_cast<std::size_t>(num_global_sticks_),
-                                          "SpFFT: Exchange buffer size overflow"),
-                              sizeof(Complex), "SpFFT: Exchange buffer size overflow");
 
     prefetch_work_ = (work_elems * sizeof(Complex) >= kPrefetchWorkMinBytes);
     stream_dense_ =
@@ -359,7 +354,7 @@ private:
     }
   }
 
-  void init_local_z_layout(const LocalStickData& local) {
+  void init_local_z_layout(LocalStickData& local) {
     // Local plans pad the rows of sticks_t to whole cache lines, so that each block covers whole
     // lines of a row and no two threads write the same line. Distributed plans exchange unpadded
     // rows.
@@ -447,12 +442,6 @@ private:
     stream_sparse_out_ = simd_has_streaming_stores() && use_stick_runs_ &&
                          (sparse_buffer_size_ * sizeof(Complex) >= kStreamSticksMinBytes);
 
-    if (!use_stick_runs_) {
-      entry_offset_ = local.entry_offset;
-      entry_value_ = local.entry_value;
-      entry_z_ = local.entry_z;
-    }
-
     if constexpr (R2C) {
       // Omitted halves of the self-conjugate sticks: z missing, -z given (as symmetrize_stick of
       // the GPU backends). The self-conjugate z (0 and dim_z / 2) are never completed.
@@ -475,6 +464,12 @@ private:
       }
       std::stable_sort(stick_conj_copies_.begin(), stick_conj_copies_.end(),
                        [](const StickConjCopy& a, const StickConjCopy& b) { return a.k < b.k; });
+    }
+
+    if (!use_stick_runs_) {
+      entry_offset_ = std::move(local.entry_offset);
+      entry_value_ = std::move(local.entry_value);
+      entry_z_ = std::move(local.entry_z);
     }
   }
 

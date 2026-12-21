@@ -3,6 +3,7 @@
 #include "spfft/host/simd_fft.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>

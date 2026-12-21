@@ -3,9 +3,19 @@
 // No include guard: hwy/foreach_target.h re-includes the target translation unit once per ISA.
 
 // Disable scalable vector instruction sets (SVE/SVE2/RVV): the FFT kernels rely on fixed vector
-// lane counts at compile time for register blocking and in-register transposes.
-#ifndef HWY_DISABLED_TARGETS
-#define HWY_DISABLED_TARGETS (HWY_ALL_SVE | HWY_RVV)
+// lane counts at compile time for register blocking and in-register transposes. Use the per-ISA
+// blocklist macros so user-provided -DHWY_DISABLED_TARGETS=... cannot re-enable scalable targets.
+#ifndef HWY_BROKEN_SVE
+#define HWY_BROKEN_SVE (HWY_SVE | HWY_SVE_256)
+#endif
+#ifndef HWY_BROKEN_SVE2
+#define HWY_BROKEN_SVE2 (HWY_SVE2)
+#endif
+#ifndef HWY_BROKEN_SVE2_128
+#define HWY_BROKEN_SVE2_128 (HWY_SVE2_128)
+#endif
+#ifndef HWY_BROKEN_RVV
+#define HWY_BROKEN_RVV (HWY_RVV)
 #endif
 
 #ifndef HWY_TARGET_INCLUDE

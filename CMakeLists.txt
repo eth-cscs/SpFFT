@@ -112,6 +112,11 @@ else()
       message(FATAL_ERROR
         "Invalid entry '${_n}' in SPFFT_GPU_AOT_LENGTHS: only direct Stockham lengths (prime factors up to 31) can be precompiled.")
     endif()
+    if(_n GREATER 4096)
+      message(WARNING
+        "SPFFT_GPU_AOT_LENGTHS contains '${_n}' (> 4096), which exceeds the 64 KiB FP64 "
+        "single-block shared-memory limit on many GPUs and may compile unused AOT kernels.")
+    endif()
   endforeach()
   unset(_n)
   unset(_rem)

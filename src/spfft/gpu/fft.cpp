@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -169,8 +170,8 @@ struct Pass : KernelPart {
   int planes = 1;  // y pass: planes of the launch grid
   bool paired = false;
   // Convolution kernel and spectrum in the roots table.
-  std::size_t chirp_offset = 0;
-  std::size_t spectrum_offset = 0;
+  std::optional<std::size_t> chirp_offset;
+  std::optional<std::size_t> spectrum_offset;
   // Multi-block passes.
   std::vector<KernelPart> parts;
   int length = 0;
@@ -217,8 +218,8 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     GpuBuffer<Complex> scratch = ctx.alloc_gpu<Complex>(scratch_size);
     for (Direction* d : {&bwd, &fwd}) {
       for (const Pass& pass : d->pass) {
-        if (pass.spectrum_offset) {
-          run_pass(pass, nullptr, roots.data() + pass.spectrum_offset, scratch.data(), 1.0);
+        if (pass.spectrum_offset.has_value()) {
+          run_pass(pass, nullptr, roots.data() + *pass.spectrum_offset, scratch.data(), 1.0);
         }
       }
     }
@@ -701,7 +702,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     Shape layout = pass.shape;
     layout.scale = scale;
     layout.multiplier = multiplier;
-    const void* chirp = pass.chirp_offset ? roots.data() + pass.chirp_offset : nullptr;
+    const void* chirp = pass.chirp_offset.has_value() ? roots.data() + *pass.chirp_offset : nullptr;
     const int lines = in ? pass.transforms(layout.lines) : 1;
     for (int first = 0; first < lines;) {
       const int count = std::min(pass.batch, lines - first);

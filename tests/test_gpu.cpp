@@ -1590,3 +1590,39 @@ TEST(GpuTuning, EqualLengthsDifferentStageOrders) {
     for (std::size_t i = 0; i < input.size(); ++i) EXPECT_LT(std::abs(result[i] - input[i]), 1e-11);
   }
 }
+
+TEST(GpuTuning, MultiBlockBluesteinSingleRadixStages) {
+  using namespace spfft::detail::gpu_fft;
+  using C = std::complex<double>;
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  // Single-radix multi-block stages append zero stage twiddles on axis 0, placing the Bluestein
+  // chirp at offset 0 in the roots buffer.
+  const std::vector<spfft::IntType> idx{0, 0, 0, 1, 2, 3, -5, 1, -2, 13, -2, 4};
+  const std::vector<C> input{{1.5, -0.5}, {3.0, 2.0}, {-1.0, 4.0}, {0.25, -1.25}};
+
+  spfft::Plan3DSparseC2C<double> baseline(1, 61, 8, 8, idx, opts);
+  std::vector<C> expected(baseline.dense_buffer_size());
+  baseline.backward(input.data(), expected.data());
+
+  auto tuning = std::make_shared<Tuning>();
+  tuning->algorithm = [](auto&, const PassRequest& q) {
+    AlgorithmRule rule;
+    if (q.axis == 0 && q.n == 61) {
+      rule.method = Method::Multi;
+      rule.padding = 125;
+      rule.parts = {5, 5, 5};
+    }
+    return rule;
+  };
+  spfft::detail::Access::impl(opts).gpu.tuning = tuning;
+
+  spfft::Plan3DSparseC2C<double> plan(1, 61, 8, 8, idx, opts);
+  std::vector<C> actual(plan.dense_buffer_size());
+  plan.backward(input.data(), actual.data());
+  EXPECT_LT(test_util::rel_l2_error_complex(actual.data(), expected.data(), actual.size()), 1e-11);
+
+  std::vector<C> back(input.size());
+  plan.forward(actual.data(), back.data(), spfft::ScalingType::Full);
+  EXPECT_LT(test_util::rel_l2_error_complex(back.data(), input.data(), back.size()), 1e-11);
+}

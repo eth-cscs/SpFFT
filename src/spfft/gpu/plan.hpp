@@ -60,6 +60,11 @@ public:
     init(setup, opts);
   }
 
+  GpuPlan(const GpuPlan&) = delete;
+  GpuPlan& operator=(const GpuPlan&) = delete;
+  GpuPlan(GpuPlan&&) = delete;
+  GpuPlan& operator=(GpuPlan&&) = delete;
+
   void forward(const Space* input, Complex* output, ScalingType scaling) {
     // Local work that can fail runs through the agreement, so that a failure on one rank is
     // reported on all ranks before the next collective call (see RankAgreement).

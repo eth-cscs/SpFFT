@@ -214,7 +214,7 @@ private:
     if (ws_total_bytes_ == 0) {
       return ws;
     }
-    ws.storage = ScopedBuffer<std::byte>(allocator_, ws_total_bytes_, kHostAlignment);
+    ws.storage = ScopedBuffer<std::byte>(allocator_, ws_total_bytes_, ws_align_);
     std::byte* base = ws.storage.data();
     if (ws_sticks_bytes_ > 0) {
       ws.sticks_t = reinterpret_cast<Complex*>(base + ws_sticks_off_);
@@ -240,11 +240,13 @@ private:
         return;
       }
       const std::size_t part_align = (bytes >= 4096) ? std::size_t{4096} : kHostAlignment;
+      ws_align_ = std::max(ws_align_, part_align);
       ws_total_bytes_ = align_up(ws_total_bytes_, part_align);
       out_off = ws_total_bytes_;
       ws_total_bytes_ = checked_add(ws_total_bytes_, bytes, kOverflow);
     };
     ws_total_bytes_ = 0;
+    ws_align_ = kHostAlignment;
     add_part(num_local_sticks_ > 0
                  ? checked_mul(checked_mul(static_cast<std::size_t>(dim_z_),
                                            static_cast<std::size_t>(ld_sticks_), kOverflow),
@@ -1217,6 +1219,7 @@ private:
   std::size_t simd_buf_stride_ = 0;
   std::size_t simd_thread_stride_ = 0;
   std::size_t ws_total_bytes_ = 0;
+  std::size_t ws_align_ = kHostAlignment;
   std::size_t ws_sticks_off_ = 0;
   std::size_t ws_sticks_bytes_ = 0;
   std::size_t ws_space_off_ = 0;

@@ -76,7 +76,7 @@ Declared in `<spfft/gpu.hpp>`, which is only installed in builds with GPU suppor
 ```{doxygenfunction} spfft::gpu::clear_gpu_direct
 ```
 
-```{doxygenfunction} spfft::gpu::gpu_direct
+```{doxygenfunction} spfft::gpu::gpu_direct(const Options &opts) noexcept
 ```
 
 ```{doxygenconcept} spfft::gpu::StreamHandle
@@ -91,6 +91,9 @@ These functions are overloaded for `Plan3DSparseC2C<float>`, `Plan3DSparseC2C<do
 ```
 
 ```{doxygenfunction} spfft::gpu::stream(const Plan3DSparseC2C<double> &plan) noexcept
+```
+
+```{doxygenfunction} spfft::gpu::gpu_direct(const Plan3DSparseC2C<double> &plan) noexcept
 ```
 
 ## Memory

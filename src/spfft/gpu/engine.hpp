@@ -14,6 +14,7 @@
 
 #include <complex>
 #include <memory>
+#include <optional>
 #include <span>
 #include <type_traits>
 
@@ -54,6 +55,7 @@ public:
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }
   [[nodiscard]] IntType device_id() const noexcept;
   [[nodiscard]] void* stream() const noexcept;
+  [[nodiscard]] std::optional<bool> gpu_direct() const noexcept;
 
 private:
   explicit GpuEngine(std::unique_ptr<GpuPlan<T, R2C>> plan);

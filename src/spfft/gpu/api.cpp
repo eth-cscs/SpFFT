@@ -32,6 +32,14 @@ std::optional<void*> engine_stream(const spfft::detail::Engine<T, R2C>& engine) 
   return std::nullopt;
 }
 
+template <SupportedFloat T, bool R2C>
+std::optional<bool> engine_gpu_direct(const spfft::detail::Engine<T, R2C>& engine) noexcept {
+  if (const auto* gpu = std::get_if<spfft::detail::GpuEngine<T, R2C>>(&engine)) {
+    return gpu->gpu_direct();
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 namespace detail {
@@ -113,6 +121,22 @@ std::optional<void*> stream(const Plan3DSparseR2C<float>& plan) noexcept {
 
 std::optional<void*> stream(const Plan3DSparseR2C<double>& plan) noexcept {
   return engine_stream(spfft::detail::Access::impl(plan).engine);
+}
+
+std::optional<bool> gpu_direct(const Plan3DSparseC2C<float>& plan) noexcept {
+  return engine_gpu_direct(spfft::detail::Access::impl(plan).engine);
+}
+
+std::optional<bool> gpu_direct(const Plan3DSparseC2C<double>& plan) noexcept {
+  return engine_gpu_direct(spfft::detail::Access::impl(plan).engine);
+}
+
+std::optional<bool> gpu_direct(const Plan3DSparseR2C<float>& plan) noexcept {
+  return engine_gpu_direct(spfft::detail::Access::impl(plan).engine);
+}
+
+std::optional<bool> gpu_direct(const Plan3DSparseR2C<double>& plan) noexcept {
+  return engine_gpu_direct(spfft::detail::Access::impl(plan).engine);
 }
 
 }  // namespace spfft::gpu

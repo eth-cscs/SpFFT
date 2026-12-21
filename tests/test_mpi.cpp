@@ -7,6 +7,7 @@
 #include <spfft/spfft.hpp>
 
 #ifdef SPFFT_GPU
+#include <spfft/spfft_gpu.h>
 #include <spfft/gpu.hpp>
 #if defined(SPFFT_CUDA)
 #include <cuda_runtime.h>
@@ -582,6 +583,7 @@ void verify_mpi_gpu_c2c_with_scaling(const spfft::Communicator& comm, int batch_
                                  opts);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
   EXPECT_EQ(plan.num_threads(), 1);
+  EXPECT_EQ(spfft::gpu::gpu_direct(plan), std::optional<bool>(gpu_direct));
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
   const std::size_t local_grid = static_cast<std::size_t>(dim_z_local) * plane_size;
@@ -741,6 +743,7 @@ void verify_mpi_gpu_r2c_mode(const spfft::Communicator& comm, int batch_size, in
   }
   spfft::Plan3DSparseR2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
                                  opts);
+  EXPECT_EQ(spfft::gpu::gpu_direct(plan), std::optional<bool>(gpu_direct));
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
   const std::size_t local_grid = static_cast<std::size_t>(dim_z_local) * plane_size;
@@ -940,10 +943,37 @@ TYPED_TEST(MpiTransformTest, BackwardMultiplyForward) {
   opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(2);
   check(opts);
 #ifdef SPFFT_GPU
+  {
+    spfft::Plan3DSparseC2C<T> host_plan(comm, 1, 8, 5, 2, local, idx, opts);
+    EXPECT_FALSE(spfft::gpu::gpu_direct(host_plan).has_value());
+  }
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   for (bool direct : gpu_direct_modes()) {
     spfft::gpu::set_gpu_direct(opts, direct);
     check(opts);
+  }
+  // C API gpu_direct query on distributed GPU and host plans.
+  if constexpr (std::is_same_v<T, double>) {
+    SpfftComm c_comm = nullptr;
+    ASSERT_EQ(spfft_mpi_comm_create(&c_comm, MPI_COMM_WORLD), SPFFT_SUCCESS);
+    SpfftOptions c_opts = nullptr;
+    ASSERT_EQ(spfft_options_create(&c_opts), SPFFT_SUCCESS);
+    ASSERT_EQ(spfft_options_set_processing_unit(c_opts, SPFFT_PU_GPU), SPFFT_SUCCESS);
+    ASSERT_EQ(spfft_gpu_options_set_gpu_direct(c_opts, 0), SPFFT_SUCCESS);
+    SpfftPlan3DSparseC2CDouble c_plan = nullptr;
+    ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_create_distributed(
+                  &c_plan, c_comm, 1, 8, 5, 2, local, static_cast<int32_t>(idx.size() / 3),
+                  idx.empty() ? nullptr : idx.data(), c_opts),
+              SPFFT_SUCCESS);
+    int enable = -1;
+    int has_val = -1;
+    EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_gpu_direct(c_plan, &enable, &has_val),
+              SPFFT_SUCCESS);
+    EXPECT_EQ(has_val, 1);
+    EXPECT_EQ(enable, 0);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(c_plan), SPFFT_SUCCESS);
+    EXPECT_EQ(spfft_options_destroy(c_opts), SPFFT_SUCCESS);
+    EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
   }
 #endif
 }

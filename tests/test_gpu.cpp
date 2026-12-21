@@ -1133,6 +1133,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   EXPECT_EQ(*spfft::gpu::device_id(plan_default_stream), 0);
   ASSERT_TRUE(spfft::gpu::stream(plan_default_stream).has_value());
   EXPECT_EQ(*spfft::gpu::stream(plan_default_stream), nullptr);
+  EXPECT_FALSE(spfft::gpu::gpu_direct(plan_default_stream).has_value());
 
   TestDeviceBuffer<std::complex<double>> d_in(2);
   TestDeviceBuffer<std::complex<double>> d_out(plan_default_stream.dense_buffer_size());
@@ -1152,8 +1153,10 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   spfft::Plan3DSparseR2C<double> host_r2c(1, 4, 4, 4, idx, host_opts);
   EXPECT_FALSE(spfft::gpu::device_id(host_c2c).has_value());
   EXPECT_FALSE(spfft::gpu::stream(host_c2c).has_value());
+  EXPECT_FALSE(spfft::gpu::gpu_direct(host_c2c).has_value());
   EXPECT_FALSE(spfft::gpu::device_id(host_r2c).has_value());
   EXPECT_FALSE(spfft::gpu::stream(host_r2c).has_value());
+  EXPECT_FALSE(spfft::gpu::gpu_direct(host_r2c).has_value());
 
   // Invalid device ID throws GPUError
   spfft::Options bad_dev_opts;
@@ -1392,21 +1395,31 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_stream(c2c_d, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
   EXPECT_EQ(q_stream, static_cast<void*>(user_stream.get()));
+  gd = 77;
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_gpu_direct(c2c_d, &gd, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 0);
+  EXPECT_EQ(gd, 77);
 
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_float_device_id(c2c_f, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_float_stream(c2c_f, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_float_gpu_direct(c2c_f, &gd, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 0);
 
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_double_device_id(r2c_d, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_double_stream(r2c_d, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_double_gpu_direct(r2c_d, &gd, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 0);
 
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_float_device_id(r2c_f, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
   EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_float_stream(r2c_f, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_float_gpu_direct(r2c_f, &gd, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 0);
 
   // Execute C API plan with GPU pointers
   TestDeviceBuffer<double> d_sparse_in(4);
@@ -1450,6 +1463,11 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
             SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 0);
   EXPECT_EQ(dev, 77);
+  gd = 55;
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_gpu_direct(host_plan, &gd, &has_val),
+            SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 0);
+  EXPECT_EQ(gd, 55);
   EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(host_plan), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_options_destroy(opts), SPFFT_SUCCESS);
 }

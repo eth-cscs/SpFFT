@@ -192,4 +192,19 @@ SPFFT_EXPORT Options& clear_gpu_direct(Options& opts) noexcept;
     const Plan3DSparseR2C<double>& plan) noexcept;
 /** @} */
 
+/**
+ * @brief Whether a distributed GPU @p plan uses GPU-aware MPI (GPUDirect), or @c std::nullopt
+ *        if @p plan executes on host or is a local (non-MPI) plan.
+ * @{
+ */
+[[nodiscard]] SPFFT_EXPORT std::optional<bool> gpu_direct(
+    const Plan3DSparseC2C<float>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<bool> gpu_direct(
+    const Plan3DSparseC2C<double>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<bool> gpu_direct(
+    const Plan3DSparseR2C<float>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<bool> gpu_direct(
+    const Plan3DSparseR2C<double>& plan) noexcept;
+/** @} */
+
 }  // namespace spfft::gpu

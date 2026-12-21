@@ -238,6 +238,9 @@ public:
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }
   [[nodiscard]] IntType device_id() const noexcept { return static_cast<IntType>(device_id_); }
   [[nodiscard]] void* stream() const noexcept { return static_cast<void*>(stream_); }
+  [[nodiscard]] std::optional<bool> gpu_direct() const noexcept {
+    return comm_.has_value() ? std::optional<bool>(use_gpu_direct_) : std::nullopt;
+  }
 
 private:
   static void check_scaling(ScalingType scaling) {

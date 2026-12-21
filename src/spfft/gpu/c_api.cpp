@@ -45,6 +45,22 @@ SpfftError plan_gpu_stream_impl(const HandleStruct* plan, void** stream, int* ha
   });
 }
 
+template <typename HandleStruct>
+SpfftError plan_gpu_direct_impl(const HandleStruct* plan, int* enable, int* has_value) noexcept {
+  return run_c_api([&] {
+    require_non_null(plan, "plan");
+    require_non_null(enable, "enable");
+    require_non_null(has_value, "has_value");
+    const auto opt = spfft::gpu::gpu_direct(plan->plan);
+    if (opt.has_value()) {
+      *enable = *opt ? 1 : 0;
+      *has_value = 1;
+    } else {
+      *has_value = 0;
+    }
+  });
+}
+
 }  // namespace
 
 extern "C" {
@@ -178,6 +194,26 @@ SpfftError spfft_gpu_plan_3d_sparse_r2c_float_stream(SpfftConstPlan3DSparseR2CFl
 SpfftError spfft_gpu_plan_3d_sparse_r2c_double_stream(SpfftConstPlan3DSparseR2CDouble plan,
                                                       void** stream, int* has_value) {
   return plan_gpu_stream_impl(plan, stream, has_value);
+}
+
+SpfftError spfft_gpu_plan_3d_sparse_c2c_float_gpu_direct(SpfftConstPlan3DSparseC2CFloat plan,
+                                                         int* enable, int* has_value) {
+  return plan_gpu_direct_impl(plan, enable, has_value);
+}
+
+SpfftError spfft_gpu_plan_3d_sparse_c2c_double_gpu_direct(SpfftConstPlan3DSparseC2CDouble plan,
+                                                          int* enable, int* has_value) {
+  return plan_gpu_direct_impl(plan, enable, has_value);
+}
+
+SpfftError spfft_gpu_plan_3d_sparse_r2c_float_gpu_direct(SpfftConstPlan3DSparseR2CFloat plan,
+                                                         int* enable, int* has_value) {
+  return plan_gpu_direct_impl(plan, enable, has_value);
+}
+
+SpfftError spfft_gpu_plan_3d_sparse_r2c_double_gpu_direct(SpfftConstPlan3DSparseR2CDouble plan,
+                                                          int* enable, int* has_value) {
+  return plan_gpu_direct_impl(plan, enable, has_value);
 }
 
 }  // extern "C"

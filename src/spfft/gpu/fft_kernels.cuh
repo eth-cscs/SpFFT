@@ -516,7 +516,7 @@ struct Line {
   // Slot of value z of the given stick in the transposed tile of the backward z pass.
   __device__ static int transposed(int z, int stick) {
     if constexpr ((N & (N - 1)) == 0 && N >= 32) {
-      return stick * N + (z ^ ((stick * 4) & 31));
+      return stick * N + (z ^ (stick & 31));
     } else {
       return stick * stride + padded(z);
     }

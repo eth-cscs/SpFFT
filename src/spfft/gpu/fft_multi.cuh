@@ -14,8 +14,9 @@ namespace spfft::detail::gpu_fft {
 // that generates the normalized spectrum during setup.
 template <class Spec, class C, int Axis, int N, int L, int P, int R, bool Forward,
           bool IsReal = false, bool Multiply = false>
-__global__ void multi(const C* src, C* dst, const int* map, const C* roots, const C* chirp, Shape s,
-                      int first_line, int phase) {
+__global__ void __launch_bounds__(Spec::threads* Spec::batch)
+    multi(const C* src, C* dst, const int* map, const C* roots, const C* chirp, Shape s,
+          int first_line, int phase) {
   using T = Real<C>;
   constexpr int Threads = Spec::threads, Batch = Spec::batch;
   constexpr int transforms = L / R;

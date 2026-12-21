@@ -30,7 +30,7 @@ struct DirectKernelKey {
                                                                       bool multiply = false) {
   const bool real_kernel = q.real && (q.axis == 0 || (q.axis == 2 && !q.forward));
   if (s.multi || s.algorithm.length != s.n ||
-      (real_kernel && q.axis == 0 && !s.packed && q.n % 2 == 0)) {
+      (real_kernel && q.axis == 0 && !s.packed && q.n >= 4 && q.n % 2 == 0)) {
     return std::nullopt;
   }
   return DirectKernelKey{
@@ -59,8 +59,8 @@ struct DirectKernelKey {
   while (!native_targets.empty()) {
     const auto comma = native_targets.find(',');
     std::string_view target = native_targets.substr(0, comma);
-    native_targets = comma == std::string_view::npos ? std::string_view{}
-                                                     : native_targets.substr(comma + 1);
+    native_targets =
+        comma == std::string_view::npos ? std::string_view{} : native_targets.substr(comma + 1);
     if (amd) {
       if (target == device_arch) return true;
       continue;
@@ -79,9 +79,9 @@ struct DirectKernelKey {
 
 // Dispatch table exported by one compiled AOT profile object library.
 struct AotCatalog {
-  std::string_view profile_id;  // profile id (e.g. "sm_90"), or "" for fallback-all builds
+  std::string_view profile_id;      // profile id (e.g. "sm_90"), or "" for fallback-all builds
   std::string_view native_targets;  // architectures with machine code (see has_native_code)
-  const void* probe_kernel;     // empty kernel compiled with this catalog's target architectures
+  const void* probe_kernel;  // empty kernel compiled with this catalog's target architectures
   const void* (*fp32_bwd)(const DirectKernelKey&);
   const void* (*fp32_fwd)(const DirectKernelKey&);
   const void* (*fp64_bwd)(const DirectKernelKey&);

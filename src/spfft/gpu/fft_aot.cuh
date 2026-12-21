@@ -118,16 +118,18 @@ struct CatalogTable {
 
 template <class Spec, class C, int Axis, int N, bool Forward>
 const void* specialized(int band) {
-  auto fn = stockham<Spec, C, Axis, N, 0, Forward, false, false>;
+  if (band == 0) {
+    return reinterpret_cast<const void*>(stockham<Spec, C, Axis, N, 0, Forward, false, false>);
+  }
   if constexpr (!Forward && Axis == 0 && N >= 64) {
     if (band == 1) {
-      fn = stockham<Spec, C, Axis, N, 1, Forward, false, false>;
+      return reinterpret_cast<const void*>(stockham<Spec, C, Axis, N, 1, Forward, false, false>);
     }
     if (band == 2) {
-      fn = stockham<Spec, C, Axis, N, 2, Forward, false, false>;
+      return reinterpret_cast<const void*>(stockham<Spec, C, Axis, N, 2, Forward, false, false>);
     }
   }
-  return reinterpret_cast<const void*>(fn);
+  return nullptr;
 }
 
 template <class Spec, class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply>

@@ -734,7 +734,7 @@ __global__ void __launch_bounds__(Spec::threads* Spec::batch)
   const int u = t / D;
   constexpr int Step = Threads / D;
   // Interleave subtransforms for coalesced reads of the decimated input.
-  Line<C, D == 1 && !Rader ? Axis : 1, L, Step, Batch * D, true> fft{
+  Line<C, 1, L, Step, Batch * D, true> fft{
       nullptr, nullptr, nullptr, roots, sm, u, interleave ? sub * Batch + lane : lane * D + sub,
       0,       true};
 

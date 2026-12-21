@@ -319,14 +319,14 @@ private:
     const std::size_t kV = static_cast<std::size_t>(simd_lanes_);
     std::size_t max_len = 0;
     if (num_local_sticks_ > 0) {
-      max_len = std::max(max_len, static_cast<std::size_t>(simd_z_.scratch_length()));
+      max_len = std::max(max_len, simd_z_.scratch_length());
     }
     if (dim_z_local_ > 0) {
-      max_len = std::max(max_len, static_cast<std::size_t>(simd_y_.scratch_length()));
+      max_len = std::max(max_len, simd_y_.scratch_length());
       if constexpr (R2C) {
-        max_len = std::max(max_len, static_cast<std::size_t>(simd_x_r2c_.scratch_length()));
+        max_len = std::max(max_len, simd_x_r2c_.scratch_length());
       } else {
-        max_len = std::max(max_len, static_cast<std::size_t>(simd_x_c2c_.scratch_length()));
+        max_len = std::max(max_len, simd_x_c2c_.scratch_length());
       }
     }
     if (max_len > 0) {

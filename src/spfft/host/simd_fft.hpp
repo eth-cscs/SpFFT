@@ -392,9 +392,11 @@ public:
   [[nodiscard]] IntType length() const noexcept { return n_; }
   [[nodiscard]] IntType bluestein_length() const noexcept { return p_; }
   [[nodiscard]] IntType bluestein_padded_length() const noexcept { return m_; }
-  [[nodiscard]] IntType scratch_length() const noexcept {
-    if (!outer_stages_.empty()) return n_ + m_;
-    return m_ > 0 ? m_ : n_;
+  [[nodiscard]] std::size_t scratch_length() const noexcept {
+    if (!outer_stages_.empty()) {
+      return static_cast<std::size_t>(n_) + static_cast<std::size_t>(m_);
+    }
+    return static_cast<std::size_t>(m_ > 0 ? m_ : n_);
   }
   [[nodiscard]] std::span<const SimdFftStage<T>> stages() const noexcept { return stages_; }
   [[nodiscard]] std::span<const SimdFftStage<T>> outer_stages() const noexcept {
@@ -445,8 +447,10 @@ public:
   [[nodiscard]] bool is_even() const noexcept { return (n_ % 2) == 0; }
   [[nodiscard]] IntType length() const noexcept { return n_; }
   [[nodiscard]] IntType half_length() const noexcept { return m_; }
-  [[nodiscard]] IntType scratch_length() const noexcept {
-    return n_ > 0 ? std::max<IntType>(m_ + 1, complex_plan_.scratch_length()) : 0;
+  [[nodiscard]] std::size_t scratch_length() const noexcept {
+    return n_ > 0 ? std::max<std::size_t>(static_cast<std::size_t>(m_) + 1,
+                                          complex_plan_.scratch_length())
+                  : 0;
   }
   [[nodiscard]] const SimdFftPlanData<T>& complex_plan() const noexcept { return complex_plan_; }
   // exp(+2 pi i k / n) and exp(-2 pi i k / n) of k = 0..n/4 in the layout of store_twiddle().

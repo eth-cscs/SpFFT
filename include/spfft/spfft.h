@@ -281,6 +281,17 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_forward(SpfftPlan3DSparse
                                                                const float* input, float* output,
                                                                SpfftScalingType scaling);
 
+/**
+ * @brief Transform to space, multiply pointwise by a real field, then transform back.
+ *
+ * Equivalent to an unscaled backward transform, multiplication by @p multiplier
+ * (`dim_z_local * dim_y * dim_x` real floats in `[z][y][x]` order, reused for every batch), and a
+ * forward transform with @p scaling. All three buffers must be disjoint.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_backward_multiply_forward(
+    SpfftPlan3DSparseC2CFloat plan, const float* input, const float* multiplier, float* output,
+    SpfftScalingType scaling);
+
 SPFFT_EXPORT SpfftError
 spfft_plan_3d_sparse_c2c_float_batch_size(SpfftConstPlan3DSparseC2CFloat plan, int32_t* batch_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_dim_x(SpfftConstPlan3DSparseC2CFloat plan,
@@ -355,6 +366,17 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_backward(SpfftPlan3DSpar
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_forward(SpfftPlan3DSparseC2CDouble plan,
                                                                 const double* input, double* output,
                                                                 SpfftScalingType scaling);
+
+/**
+ * @brief Transform to space, multiply pointwise by a real field, then transform back.
+ *
+ * Equivalent to an unscaled backward transform, multiplication by @p multiplier
+ * (`dim_z_local * dim_y * dim_x` real doubles in `[z][y][x]` order, reused for every batch), and
+ * a forward transform with @p scaling. All three buffers must be disjoint.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(
+    SpfftPlan3DSparseC2CDouble plan, const double* input, const double* multiplier, double* output,
+    SpfftScalingType scaling);
 
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_batch_size(
     SpfftConstPlan3DSparseC2CDouble plan, int32_t* batch_size);
@@ -453,6 +475,17 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_forward(SpfftPlan3DSparse
                                                                const float* input, float* output,
                                                                SpfftScalingType scaling);
 
+/**
+ * @brief Transform to space, multiply pointwise by a real field, then transform back.
+ *
+ * Equivalent to an unscaled backward transform, multiplication by @p multiplier
+ * (`dim_z_local * dim_y * dim_x` real floats in `[z][y][x]` order, reused for every batch), and a
+ * forward transform with @p scaling. All three buffers must be disjoint.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_backward_multiply_forward(
+    SpfftPlan3DSparseR2CFloat plan, const float* input, const float* multiplier, float* output,
+    SpfftScalingType scaling);
+
 SPFFT_EXPORT SpfftError
 spfft_plan_3d_sparse_r2c_float_batch_size(SpfftConstPlan3DSparseR2CFloat plan, int32_t* batch_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_dim_x(SpfftConstPlan3DSparseR2CFloat plan,
@@ -527,6 +560,17 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_backward(SpfftPlan3DSpar
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_forward(SpfftPlan3DSparseR2CDouble plan,
                                                                 const double* input, double* output,
                                                                 SpfftScalingType scaling);
+
+/**
+ * @brief Transform to space, multiply pointwise by a real field, then transform back.
+ *
+ * Equivalent to an unscaled backward transform, multiplication by @p multiplier
+ * (`dim_z_local * dim_y * dim_x` real doubles in `[z][y][x]` order, reused for every batch), and
+ * a forward transform with @p scaling. All three buffers must be disjoint.
+ */
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_backward_multiply_forward(
+    SpfftPlan3DSparseR2CDouble plan, const double* input, const double* multiplier, double* output,
+    SpfftScalingType scaling);
 
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_batch_size(
     SpfftConstPlan3DSparseR2CDouble plan, int32_t* batch_size);

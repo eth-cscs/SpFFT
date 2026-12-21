@@ -1451,6 +1451,18 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
     EXPECT_NEAR(h_in[i], h_out[i], 1e-12);
   }
 
+  TestDeviceBuffer<double> d_mult(8 * 8 * 8);
+  std::vector<double> h_mult(8 * 8 * 8, 2.0);
+  d_mult.upload(h_mult, user_stream.get());
+  ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(
+                c2c_d, d_sparse_in.data(), d_mult.data(), d_sparse_out.data(), SPFFT_FULL_SCALING),
+            SPFFT_SUCCESS);
+  user_stream.sync();
+  auto h_prod = d_sparse_out.download();
+  for (std::size_t i = 0; i < h_in.size(); ++i) {
+    EXPECT_NEAR(2.0 * h_in[i], h_prod[i], 1e-12);
+  }
+
   EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_3d_sparse_c2c_float_destroy(c2c_f), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_plan_3d_sparse_r2c_double_destroy(r2c_d), SPFFT_SUCCESS);

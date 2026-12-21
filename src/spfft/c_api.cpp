@@ -141,6 +141,17 @@ SpfftError transform_impl(Handle* plan, const T* input, T* output, SpfftScalingT
   });
 }
 
+template <typename Handle, typename T>
+SpfftError backward_multiply_forward_impl(Handle* plan, const T* input, const T* multiplier,
+                                          T* output, SpfftScalingType scaling) noexcept {
+  return run_c_api([&] {
+    require_non_null(plan, "plan");
+    plan->plan.backward_multiply_forward(reinterpret_cast<const std::complex<T>*>(input),
+                                         multiplier, reinterpret_cast<std::complex<T>*>(output),
+                                         static_cast<spfft::ScalingType>(scaling));
+  });
+}
+
 template <typename Handle, typename Result, typename Plan, typename Value>
 SpfftError query_impl(const Handle* plan, Result* result, const char* name,
                       Value (Plan::*getter)() const noexcept) noexcept {
@@ -425,6 +436,14 @@ SpfftError spfft_plan_3d_sparse_c2c_float_forward(SpfftPlan3DSparseC2CFloat plan
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
+SpfftError spfft_plan_3d_sparse_c2c_float_backward_multiply_forward(SpfftPlan3DSparseC2CFloat plan,
+                                                                    const float* input,
+                                                                    const float* multiplier,
+                                                                    float* output,
+                                                                    SpfftScalingType scaling) {
+  return backward_multiply_forward_impl(plan, input, multiplier, output, scaling);
+}
+
 SpfftError spfft_plan_3d_sparse_c2c_float_batch_size(SpfftConstPlan3DSparseC2CFloat plan,
                                                      int32_t* batch_size) {
   return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
@@ -528,6 +547,12 @@ SpfftError spfft_plan_3d_sparse_c2c_double_forward(SpfftPlan3DSparseC2CDouble pl
                                                    const double* input, double* output,
                                                    SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
+}
+
+SpfftError spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(
+    SpfftPlan3DSparseC2CDouble plan, const double* input, const double* multiplier, double* output,
+    SpfftScalingType scaling) {
+  return backward_multiply_forward_impl(plan, input, multiplier, output, scaling);
 }
 
 SpfftError spfft_plan_3d_sparse_c2c_double_batch_size(SpfftConstPlan3DSparseC2CDouble plan,
@@ -635,6 +660,14 @@ SpfftError spfft_plan_3d_sparse_r2c_float_forward(SpfftPlan3DSparseR2CFloat plan
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
+SpfftError spfft_plan_3d_sparse_r2c_float_backward_multiply_forward(SpfftPlan3DSparseR2CFloat plan,
+                                                                    const float* input,
+                                                                    const float* multiplier,
+                                                                    float* output,
+                                                                    SpfftScalingType scaling) {
+  return backward_multiply_forward_impl(plan, input, multiplier, output, scaling);
+}
+
 SpfftError spfft_plan_3d_sparse_r2c_float_batch_size(SpfftConstPlan3DSparseR2CFloat plan,
                                                      int32_t* batch_size) {
   return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
@@ -738,6 +771,12 @@ SpfftError spfft_plan_3d_sparse_r2c_double_forward(SpfftPlan3DSparseR2CDouble pl
                                                    const double* input, double* output,
                                                    SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
+}
+
+SpfftError spfft_plan_3d_sparse_r2c_double_backward_multiply_forward(
+    SpfftPlan3DSparseR2CDouble plan, const double* input, const double* multiplier, double* output,
+    SpfftScalingType scaling) {
+  return backward_multiply_forward_impl(plan, input, multiplier, output, scaling);
 }
 
 SpfftError spfft_plan_3d_sparse_r2c_double_batch_size(SpfftConstPlan3DSparseR2CDouble plan,

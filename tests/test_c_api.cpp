@@ -300,6 +300,100 @@ TEST(CApi, Plan3DSparseR2CDoubleAndFloat) {
   }
 }
 
+TEST(CApi, BackwardMultiplyForwardAllVariants) {
+  const int dx = 8, dy = 6, dz = 6;
+  const int batch = 2;
+  const std::size_t grid_n = static_cast<std::size_t>(dx) * dy * dz;
+
+  // C2C double
+  {
+    auto idx = test_util::make_c2c_sphere_indices(dx, dy, dz, 0.5, true, true);
+    const auto n = static_cast<int32_t>(idx.size() / 3);
+    SpfftPlan3DSparseC2CDouble plan = nullptr;
+    ASSERT_EQ(
+        spfft_plan_3d_sparse_c2c_double_create(&plan, batch, dx, dy, dz, n, idx.data(), nullptr),
+        SPFFT_SUCCESS);
+    std::vector<double> in(2 * static_cast<std::size_t>(batch) * n, 0.5);
+    std::vector<double> field(grid_n, 2.0);
+    std::vector<double> out(in.size(), 0.0);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(
+                  plan, in.data(), field.data(), out.data(), SPFFT_FULL_SCALING),
+              SPFFT_SUCCESS);
+    for (std::size_t i = 0; i < in.size(); ++i) {
+      EXPECT_NEAR(out[i], 2.0 * in[i], 1e-12);
+    }
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(
+                  nullptr, in.data(), field.data(), out.data(), SPFFT_FULL_SCALING),
+              SPFFT_INPUT_ERROR);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(
+                  plan, in.data(), nullptr, out.data(), SPFFT_FULL_SCALING),
+              SPFFT_INPUT_ERROR);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(plan), SPFFT_SUCCESS);
+  }
+
+  // C2C float
+  {
+    auto idx = test_util::make_c2c_sphere_indices(dx, dy, dz, 0.5, true, true);
+    const auto n = static_cast<int32_t>(idx.size() / 3);
+    SpfftPlan3DSparseC2CFloat plan = nullptr;
+    ASSERT_EQ(
+        spfft_plan_3d_sparse_c2c_float_create(&plan, batch, dx, dy, dz, n, idx.data(), nullptr),
+        SPFFT_SUCCESS);
+    std::vector<float> in(2 * static_cast<std::size_t>(batch) * n, 0.5f);
+    std::vector<float> field(grid_n, 3.0f);
+    std::vector<float> out(in.size(), 0.0f);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_float_backward_multiply_forward(
+                  plan, in.data(), field.data(), out.data(), SPFFT_FULL_SCALING),
+              SPFFT_SUCCESS);
+    for (std::size_t i = 0; i < in.size(); ++i) {
+      EXPECT_NEAR(out[i], 3.0f * in[i], 1e-4f);
+    }
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_float_destroy(plan), SPFFT_SUCCESS);
+  }
+
+  // R2C double
+  {
+    auto [idx, vals] =
+        test_util::make_r2c_sphere_problem<double>(dx, dy, dz, 0.5, true, true, false, true);
+    const auto n = static_cast<int32_t>(vals.size());
+    SpfftPlan3DSparseR2CDouble plan = nullptr;
+    ASSERT_EQ(spfft_plan_3d_sparse_r2c_double_create(&plan, 1, dx, dy, dz, n, idx.data(), nullptr),
+              SPFFT_SUCCESS);
+    std::vector<double> field(grid_n, 2.5);
+    std::vector<std::complex<double>> out(vals.size());
+    EXPECT_EQ(spfft_plan_3d_sparse_r2c_double_backward_multiply_forward(
+                  plan, reinterpret_cast<const double*>(vals.data()), field.data(),
+                  reinterpret_cast<double*>(out.data()), SPFFT_FULL_SCALING),
+              SPFFT_SUCCESS);
+    for (std::size_t i = 0; i < vals.size(); ++i) {
+      EXPECT_NEAR(out[i].real(), 2.5 * vals[i].real(), 1e-12);
+      EXPECT_NEAR(out[i].imag(), 2.5 * vals[i].imag(), 1e-12);
+    }
+    EXPECT_EQ(spfft_plan_3d_sparse_r2c_double_destroy(plan), SPFFT_SUCCESS);
+  }
+
+  // R2C float
+  {
+    auto [idx, vals] =
+        test_util::make_r2c_sphere_problem<float>(dx, dy, dz, 0.5, true, true, false, true);
+    const auto n = static_cast<int32_t>(vals.size());
+    SpfftPlan3DSparseR2CFloat plan = nullptr;
+    ASSERT_EQ(spfft_plan_3d_sparse_r2c_float_create(&plan, 1, dx, dy, dz, n, idx.data(), nullptr),
+              SPFFT_SUCCESS);
+    std::vector<float> field(grid_n, 1.5f);
+    std::vector<std::complex<float>> out(vals.size());
+    EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_backward_multiply_forward(
+                  plan, reinterpret_cast<const float*>(vals.data()), field.data(),
+                  reinterpret_cast<float*>(out.data()), SPFFT_FULL_SCALING),
+              SPFFT_SUCCESS);
+    for (std::size_t i = 0; i < vals.size(); ++i) {
+      EXPECT_NEAR(out[i].real(), 1.5f * vals[i].real(), 1e-4f);
+      EXPECT_NEAR(out[i].imag(), 1.5f * vals[i].imag(), 1e-4f);
+    }
+    EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_destroy(plan), SPFFT_SUCCESS);
+  }
+}
+
 TEST(CApi, ErrorStringsAreDistinct) {
   EXPECT_STREQ(spfft_error_string(SPFFT_SUCCESS), "Success");
   std::set<std::string> strings;

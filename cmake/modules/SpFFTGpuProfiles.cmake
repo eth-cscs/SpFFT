@@ -166,7 +166,15 @@ function(spfft_gpu_resolve_aot_profiles is_rocm out_profiles out_prefix)
     set(_raw "${CMAKE_HIP_ARCHITECTURES}")
     string(TOLOWER "${_raw}" _raw_lower)
     if(_raw_lower STREQUAL "native")
-      set(_raw "${CMAKE_HIP_ARCHITECTURES_NATIVE}")
+      if(CMAKE_VERSION VERSION_LESS 3.28 OR NOT DEFINED CMAKE_HIP_ARCHITECTURES_NATIVE
+         OR "${CMAKE_HIP_ARCHITECTURES_NATIVE}" STREQUAL "")
+        message(WARNING
+          "SpFFT: CMAKE_HIP_ARCHITECTURES=native could not be resolved (requires CMake 3.28+ "
+          "and a visible ROCm GPU); falling back to compiling all ROCm AOT profiles.")
+        set(_raw "")
+      else()
+        set(_raw "${CMAKE_HIP_ARCHITECTURES_NATIVE}")
+      endif()
     endif()
   else()
     set(_vendor "CUDA")

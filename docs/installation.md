@@ -53,12 +53,14 @@ $ ctest --preset cuda
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
 at installed packages via `CMAKE_PREFIX_PATH`, `hwy_ROOT`, or `GTest_ROOT`.
 
-For CUDA, SpFFT defaults to `CMAKE_CUDA_ARCHITECTURES=native`, targeting the GPUs visible
-during configuration. When building without a GPU or targeting other machines, set the target
-architectures explicitly, for example `-DCMAKE_CUDA_ARCHITECTURES="80;90"`. Each additional
-architecture increases build time and library size because the FFT lengths in
+For CUDA (and ROCm on CMake 3.28 or newer), SpFFT defaults to targeting the GPUs visible during
+configuration (`CMAKE_CUDA_ARCHITECTURES=native` / `CMAKE_HIP_ARCHITECTURES=native`). When
+building without a GPU or targeting other machines, set the target architectures explicitly, for
+example `-DCMAKE_CUDA_ARCHITECTURES="80;90"` or `-DCMAKE_HIP_ARCHITECTURES=gfx942`. Each
+additional architecture increases build time and library size because the FFT lengths in
 `SPFFT_GPU_AOT_LENGTHS` are compiled ahead of time (set `-DSPFFT_GPU_AOT_LENGTHS=""` or `OFF` to
-disable ahead-of-time compilation). Other lengths are compiled with NVRTC at plan creation.
+disable ahead-of-time compilation). Other lengths are compiled with NVRTC or hipRTC at plan
+creation.
 
 ## Using SpFFT from CMake
 
@@ -72,8 +74,9 @@ target_link_libraries(my_app PRIVATE SpFFT::spfft)
 target_link_libraries(my_app PRIVATE SpFFT::mpi)
 ```
 
-The package sets `SpFFT_MPI`, `SpFFT_OMP`, `SpFFT_GPU`, `SpFFT_CUDA` and `SpFFT_ROCM` to describe
-the installed build. Use components to require a feature:
+The package sets `SpFFT_MPI`, `SpFFT_OMP`, `SpFFT_GPU`, `SpFFT_CUDA`, `SpFFT_ROCM` and
+`SpFFT_GPU_DIRECT` to describe the installed build. Use components (`MPI`, `OMP`, `GPU`, `CUDA`,
+`ROCM`) to require a feature:
 
 ```cmake
 find_package(SpFFT 2 REQUIRED COMPONENTS MPI)

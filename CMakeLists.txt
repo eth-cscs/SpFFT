@@ -139,17 +139,35 @@ if(SPFFT_CUDA)
       set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures")
     endif()
     enable_language(CUDA)
+    if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 12.8)
+      # Older nvcc versions reject the constexpr launch bounds of the FFT kernels in C++20 mode
+      # ("expression must have a constant value").
+      message(FATAL_ERROR
+        "SPFFT_GPU_BACKEND=CUDA requires nvcc 12.8 or newer (found ${CMAKE_CUDA_COMPILER_VERSION}).")
+    endif()
   endif()
   find_package(CUDAToolkit REQUIRED)
   if(CUDAToolkit_VERSION VERSION_LESS 12.8)
-    # Older nvcc versions reject the constexpr launch bounds of the FFT kernels in C++20 mode
-    # ("expression must have a constant value").
+    # Runtime library loading (cudaLibraryLoadData) and AOT C++20 kernels require CUDA 12.8+.
     message(FATAL_ERROR "SPFFT_GPU_BACKEND=CUDA requires CUDA 12.8 or newer (found ${CUDAToolkit_VERSION}).")
   endif()
 endif()
 
 if(SPFFT_ROCM)
   if(SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0 OR SPFFT_BUILD_BENCHMARKS)
+    if(NOT DEFINED CMAKE_HIP_ARCHITECTURES AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+      # Target visible GPUs by default on CMake 3.28+, matching CUDA.
+      set(CMAKE_HIP_ARCHITECTURES native CACHE STRING "HIP architectures")
+    endif()
+    if(DEFINED CMAKE_HIP_ARCHITECTURES)
+      string(TOLOWER "${CMAKE_HIP_ARCHITECTURES}" _spfft_hip_archs_lower)
+      if(_spfft_hip_archs_lower STREQUAL "native" AND CMAKE_VERSION VERSION_LESS 3.28)
+        message(FATAL_ERROR
+          "CMAKE_HIP_ARCHITECTURES=native requires CMake 3.28 or newer (found ${CMAKE_VERSION}); "
+          "set CMAKE_HIP_ARCHITECTURES explicitly (e.g. -DCMAKE_HIP_ARCHITECTURES=gfx942).")
+      endif()
+      unset(_spfft_hip_archs_lower)
+    endif()
     enable_language(HIP)
   endif()
   find_package(hip CONFIG REQUIRED)

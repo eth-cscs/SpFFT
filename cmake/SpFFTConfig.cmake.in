@@ -59,7 +59,7 @@ if(SpFFT_STATIC)
   endif()
 
   if(SpFFT_CUDA)
-    find_dependency(CUDAToolkit)
+    find_dependency(CUDAToolkit 12.8)
   elseif(SpFFT_ROCM)
     find_dependency(hip CONFIG)
     find_dependency(hiprtc CONFIG)

@@ -220,8 +220,11 @@ inline std::vector<SimdFftStage<T>> build_stockham_stages(IntType factor_n, bool
       }
       radices.insert(radices.end(), static_cast<std::size_t>(bits / 4), 16);
     } else {
+      const bool can_place_r16_first =
+          allow_radix16 && initial_s == 1 &&
+          std::all_of(radices.begin(), radices.end(), [](int r) { return r <= 16; });
       if (bits % 3 == 1) {
-        if (allow_radix16) {
+        if (can_place_r16_first) {
           radices.push_back(16);
         } else {
           radices.insert(radices.end(), {4, 4});

@@ -150,6 +150,9 @@ inline void gpu_init_context() {
   }
   const bool device = mem_type == SPFFT_GPU_PREFIX(MemoryTypeDevice);
 #else
+  if (attr.isManaged) {
+    return true;
+  }
   const bool device = attr.memoryType == SPFFT_GPU_PREFIX(MemoryTypeDevice);
 #endif
   if (device && attr.device != device_id) {

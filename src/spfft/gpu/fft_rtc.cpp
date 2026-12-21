@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -55,6 +56,51 @@ void rtc_check(RtcResult result, const char* context) {
     throw GPUFFTError(std::string("SpFFT: NVRTC error in ") + context + ": " +
                       nvrtcGetErrorString(result));
   }
+}
+
+struct NvrtcTarget {
+  std::string arch;
+  bool ptx = false;
+};
+
+// Choose CUBIN for target (e.g. "sm_90") when NVRTC supports it; otherwise fall back to PTX for
+// the highest supported architecture below target so the driver can JIT-compile it for newer GPUs.
+NvrtcTarget select_nvrtc_target(std::string_view target) {
+  if (target.starts_with("compute_")) {
+    return {std::string(target), true};
+  }
+  int num_archs = 0;
+  rtc_check(nvrtcGetNumSupportedArchs(&num_archs), "GetNumSupportedArchs");
+  std::vector<int> archs(static_cast<std::size_t>(std::max(0, num_archs)));
+  if (num_archs > 0) {
+    rtc_check(nvrtcGetSupportedArchs(archs.data()), "GetSupportedArchs");
+  }
+  if (target.starts_with("sm_") && target.size() > 3) {
+    int want = 0;
+    bool valid = true;
+    for (char c : target.substr(3)) {
+      if (c < '0' || c > '9') {
+        valid = false;
+        break;
+      }
+      want = want * 10 + (c - '0');
+    }
+    if (valid) {
+      if (std::find(archs.begin(), archs.end(), want) != archs.end()) {
+        return {std::string(target), false};
+      }
+      int fallback = -1;
+      for (int supported : archs) {
+        if (supported < want && supported > fallback) {
+          fallback = supported;
+        }
+      }
+      if (fallback > 0) {
+        return {"compute_" + std::to_string(fallback), true};
+      }
+    }
+  }
+  return {std::string(target), false};
 }
 
 #define SPFFT_RTC(name) nvrtc##name
@@ -234,7 +280,12 @@ std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, in
     for (const auto& e : missing) {
       rtc_check(SPFFT_RTC(AddNameExpression)(prog.get(), e.c_str()), "AddNameExpression");
     }
+#if defined(SPFFT_CUDA)
+    const NvrtcTarget rtc_target = select_nvrtc_target(target);
+    const std::string arch = "--gpu-architecture=" + rtc_target.arch;
+#else
     const std::string arch = "--gpu-architecture=" + target;
+#endif
     const char* options[] = {arch.c_str(), "-std=c++17"};
     if (SPFFT_RTC(CompileProgram)(prog.get(), 2, options) != kRtcSuccess) {
       throw GPUFFTError("SpFFT: Runtime compilation of the FFT kernels failed:\n" + prog.log());
@@ -242,9 +293,15 @@ std::vector<Kernel> compile_kernels(std::span<const std::string> expressions, in
     std::size_t size = 0;
     std::vector<char> code;
 #if defined(SPFFT_CUDA)
-    rtc_check(nvrtcGetCUBINSize(prog.get(), &size), "GetCUBINSize");
-    code.resize(size);
-    rtc_check(nvrtcGetCUBIN(prog.get(), code.data()), "GetCUBIN");
+    if (rtc_target.ptx) {
+      rtc_check(nvrtcGetPTXSize(prog.get(), &size), "GetPTXSize");
+      code.resize(size);
+      rtc_check(nvrtcGetPTX(prog.get(), code.data()), "GetPTX");
+    } else {
+      rtc_check(nvrtcGetCUBINSize(prog.get(), &size), "GetCUBINSize");
+      code.resize(size);
+      rtc_check(nvrtcGetCUBIN(prog.get(), code.data()), "GetCUBIN");
+    }
 #else
     rtc_check(hiprtcGetCodeSize(prog.get(), &size), "GetCodeSize");
     code.resize(size);

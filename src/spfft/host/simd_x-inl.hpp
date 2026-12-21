@@ -229,6 +229,23 @@ void x_bmf_c2c_kernel(const SimdFftPlanData<T>& plan, IntType dim_y, std::comple
   Complex* buf0 = simd_slice;
   Complex* buf1 = simd_slice + simd_buf_stride;
 
+  if constexpr (x_rows_in_place<T>()) {
+    for (IntType y = 0; y < dim_y; ++y) {
+      Complex* row = work + static_cast<std::size_t>(y) * ld_work;
+      for (const auto& [x0, len] : x_gaps) {
+        std::fill_n(row + x0, len, Complex{});
+      }
+      Complex* cur = Exec::template execute_strided_to_packed<+1>(plan, row, 1, buf0, buf1);
+      const T* field_row = field_plane + static_cast<std::size_t>(y) * row_s;
+      for (IntType x = 0; x < dim_x; ++x) {
+        cur[x] *= field_row[x];
+      }
+      Complex* scratch = (cur == buf0) ? buf1 : buf0;
+      Exec::template execute_packed_to_strided<-1, false>(plan, cur, scratch, row, 1);
+    }
+    return;
+  }
+
   for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
     rows = std::min(kV, dim_y - y);
     load_work_strip_to_packed(work, ld_work, dim_x, x_runs, x_gaps, y, rows, buf0);
@@ -281,6 +298,22 @@ void x_bmf_r2c_kernel(const SimdRealFftPlanData<T>& plan, IntType dim_y, std::co
   Complex* buf2 = simd_slice + 2 * simd_buf_stride;
 
   if (plan.is_even()) {
+    if constexpr (x_rows_in_place<T>()) {
+      for (IntType y = 0; y < dim_y; ++y) {
+        Complex* row = work + static_cast<std::size_t>(y) * ld_work;
+        for (const auto& [x0, len] : x_gaps) {
+          std::fill_n(row + x0, len, Complex{});
+        }
+        Complex* cur = Exec::execute_c2r(plan, row, buf0, buf1);
+        const T* field_row = field_plane + static_cast<std::size_t>(y) * row_s;
+        for (IntType j = 0; j < half_x; ++j) {
+          cur[j] = Complex(cur[j].real() * field_row[2 * j], cur[j].imag() * field_row[2 * j + 1]);
+        }
+        Complex* scratch = (cur == buf0) ? buf1 : buf0;
+        Exec::execute_r2c(plan, cur, scratch, row);
+      }
+      return;
+    }
     for (IntType y = 0, rows = 0; y < dim_y; y += rows) {
       rows = std::min(kV, dim_y - y);
       load_work_strip_to_packed(work, ld_work, dim_x_freq, x_runs, x_gaps, y, rows, buf2);

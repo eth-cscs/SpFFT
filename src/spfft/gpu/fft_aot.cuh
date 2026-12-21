@@ -23,6 +23,8 @@
 #include "spfft/gpu/fft_kernels.cuh"
 #include "spfft/gpu/tuning/baseline.hpp"
 
+#include "fft_aot_profile_config.hpp"
+
 #ifndef SPFFT_AOT_NS
 #define SPFFT_AOT_NS aot_all
 #endif
@@ -31,10 +33,12 @@
 #define SPFFT_AOT_PROFILE_ID_STR ""
 #endif
 
+#ifndef SPFFT_AOT_NATIVE_TARGETS_STR
+#define SPFFT_AOT_NATIVE_TARGETS_STR ""
+#endif
+
 #if defined(SPFFT_AOT_ALL_PROFILES)
 #include "spfft/gpu/fft_aot_vendor_profiles.hpp"
-#else
-#include SPFFT_AOT_PROFILE_HEADER
 #endif
 
 namespace spfft::detail::gpu_fft::SPFFT_AOT_NS {

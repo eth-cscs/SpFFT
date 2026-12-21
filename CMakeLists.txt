@@ -197,6 +197,7 @@ spfft_gpu_generate_profile_headers(
   "${_spfft_aot_enabled}"
   "${SPFFT_ROCM}"
   "${SPFFT_GPU_AOT_PROFILES}"
+  SPFFT_GPU_AOT_PROFILE_ARCHS
 )
 unset(_spfft_aot_enabled)
 

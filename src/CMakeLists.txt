@@ -182,7 +182,6 @@ if(SPFFT_GPU)
     endif()
 
     foreach(_prof IN LISTS SPFFT_GPU_AOT_PROFILES)
-      set(_aot_ns "aot_${_prof}")
       set(_aot_target "spfft_gpu_aot_${_prof}")
       add_library(${_aot_target} OBJECT ${_spfft_aot_sources})
       set_target_properties(${_aot_target} PROPERTIES
@@ -197,29 +196,9 @@ if(SPFFT_GPU)
         set_target_properties(${_aot_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_compile_definitions(${_aot_target} PRIVATE spfft_EXPORTS)
       endif()
-      target_compile_definitions(${_aot_target}
-        PRIVATE
-          SPFFT_AOT_NS=${_aot_ns}
-      )
-      if(_prof STREQUAL "all")
-        target_compile_definitions(${_aot_target}
-          PRIVATE
-            SPFFT_AOT_ALL_PROFILES=1
-            SPFFT_AOT_PROFILE_ID_STR=""
-            SPFFT_AOT_NATIVE_TARGETS_STR=""
-        )
-      else()
-        target_compile_definitions(${_aot_target}
-          PRIVATE
-            SPFFT_AOT_PROFILE_HEADER="spfft/gpu/tuning/profiles/${_prof}.hpp"
-            SPFFT_AOT_PROFILE_SYMBOL=${_prof}
-            SPFFT_AOT_PROFILE_ID_STR="${_prof}"
-            SPFFT_AOT_NATIVE_TARGETS_STR="${SPFFT_GPU_AOT_PROFILE_ARCHS_${_prof}_NATIVE}"
-        )
-      endif()
-      target_compile_features(${_aot_target} PRIVATE cxx_std_20)
       target_include_directories(${_aot_target}
         PRIVATE
+          "${PROJECT_BINARY_DIR}/src/spfft/gpu/aot_configs/${_prof}"
           "${PROJECT_SOURCE_DIR}/include"
           "${PROJECT_BINARY_DIR}/include"
           "${PROJECT_SOURCE_DIR}/src"
@@ -236,6 +215,7 @@ if(SPFFT_GPU)
             CUDA_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_prof}}"
           )
         endif()
+        target_link_libraries(${_aot_target} PRIVATE CUDA::cudart)
       elseif(SPFFT_ROCM)
         set_target_properties(${_aot_target} PROPERTIES
           HIP_STANDARD 20
@@ -247,13 +227,12 @@ if(SPFFT_GPU)
             HIP_ARCHITECTURES "${SPFFT_GPU_AOT_PROFILE_ARCHS_${_prof}}"
           )
         endif()
+        target_link_libraries(${_aot_target} PRIVATE hip::host)
       endif()
-      target_link_libraries(${_aot_target} PRIVATE ${_spfft_gpu_libs})
       spfft_apply_warnings(${_aot_target})
       target_sources(spfft PRIVATE $<TARGET_OBJECTS:${_aot_target}>)
     endforeach()
     unset(_prof)
-    unset(_aot_ns)
     unset(_aot_target)
   endif()
 

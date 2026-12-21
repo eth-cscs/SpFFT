@@ -119,7 +119,15 @@ if(SPFFT_MPI)
 endif()
 
 # The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
-add_executable(test_gpu_planner test_gpu_planner.cpp ../src/spfft/gpu/fft_planner.cpp)
+# In static GPU builds, fft_planner.cpp is already archived inside libspfft.a.
+get_target_property(_spfft_lib_type spfft TYPE)
+set(_spfft_gpu_planner_sources test_gpu_planner.cpp)
+if(NOT (SPFFT_GPU AND _spfft_lib_type STREQUAL "STATIC_LIBRARY"))
+  list(APPEND _spfft_gpu_planner_sources ../src/spfft/gpu/fft_planner.cpp)
+endif()
+add_executable(test_gpu_planner ${_spfft_gpu_planner_sources})
+unset(_spfft_lib_type)
+unset(_spfft_gpu_planner_sources)
 target_include_directories(test_gpu_planner
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src"

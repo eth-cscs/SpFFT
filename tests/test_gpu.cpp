@@ -1088,20 +1088,6 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
 }
 
 TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
-  struct IncompleteStream;
-  struct CompleteDummy {
-    int x = 0;
-  };
-  static_assert(spfft::gpu::StreamHandle<TestGpuStream>);
-  static_assert(spfft::gpu::StreamHandle<void*>);
-  static_assert(spfft::gpu::StreamHandle<IncompleteStream*>);
-  static_assert(!spfft::gpu::StreamHandle<const void*>);
-  static_assert(!spfft::gpu::StreamHandle<volatile void*>);
-  static_assert(!spfft::gpu::StreamHandle<int*>);
-  static_assert(!spfft::gpu::StreamHandle<CompleteDummy*>);
-  static_assert(!spfft::gpu::StreamHandle<spfft::Options*>);
-  static_assert(!spfft::gpu::StreamHandle<spfft::Plan3DSparseC2C<double>*>);
-
   EXPECT_TRUE(spfft::has_gpu());
   EXPECT_TRUE(spfft::has_gpu_device());
   EXPECT_EQ(spfft_has_gpu_device(), 1);

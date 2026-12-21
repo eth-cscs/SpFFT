@@ -231,6 +231,8 @@ private:
     return ws;
   }
 
+  [[nodiscard]] IntType xy_workers() const noexcept { return std::min(num_threads_, dim_z_local_); }
+
   void compute_workspace_layout() {
     constexpr const char* kOverflow = "SpFFT: Workspace size overflow";
     auto add_part = [&](std::size_t bytes, std::size_t& out_off, std::size_t& out_bytes) {
@@ -259,10 +261,11 @@ private:
                                sizeof(Complex), kOverflow)
                  : 0,
              ws_space_off_, ws_space_bytes_);
-    add_part(dim_z_local_ > 0 ? checked_mul(checked_mul(static_cast<std::size_t>(num_threads_),
-                                                        work_stride_, kOverflow),
-                                            sizeof(Complex), kOverflow)
-                              : 0,
+    const IntType work_planes = xy_workers();
+    add_part(work_planes > 0 ? checked_mul(checked_mul(static_cast<std::size_t>(work_planes),
+                                                       work_stride_, kOverflow),
+                                           sizeof(Complex), kOverflow)
+                             : 0,
              ws_works_off_, ws_works_bytes_);
     add_part(simd_thread_stride_ > 0
                  ? checked_mul(checked_mul(static_cast<std::size_t>(num_threads_),
@@ -304,9 +307,9 @@ private:
     work_stride_ =
         checked_mul(checked_add(work_elems, work_align_elems - 1, kOverflow) / work_align_elems,
                     work_align_elems, kOverflow);
-    // The work planes of all threads, in bytes (see make_workspace).
+    // The work planes of active XY worker threads, in bytes (see make_workspace).
     std::ignore =
-        checked_mul(checked_mul(static_cast<std::size_t>(num_threads_), work_stride_, kOverflow),
+        checked_mul(checked_mul(static_cast<std::size_t>(xy_workers()), work_stride_, kOverflow),
                     sizeof(Complex), kOverflow);
     // The exchange buffer of distributed plans, in bytes (see make_workspace).
     std::ignore = checked_mul(checked_mul(static_cast<std::size_t>(dim_z_local_),
@@ -836,6 +839,7 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
+    const IntType work_planes = xy_workers();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
 #ifdef SPFFT_OMP
@@ -843,7 +847,8 @@ private:
 #endif
     {
       const IntType t = current_thread_id();
-      Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
+      Complex* work =
+          (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
       clear_work_gaps(work);
 
@@ -890,6 +895,7 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
+    const IntType work_planes = xy_workers();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
 #ifdef SPFFT_OMP
@@ -897,7 +903,8 @@ private:
 #endif
     {
       const IntType t = current_thread_id();
-      Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
+      Complex* work =
+          (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
       for (IntType batch = 0; batch < batch_size_; ++batch) {
@@ -943,13 +950,15 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
+    const IntType work_planes = xy_workers();
 
 #ifdef SPFFT_OMP
 #pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
 #endif
     {
       const IntType t = current_thread_id();
-      Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
+      Complex* work =
+          (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
       for (IntType batch = 0; batch < batch_size_; ++batch) {
@@ -1009,7 +1018,7 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
-    [[maybe_unused]] const IntType workers = std::min(num_threads_, dim_z_local_);
+    [[maybe_unused]] const IntType workers = xy_workers();
 
     for (IntType b = 0; b < batch_size_; ++b) {
       const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
@@ -1084,7 +1093,12 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
+    const IntType workers = xy_workers();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
+    std::vector<char> gaps_cleared;
+    if (simd_lanes_ == 1 && !x_gaps_.empty() && workers > 0) {
+      gaps_cleared.assign(static_cast<std::size_t>(workers), 0);
+    }
 
     for (IntType batch = 0; batch < batch_size_; ++batch) {
       if (num_local_sticks_ > 0) {
@@ -1111,13 +1125,16 @@ private:
       if (dim_z_local_ > 0) {
         Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
 #ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
+#pragma omp parallel if (workers > 1) num_threads(std::max(1, workers))
 #endif
         {
           const IntType t = current_thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-          clear_work_gaps(work);
+          if (!gaps_cleared.empty() && !gaps_cleared[static_cast<std::size_t>(t)]) {
+            clear_work_gaps(work);
+            gaps_cleared[static_cast<std::size_t>(t)] = 1;
+          }
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static) nowait
 #endif
@@ -1146,13 +1163,14 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
+    [[maybe_unused]] const IntType workers = xy_workers();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
 
     for (IntType batch = 0; batch < batch_size_; ++batch) {
       if (dim_z_local_ > 0) {
         const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
 #ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
+#pragma omp parallel if (workers > 1) num_threads(std::max(1, workers))
 #endif
         {
           const IntType t = current_thread_id();

@@ -1626,3 +1626,26 @@ TEST(GpuTuning, MultiBlockBluesteinSingleRadixStages) {
   plan.forward(actual.data(), back.data(), spfft::ScalingType::Full);
   EXPECT_LT(test_util::rel_l2_error_complex(back.data(), input.data(), back.size()), 1e-11);
 }
+
+TEST(GpuR2C, BackwardEvenXIgnoresDcAndNyquistImaginaryParts) {
+  // Even dim_x uses the packed real_x kernel. Nonzero imaginary components on the self-conjugate
+  // DC and Nyquist bins must not leak into the real spatial output (matching CPU and odd-length
+  // GPU paths).
+  const spfft::IntType dim_x = 16, dim_y = 4, dim_z = 4;
+  const std::vector<spfft::IntType> idx{0, 0, 0, dim_x / 2, 0, 0, 1, 0, 0};
+  const std::vector<std::complex<double>> freq{{1.5, 3.25}, {-0.75, -2.5}, {0.4, -0.2}};
+
+  spfft::Options host_opts;
+  host_opts.set_processing_unit(spfft::ProcessingUnit::Host);
+  spfft::Plan3DSparseR2C<double> host_plan(1, dim_x, dim_y, dim_z, idx, host_opts);
+  std::vector<double> host_out(host_plan.dense_buffer_size());
+  host_plan.backward(freq.data(), host_out.data());
+
+  spfft::Options gpu_opts;
+  gpu_opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  spfft::Plan3DSparseR2C<double> gpu_plan(1, dim_x, dim_y, dim_z, idx, gpu_opts);
+  std::vector<double> gpu_out(gpu_plan.dense_buffer_size());
+  gpu_plan.backward(freq.data(), gpu_out.data());
+
+  EXPECT_LT(test_util::rel_l2_error_real(gpu_out.data(), host_out.data(), host_out.size()), 1e-12);
+}

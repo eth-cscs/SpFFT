@@ -923,9 +923,13 @@ __global__ void __launch_bounds__(Spec::threads* Spec::batch)
         // Double the even and odd spectra to retain the unnormalized 2H scale.
         const C a = active(k) ? in[freq + k] : C{};
         C b = active(H - k) ? in[freq + H - k] : C{};
-        b.y = -b.y;
-        const C d = mul(split[k], sub(a, b));
-        v = add(add(a, b), C{-d.y, d.x});
+        if (k == 0) {
+          v = C{a.x + b.x, a.x - b.x};
+        } else {
+          b.y = -b.y;
+          const C d = mul(split[k], sub(a, b));
+          v = add(add(a, b), C{-d.y, d.x});
+        }
       }
       sm[fft.slot(k)] = v;
     }

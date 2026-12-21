@@ -44,8 +44,8 @@ public:
 private:
   friend struct detail::Access;
 
-  struct Impl;
-  explicit Communicator(std::shared_ptr<Impl> impl) noexcept;
+  struct SPFFT_NO_EXPORT Impl;
+  SPFFT_NO_EXPORT explicit Communicator(std::shared_ptr<Impl> impl) noexcept;
 
   std::shared_ptr<Impl> impl_;
 };

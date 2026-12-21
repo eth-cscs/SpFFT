@@ -300,7 +300,7 @@ public:
 private:
   friend struct detail::Access;
 
-  struct Impl;
+  struct SPFFT_NO_EXPORT Impl;
   std::unique_ptr<Impl> impl_;
 };
 

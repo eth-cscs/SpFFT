@@ -51,15 +51,18 @@ SPFFT_EXPORT Options& set_stream_raw(Options& opts, void* stream) noexcept;
 }  // namespace detail
 
 /**
- * @brief Non-const, non-volatile opaque struct pointer or @c void* usable as a GPU stream handle
- * (e.g.
- *        @c cudaStream_t, @c hipStream_t, or @c void*).
+ * @brief Non-const, non-volatile opaque (incomplete) struct pointer or @c void* usable as a GPU
+ *        stream handle (e.g. @c cudaStream_t, @c hipStream_t, or @c void*).
+ *
+ * Complete class/struct pointers are rejected at compile time so unrelated C++ objects cannot be
+ * passed by mistake.
  */
 template <typename T>
 concept StreamHandle =
     std::is_pointer_v<T> && !std::is_const_v<std::remove_pointer_t<T>> &&
     !std::is_volatile_v<std::remove_pointer_t<T>> &&
-    (std::is_class_v<std::remove_pointer_t<T>> || std::is_void_v<std::remove_pointer_t<T>>);
+    (std::is_void_v<std::remove_pointer_t<T>> || (std::is_class_v<std::remove_pointer_t<T>> &&
+                                                  !requires { sizeof(std::remove_pointer_t<T>); }));
 
 /* ------------------------------------------------------------------------------------------
  * Options

@@ -6,14 +6,14 @@ $$
 \hat{f}(k_x, k_y, k_z) = \hat{f}^*(-k_x, -k_y, -k_z)
 $$
 
-so half of them are redundant. `spfft::PlanR2C` therefore only stores frequencies with
+so half of them are redundant. `spfft::Plan3DSparseR2C` therefore only stores frequencies with
 $k_x \ge 0$:
 
 - `x` must be in $[0,\ \lfloor N_x / 2 \rfloor]$. Negative `x` throw `spfft::InputError`.
 - `y` and `z` may use standard or centered indexing (see [Frequency indices](indexing.md)).
 - The dense buffer holds `dim_x` real values per row, without padding.
-- As for `PlanC2C`, the exponent signs are fixed: $+1$ for `backward()` (complex → real) and
-  $-1$ for `forward()` (real → complex).
+- As for `Plan3DSparseC2C`, the exponent signs are fixed: $+1$ for `backward()` (complex → real)
+  and $-1$ for `forward()` (real → complex).
 
 ## Self-conjugate planes
 

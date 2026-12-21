@@ -22,20 +22,20 @@ struct SpfftOptions_s {
   spfft::Options opts;
 };
 
-struct SpfftPlanC2CFloat_s {
-  spfft::PlanC2C<float> plan;
+struct SpfftPlan3DSparseC2CFloat_s {
+  spfft::Plan3DSparseC2C<float> plan;
 };
 
-struct SpfftPlanC2CDouble_s {
-  spfft::PlanC2C<double> plan;
+struct SpfftPlan3DSparseC2CDouble_s {
+  spfft::Plan3DSparseC2C<double> plan;
 };
 
-struct SpfftPlanR2CFloat_s {
-  spfft::PlanR2C<float> plan;
+struct SpfftPlan3DSparseR2CFloat_s {
+  spfft::Plan3DSparseR2C<float> plan;
 };
 
-struct SpfftPlanR2CDouble_s {
-  spfft::PlanR2C<double> plan;
+struct SpfftPlan3DSparseR2CDouble_s {
+  spfft::Plan3DSparseR2C<double> plan;
 };
 
 namespace spfft::detail {

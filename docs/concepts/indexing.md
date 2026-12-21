@@ -29,7 +29,7 @@ standard range. Within one dimension, mixing a negative index with a standard in
 $\lfloor n/2 \rfloor$ is an error.
 
 ```{note}
-In a `PlanR2C`, `x` must always be in $[0,\ \lfloor N_x/2 \rfloor]$; see
+In a `Plan3DSparseR2C`, `x` must always be in $[0,\ \lfloor N_x/2 \rfloor]$; see
 [Real-to-complex transforms](r2c.md). `y` and `z` may use either format.
 ```
 

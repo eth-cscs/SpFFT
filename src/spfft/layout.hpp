@@ -180,7 +180,7 @@ private:
 struct PlanSetup;
 
 // Grid dimensions, element counts and buffer sizes of a plan. Backends derive from this class,
-// which provides the corresponding getters of PlanC2C / PlanR2C.
+// which provides the corresponding getters of Plan3DSparseC2C / Plan3DSparseR2C.
 class PlanLayout {
 public:
   [[nodiscard]] IntType batch_size() const noexcept { return batch_size_; }

@@ -29,7 +29,7 @@
 int main(void) {
   int status = EXIT_SUCCESS;
   SpfftOptions opts = NULL;
-  SpfftPlanC2CDouble plan = NULL;
+  SpfftPlan3DSparseC2CDouble plan = NULL;
   double* freq = NULL;
   double* freq_back = NULL;
   double* space = NULL;
@@ -46,12 +46,13 @@ int main(void) {
   CHECK(spfft_options_create(&opts));
   CHECK(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST));
 
-  CHECK(spfft_plan_c2c_double_create(&plan, 1, dim_x, dim_y, dim_z, num_elements, indices, opts));
+  CHECK(spfft_plan_3d_sparse_c2c_double_create(&plan, 1, dim_x, dim_y, dim_z, num_elements, indices,
+                                               opts));
   /* [create-plan] */
 
   /* [execute] */
-  CHECK(spfft_plan_c2c_double_sparse_buffer_size(plan, &sparse_size));
-  CHECK(spfft_plan_c2c_double_dense_buffer_size(plan, &dense_size));
+  CHECK(spfft_plan_3d_sparse_c2c_double_sparse_buffer_size(plan, &sparse_size));
+  CHECK(spfft_plan_3d_sparse_c2c_double_dense_buffer_size(plan, &dense_size));
 
   /* Complex values are interleaved (real, imag) pairs: 2 doubles per element. */
   freq = calloc(2 * sparse_size, sizeof(double));
@@ -65,8 +66,8 @@ int main(void) {
     freq[i] = (double)(i + 1);
   }
 
-  CHECK(spfft_plan_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING));
-  CHECK(spfft_plan_c2c_double_forward(plan, space, freq_back, SPFFT_FULL_SCALING));
+  CHECK(spfft_plan_3d_sparse_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING));
+  CHECK(spfft_plan_3d_sparse_c2c_double_forward(plan, space, freq_back, SPFFT_FULL_SCALING));
   /* [execute] */
 
   for (size_t i = 0; i < 2 * sparse_size; ++i) {
@@ -80,7 +81,7 @@ int main(void) {
   /* [cleanup] */
 cleanup:
   /* Destroying a NULL handle is a no-op. */
-  spfft_plan_c2c_double_destroy(plan);
+  spfft_plan_3d_sparse_c2c_double_destroy(plan);
   spfft_options_destroy(opts);
   free(freq);
   free(freq_back);

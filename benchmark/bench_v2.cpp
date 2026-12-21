@@ -100,7 +100,7 @@ class V2PlanRunner {
 public:
   using Complex = std::complex<T>;
   using Space = std::conditional_t<R2C, T, Complex>;
-  using PlanT = std::conditional_t<R2C, spfft::PlanR2C<T>, spfft::PlanC2C<T>>;
+  using PlanT = std::conditional_t<R2C, spfft::Plan3DSparseR2C<T>, spfft::Plan3DSparseC2C<T>>;
 
   // tune: SPFFT_BENCH_TUNE string with its trace stream, instead of the environment.
   struct Tune {

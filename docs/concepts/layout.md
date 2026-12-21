@@ -18,10 +18,10 @@ for distributed plans the local slice `z` is the global slice `local_z_offset() 
 
 | Plan | Element type | Elements (`dense_buffer_size()`) |
 | --- | --- | --- |
-| `PlanC2C<T>` | `std::complex<T>` | `batch_size * dim_z_local * dim_y * dim_x` |
-| `PlanR2C<T>` | `T` | `batch_size * dim_z_local * dim_y * dim_x` |
+| `Plan3DSparseC2C<T>` | `std::complex<T>` | `batch_size * dim_z_local * dim_y * dim_x` |
+| `Plan3DSparseR2C<T>` | `T` | `batch_size * dim_z_local * dim_y * dim_x` |
 
-The real grid of a `PlanR2C` is not padded as in some FFT libraries: it is exactly
+The real grid of a `Plan3DSparseR2C` is not padded as in some FFT libraries: it is exactly
 `dim_x` values wide.
 
 ## Sparse buffers

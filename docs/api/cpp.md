@@ -13,11 +13,11 @@ All symbols are in the namespace `spfft`. The plans are instantiated for `float`
 Local and distributed constructors both require `const spfft::Options&` as their final
 argument. To use the standard settings, declare `const spfft::Options opts;` and pass `opts`.
 
-```{doxygenclass} spfft::PlanC2C
+```{doxygenclass} spfft::Plan3DSparseC2C
 :members:
 ```
 
-```{doxygenclass} spfft::PlanR2C
+```{doxygenclass} spfft::Plan3DSparseR2C
 :members:
 ```
 
@@ -84,13 +84,13 @@ Declared in `<spfft/gpu.hpp>`, which is only installed in builds with GPU suppor
 
 ### Plan queries
 
-These functions are overloaded for `PlanC2C<float>`, `PlanC2C<double>`, `PlanR2C<float>` and
-`PlanR2C<double>`.
+These functions are overloaded for `Plan3DSparseC2C<float>`, `Plan3DSparseC2C<double>`,
+`Plan3DSparseR2C<float>` and `Plan3DSparseR2C<double>`.
 
-```{doxygenfunction} spfft::gpu::device_id(const PlanC2C<double> &plan) noexcept
+```{doxygenfunction} spfft::gpu::device_id(const Plan3DSparseC2C<double> &plan) noexcept
 ```
 
-```{doxygenfunction} spfft::gpu::stream(const PlanC2C<double> &plan) noexcept
+```{doxygenfunction} spfft::gpu::stream(const Plan3DSparseC2C<double> &plan) noexcept
 ```
 
 ## Memory

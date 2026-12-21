@@ -32,14 +32,14 @@ typedef struct SpfftComm_s* SpfftComm;
 typedef const struct SpfftComm_s* SpfftConstComm;
 typedef struct SpfftOptions_s* SpfftOptions;
 typedef const struct SpfftOptions_s* SpfftConstOptions;
-typedef struct SpfftPlanC2CFloat_s* SpfftPlanC2CFloat;
-typedef const struct SpfftPlanC2CFloat_s* SpfftConstPlanC2CFloat;
-typedef struct SpfftPlanC2CDouble_s* SpfftPlanC2CDouble;
-typedef const struct SpfftPlanC2CDouble_s* SpfftConstPlanC2CDouble;
-typedef struct SpfftPlanR2CFloat_s* SpfftPlanR2CFloat;
-typedef const struct SpfftPlanR2CFloat_s* SpfftConstPlanR2CFloat;
-typedef struct SpfftPlanR2CDouble_s* SpfftPlanR2CDouble;
-typedef const struct SpfftPlanR2CDouble_s* SpfftConstPlanR2CDouble;
+typedef struct SpfftPlan3DSparseC2CFloat_s* SpfftPlan3DSparseC2CFloat;
+typedef const struct SpfftPlan3DSparseC2CFloat_s* SpfftConstPlan3DSparseC2CFloat;
+typedef struct SpfftPlan3DSparseC2CDouble_s* SpfftPlan3DSparseC2CDouble;
+typedef const struct SpfftPlan3DSparseC2CDouble_s* SpfftConstPlan3DSparseC2CDouble;
+typedef struct SpfftPlan3DSparseR2CFloat_s* SpfftPlan3DSparseR2CFloat;
+typedef const struct SpfftPlan3DSparseR2CFloat_s* SpfftConstPlan3DSparseR2CFloat;
+typedef struct SpfftPlan3DSparseR2CDouble_s* SpfftPlan3DSparseR2CDouble;
+typedef const struct SpfftPlan3DSparseR2CDouble_s* SpfftConstPlan3DSparseR2CDouble;
 /** @} */
 
 /* ============================================================
@@ -202,7 +202,7 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
                                                 int* has_value);
 
 /* ============================================================
- * PlanC2C — float
+ * Plan3DSparseC2C — float
  *
  * Dense buffers are in row-major [batch][z][y][x] order (x fastest):
  *   offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
@@ -241,10 +241,9 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
  * plans may execute concurrently (distributed plans require separate SpfftComm handles).
  * ============================================================ */
 
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int32_t batch_size,
-                                                    int32_t dim_x, int32_t dim_y, int32_t dim_z,
-                                                    int32_t num_elements, const int32_t* indices,
-                                                    SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_create(
+    SpfftPlan3DSparseC2CFloat* plan, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t num_elements, const int32_t* indices, SpfftConstOptions opts);
 
 /**
  * @brief Create a distributed plan.
@@ -254,131 +253,142 @@ SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int
  * (no extra `MPI_Comm_dup`). Create separate communicators to execute distributed plans
  * concurrently. `dim_z_local` must be >= 0 (sum across ranks == `dim_z`).
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_create_distributed(
-    SpfftPlanC2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
-    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_create_distributed(
+    SpfftPlan3DSparseC2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts);
 
 /** @brief Destroy a plan handle (may be NULL). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_destroy(SpfftPlanC2CFloat plan);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_destroy(SpfftPlan3DSparseC2CFloat plan);
 
 /**
  * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_backward(SpfftPlanC2CFloat plan, const float* input,
-                                                      float* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_backward(SpfftPlan3DSparseC2CFloat plan,
+                                                                const float* input, float* output,
+                                                                SpfftScalingType scaling);
 
 /**
  * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_forward(SpfftPlanC2CFloat plan, const float* input,
-                                                     float* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_forward(SpfftPlan3DSparseC2CFloat plan,
+                                                               const float* input, float* output,
+                                                               SpfftScalingType scaling);
 
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_batch_size(SpfftConstPlanC2CFloat plan,
-                                                        int32_t* batch_size);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_x(SpfftConstPlanC2CFloat plan, int32_t* dim_x);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_y(SpfftConstPlanC2CFloat plan, int32_t* dim_y);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_z(SpfftConstPlanC2CFloat plan, int32_t* dim_z);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dim_z_local(SpfftConstPlanC2CFloat plan,
-                                                         int32_t* dim_z_local);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_local_z_offset(SpfftConstPlanC2CFloat plan,
-                                                            int32_t* local_z_offset);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_num_local_elements(SpfftConstPlanC2CFloat plan,
-                                                                int32_t* num_local_elements);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_num_global_elements(SpfftConstPlanC2CFloat plan,
-                                                                 int64_t* num_global_elements);
+SPFFT_EXPORT SpfftError
+spfft_plan_3d_sparse_c2c_float_batch_size(SpfftConstPlan3DSparseC2CFloat plan, int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_dim_x(SpfftConstPlan3DSparseC2CFloat plan,
+                                                             int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_dim_y(SpfftConstPlan3DSparseC2CFloat plan,
+                                                             int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_dim_z(SpfftConstPlan3DSparseC2CFloat plan,
+                                                             int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_dim_z_local(
+    SpfftConstPlan3DSparseC2CFloat plan, int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_local_z_offset(
+    SpfftConstPlan3DSparseC2CFloat plan, int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_num_local_elements(
+    SpfftConstPlan3DSparseC2CFloat plan, int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_num_global_elements(
+    SpfftConstPlan3DSparseC2CFloat plan, int64_t* num_global_elements);
 /** @brief Dense buffer size in complex elements (2 * size float values). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_dense_buffer_size(SpfftConstPlanC2CFloat plan,
-                                                               size_t* dense_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_dense_buffer_size(
+    SpfftConstPlan3DSparseC2CFloat plan, size_t* dense_buffer_size);
 /** @brief Sparse buffer size in complex elements (2 * size float values). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_sparse_buffer_size(SpfftConstPlanC2CFloat plan,
-                                                                size_t* sparse_buffer_size);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_processing_unit(SpfftConstPlanC2CFloat plan,
-                                                             SpfftProcessingUnit* pu);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_sparse_buffer_size(
+    SpfftConstPlan3DSparseC2CFloat plan, size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_processing_unit(
+    SpfftConstPlan3DSparseC2CFloat plan, SpfftProcessingUnit* pu);
 /** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_num_threads(SpfftConstPlanC2CFloat plan,
-                                                         int32_t* num_threads);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_num_threads(
+    SpfftConstPlan3DSparseC2CFloat plan, int32_t* num_threads);
 /**
  * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
  *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
  *        and leave `*comm` unmodified.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_float_communicator(SpfftConstPlanC2CFloat plan,
-                                                          SpfftComm* comm, int* has_value);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_communicator(
+    SpfftConstPlan3DSparseC2CFloat plan, SpfftComm* comm, int* has_value);
 
 /* ============================================================
- * PlanC2C — double
+ * Plan3DSparseC2C — double
  *
- * Same memory layout and semantics as PlanC2C float (see above) with double-precision values.
+ * Same memory layout and semantics as Plan3DSparseC2C float (see above) with double-precision
+ * values.
  * ============================================================ */
 
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create(SpfftPlanC2CDouble* plan, int32_t batch_size,
-                                                     int32_t dim_x, int32_t dim_y, int32_t dim_z,
-                                                     int32_t num_elements, const int32_t* indices,
-                                                     SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_create(
+    SpfftPlan3DSparseC2CDouble* plan, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t num_elements, const int32_t* indices, SpfftConstOptions opts);
 
 /**
  * @brief Create a distributed plan. Shares a reference to @p comm's underlying MPI communicator
- *        (no extra `MPI_Comm_dup`). See spfft_plan_c2c_float_create_distributed().
+ *        (no extra `MPI_Comm_dup`). See spfft_plan_3d_sparse_c2c_float_create_distributed().
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_create_distributed(
-    SpfftPlanC2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
-    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_create_distributed(
+    SpfftPlan3DSparseC2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts);
 
 /** @brief Destroy a plan handle (may be NULL). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_destroy(SpfftPlanC2CDouble plan);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_destroy(SpfftPlan3DSparseC2CDouble plan);
 
 /**
  * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_backward(SpfftPlanC2CDouble plan, const double* input,
-                                                       double* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_backward(SpfftPlan3DSparseC2CDouble plan,
+                                                                 const double* input,
+                                                                 double* output,
+                                                                 SpfftScalingType scaling);
 
 /**
  * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_forward(SpfftPlanC2CDouble plan, const double* input,
-                                                      double* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_forward(SpfftPlan3DSparseC2CDouble plan,
+                                                                const double* input, double* output,
+                                                                SpfftScalingType scaling);
 
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_batch_size(SpfftConstPlanC2CDouble plan,
-                                                         int32_t* batch_size);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_x(SpfftConstPlanC2CDouble plan, int32_t* dim_x);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_y(SpfftConstPlanC2CDouble plan, int32_t* dim_y);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_z(SpfftConstPlanC2CDouble plan, int32_t* dim_z);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dim_z_local(SpfftConstPlanC2CDouble plan,
-                                                          int32_t* dim_z_local);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_local_z_offset(SpfftConstPlanC2CDouble plan,
-                                                             int32_t* local_z_offset);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_num_local_elements(SpfftConstPlanC2CDouble plan,
-                                                                 int32_t* num_local_elements);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_num_global_elements(SpfftConstPlanC2CDouble plan,
-                                                                  int64_t* num_global_elements);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_batch_size(
+    SpfftConstPlan3DSparseC2CDouble plan, int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_dim_x(SpfftConstPlan3DSparseC2CDouble plan,
+                                                              int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_dim_y(SpfftConstPlan3DSparseC2CDouble plan,
+                                                              int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_dim_z(SpfftConstPlan3DSparseC2CDouble plan,
+                                                              int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_dim_z_local(
+    SpfftConstPlan3DSparseC2CDouble plan, int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_local_z_offset(
+    SpfftConstPlan3DSparseC2CDouble plan, int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_num_local_elements(
+    SpfftConstPlan3DSparseC2CDouble plan, int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_num_global_elements(
+    SpfftConstPlan3DSparseC2CDouble plan, int64_t* num_global_elements);
 /** @brief Dense buffer size in complex elements (2 * size double values). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_dense_buffer_size(SpfftConstPlanC2CDouble plan,
-                                                                size_t* dense_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_dense_buffer_size(
+    SpfftConstPlan3DSparseC2CDouble plan, size_t* dense_buffer_size);
 /** @brief Sparse buffer size in complex elements (2 * size double values). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_sparse_buffer_size(SpfftConstPlanC2CDouble plan,
-                                                                 size_t* sparse_buffer_size);
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_processing_unit(SpfftConstPlanC2CDouble plan,
-                                                              SpfftProcessingUnit* pu);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_sparse_buffer_size(
+    SpfftConstPlan3DSparseC2CDouble plan, size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_processing_unit(
+    SpfftConstPlan3DSparseC2CDouble plan, SpfftProcessingUnit* pu);
 /** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_num_threads(SpfftConstPlanC2CDouble plan,
-                                                          int32_t* num_threads);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_num_threads(
+    SpfftConstPlan3DSparseC2CDouble plan, int32_t* num_threads);
 /**
  * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
  *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
  *        and leave `*comm` unmodified.
  */
-SPFFT_EXPORT SpfftError spfft_plan_c2c_double_communicator(SpfftConstPlanC2CDouble plan,
-                                                           SpfftComm* comm, int* has_value);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_communicator(
+    SpfftConstPlan3DSparseC2CDouble plan, SpfftComm* comm, int* has_value);
 
 /* ============================================================
- * PlanR2C — float
+ * Plan3DSparseR2C — float
  *
  * Dense real buffers are tightly packed in row-major [batch][z][y][x] order:
  *   offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
@@ -404,140 +414,150 @@ SPFFT_EXPORT SpfftError spfft_plan_c2c_double_communicator(SpfftConstPlanC2CDoub
  * The backward transform (complex -> real) uses the exponent sign +1 and the forward transform
  * (real -> complex) the exponent sign -1. Empty local inputs, out-of-place requirement, NULL
  * `opts`, scaling, GPU stream/sync semantics, thread safety and failures of distributed plans
- * follow the same rules as PlanC2C (see above).
+ * follow the same rules as Plan3DSparseC2C (see above).
  * ============================================================ */
 
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_create(SpfftPlanR2CFloat* plan, int32_t batch_size,
-                                                    int32_t dim_x, int32_t dim_y, int32_t dim_z,
-                                                    int32_t num_elements, const int32_t* indices,
-                                                    SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_create(
+    SpfftPlan3DSparseR2CFloat* plan, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t num_elements, const int32_t* indices, SpfftConstOptions opts);
 
 /**
  * @brief Create a distributed plan. Shares a reference to @p comm's underlying MPI communicator
- *        (no extra `MPI_Comm_dup`). See spfft_plan_c2c_float_create_distributed().
+ *        (no extra `MPI_Comm_dup`). See spfft_plan_3d_sparse_c2c_float_create_distributed().
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_create_distributed(
-    SpfftPlanR2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
-    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_create_distributed(
+    SpfftPlan3DSparseR2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts);
 
 /** @brief Destroy a plan handle (may be NULL). */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_destroy(SpfftPlanR2CFloat plan);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_destroy(SpfftPlan3DSparseR2CFloat plan);
 
 /**
  * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_backward(SpfftPlanR2CFloat plan, const float* input,
-                                                      float* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_backward(SpfftPlan3DSparseR2CFloat plan,
+                                                                const float* input, float* output,
+                                                                SpfftScalingType scaling);
 
 /**
  * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_forward(SpfftPlanR2CFloat plan, const float* input,
-                                                     float* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_forward(SpfftPlan3DSparseR2CFloat plan,
+                                                               const float* input, float* output,
+                                                               SpfftScalingType scaling);
 
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_batch_size(SpfftConstPlanR2CFloat plan,
-                                                        int32_t* batch_size);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_x(SpfftConstPlanR2CFloat plan, int32_t* dim_x);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_y(SpfftConstPlanR2CFloat plan, int32_t* dim_y);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_z(SpfftConstPlanR2CFloat plan, int32_t* dim_z);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dim_z_local(SpfftConstPlanR2CFloat plan,
-                                                         int32_t* dim_z_local);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_local_z_offset(SpfftConstPlanR2CFloat plan,
-                                                            int32_t* local_z_offset);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_num_local_elements(SpfftConstPlanR2CFloat plan,
-                                                                int32_t* num_local_elements);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_num_global_elements(SpfftConstPlanR2CFloat plan,
-                                                                 int64_t* num_global_elements);
+SPFFT_EXPORT SpfftError
+spfft_plan_3d_sparse_r2c_float_batch_size(SpfftConstPlan3DSparseR2CFloat plan, int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_dim_x(SpfftConstPlan3DSparseR2CFloat plan,
+                                                             int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_dim_y(SpfftConstPlan3DSparseR2CFloat plan,
+                                                             int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_dim_z(SpfftConstPlan3DSparseR2CFloat plan,
+                                                             int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_dim_z_local(
+    SpfftConstPlan3DSparseR2CFloat plan, int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_local_z_offset(
+    SpfftConstPlan3DSparseR2CFloat plan, int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_num_local_elements(
+    SpfftConstPlan3DSparseR2CFloat plan, int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_num_global_elements(
+    SpfftConstPlan3DSparseR2CFloat plan, int64_t* num_global_elements);
 /** @brief Dense buffer size in real float elements. */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_dense_buffer_size(SpfftConstPlanR2CFloat plan,
-                                                               size_t* dense_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_dense_buffer_size(
+    SpfftConstPlan3DSparseR2CFloat plan, size_t* dense_buffer_size);
 /** @brief Sparse buffer size in complex elements (2 * size float values). */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_sparse_buffer_size(SpfftConstPlanR2CFloat plan,
-                                                                size_t* sparse_buffer_size);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_processing_unit(SpfftConstPlanR2CFloat plan,
-                                                             SpfftProcessingUnit* pu);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_sparse_buffer_size(
+    SpfftConstPlan3DSparseR2CFloat plan, size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_processing_unit(
+    SpfftConstPlan3DSparseR2CFloat plan, SpfftProcessingUnit* pu);
 /** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_num_threads(SpfftConstPlanR2CFloat plan,
-                                                         int32_t* num_threads);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_num_threads(
+    SpfftConstPlan3DSparseR2CFloat plan, int32_t* num_threads);
 /**
  * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
  *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
  *        and leave `*comm` unmodified.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_float_communicator(SpfftConstPlanR2CFloat plan,
-                                                          SpfftComm* comm, int* has_value);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_communicator(
+    SpfftConstPlan3DSparseR2CFloat plan, SpfftComm* comm, int* has_value);
 
 /* ============================================================
- * PlanR2C — double
+ * Plan3DSparseR2C — double
  *
- * Same memory layout and semantics as PlanR2C float (see above) with double-precision values.
+ * Same memory layout and semantics as Plan3DSparseR2C float (see above) with double-precision
+ * values.
  * ============================================================ */
 
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_create(SpfftPlanR2CDouble* plan, int32_t batch_size,
-                                                     int32_t dim_x, int32_t dim_y, int32_t dim_z,
-                                                     int32_t num_elements, const int32_t* indices,
-                                                     SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_create(
+    SpfftPlan3DSparseR2CDouble* plan, int32_t batch_size, int32_t dim_x, int32_t dim_y,
+    int32_t dim_z, int32_t num_elements, const int32_t* indices, SpfftConstOptions opts);
 
 /**
  * @brief Create a distributed plan. Shares a reference to @p comm's underlying MPI communicator
- *        (no extra `MPI_Comm_dup`). See spfft_plan_c2c_float_create_distributed().
+ *        (no extra `MPI_Comm_dup`). See spfft_plan_3d_sparse_c2c_float_create_distributed().
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_create_distributed(
-    SpfftPlanR2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x, int32_t dim_y,
-    int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements, const int32_t* indices,
-    SpfftConstOptions opts);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_create_distributed(
+    SpfftPlan3DSparseR2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts);
 
 /** @brief Destroy a plan handle (may be NULL). */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_destroy(SpfftPlanR2CDouble plan);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_destroy(SpfftPlan3DSparseR2CDouble plan);
 
 /**
  * @brief Execute the backward transform. @p input is the sparse buffer, @p output the
  *        dense buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_backward(SpfftPlanR2CDouble plan, const double* input,
-                                                       double* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_backward(SpfftPlan3DSparseR2CDouble plan,
+                                                                 const double* input,
+                                                                 double* output,
+                                                                 SpfftScalingType scaling);
 
 /**
  * @brief Execute the forward transform. @p input is the dense buffer, @p output the
  *        sparse buffer.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_forward(SpfftPlanR2CDouble plan, const double* input,
-                                                      double* output, SpfftScalingType scaling);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_forward(SpfftPlan3DSparseR2CDouble plan,
+                                                                const double* input, double* output,
+                                                                SpfftScalingType scaling);
 
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_batch_size(SpfftConstPlanR2CDouble plan,
-                                                         int32_t* batch_size);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_x(SpfftConstPlanR2CDouble plan, int32_t* dim_x);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_y(SpfftConstPlanR2CDouble plan, int32_t* dim_y);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_z(SpfftConstPlanR2CDouble plan, int32_t* dim_z);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dim_z_local(SpfftConstPlanR2CDouble plan,
-                                                          int32_t* dim_z_local);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_local_z_offset(SpfftConstPlanR2CDouble plan,
-                                                             int32_t* local_z_offset);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_num_local_elements(SpfftConstPlanR2CDouble plan,
-                                                                 int32_t* num_local_elements);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_num_global_elements(SpfftConstPlanR2CDouble plan,
-                                                                  int64_t* num_global_elements);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_batch_size(
+    SpfftConstPlan3DSparseR2CDouble plan, int32_t* batch_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_dim_x(SpfftConstPlan3DSparseR2CDouble plan,
+                                                              int32_t* dim_x);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_dim_y(SpfftConstPlan3DSparseR2CDouble plan,
+                                                              int32_t* dim_y);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_dim_z(SpfftConstPlan3DSparseR2CDouble plan,
+                                                              int32_t* dim_z);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_dim_z_local(
+    SpfftConstPlan3DSparseR2CDouble plan, int32_t* dim_z_local);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_local_z_offset(
+    SpfftConstPlan3DSparseR2CDouble plan, int32_t* local_z_offset);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_num_local_elements(
+    SpfftConstPlan3DSparseR2CDouble plan, int32_t* num_local_elements);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_num_global_elements(
+    SpfftConstPlan3DSparseR2CDouble plan, int64_t* num_global_elements);
 /** @brief Dense buffer size in real double elements. */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_dense_buffer_size(SpfftConstPlanR2CDouble plan,
-                                                                size_t* dense_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_dense_buffer_size(
+    SpfftConstPlan3DSparseR2CDouble plan, size_t* dense_buffer_size);
 /** @brief Sparse buffer size in complex elements (2 * size double values). */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_sparse_buffer_size(SpfftConstPlanR2CDouble plan,
-                                                                 size_t* sparse_buffer_size);
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_processing_unit(SpfftConstPlanR2CDouble plan,
-                                                              SpfftProcessingUnit* pu);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_sparse_buffer_size(
+    SpfftConstPlan3DSparseR2CDouble plan, size_t* sparse_buffer_size);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_processing_unit(
+    SpfftConstPlan3DSparseR2CDouble plan, SpfftProcessingUnit* pu);
 /** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_num_threads(SpfftConstPlanR2CDouble plan,
-                                                          int32_t* num_threads);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_num_threads(
+    SpfftConstPlan3DSparseR2CDouble plan, int32_t* num_threads);
 /**
  * @brief Communicator of a distributed plan. If `*has_value == 1`, @p comm is a new handle
  *        that must be released with spfft_comm_destroy(); local plans set `*has_value = 0`
  *        and leave `*comm` unmodified.
  */
-SPFFT_EXPORT SpfftError spfft_plan_r2c_double_communicator(SpfftConstPlanR2CDouble plan,
-                                                           SpfftComm* comm, int* has_value);
+SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_communicator(
+    SpfftConstPlan3DSparseR2CDouble plan, SpfftComm* comm, int* has_value);
 
 #ifdef __cplusplus
 }

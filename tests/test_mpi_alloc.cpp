@@ -45,14 +45,15 @@ TEST(DistributedPlan, AllocationFailureOnOneRank) {
     // Walk successive allocations until plan creation succeeds. This exercises the C
     // handle, the C++ implementation, the metadata gathers and backend construction.
     for (int nth = 1;; ++nth) {
-      SpfftPlanC2CFloat plan = nullptr;
+      SpfftPlan3DSparseC2CFloat plan = nullptr;
       countdown = rank == failed ? nth : 0;
-      const auto status =
-          spfft_plan_c2c_float_create_distributed(&plan, comm, 1, size, 2, size, 1, 1, index, opts);
+      const auto status = spfft_plan_3d_sparse_c2c_float_create_distributed(
+          &plan, comm, 1, size, 2, size, 1, 1, index, opts);
       int injected = countdown == 0;
       countdown = 0;
-      const std::unique_ptr<SpfftPlanC2CFloat_s, decltype(&spfft_plan_c2c_float_destroy)> result(
-          plan, spfft_plan_c2c_float_destroy);
+      const std::unique_ptr<SpfftPlan3DSparseC2CFloat_s,
+                            decltype(&spfft_plan_3d_sparse_c2c_float_destroy)>
+          result(plan, spfft_plan_3d_sparse_c2c_float_destroy);
       ASSERT_EQ(MPI_Bcast(&injected, 1, MPI_INT, failed, MPI_COMM_WORLD), MPI_SUCCESS);
       if (!injected) {
         EXPECT_GT(nth, 1);

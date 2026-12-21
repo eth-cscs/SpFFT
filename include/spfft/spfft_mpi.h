@@ -16,9 +16,10 @@
  * SpfftOptions opts;
  * spfft_options_create(&opts);
  *
- * SpfftPlanC2CDouble plan;
- * spfft_plan_c2c_double_create_distributed(&plan, comm, batch_size, dim_x, dim_y, dim_z,
- *                                          dim_z_local, num_local_elements, indices, opts);
+ * SpfftPlan3DSparseC2CDouble plan;
+ * spfft_plan_3d_sparse_c2c_double_create_distributed(&plan, comm, batch_size, dim_x, dim_y, dim_z,
+ *                                                    dim_z_local, num_local_elements, indices,
+ *                                                    opts);
  * spfft_comm_destroy(comm);  // the plan keeps its own reference
  * spfft_options_destroy(opts);
  * @endcode

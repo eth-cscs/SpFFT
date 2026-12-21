@@ -49,7 +49,7 @@ int run() {
 
   // [create-plan]
   const spfft::Options opts;
-  spfft::PlanC2C<double> plan(comm, 1, dim_x, dim_y, dim_z, dim_z_local, indices, opts);
+  spfft::Plan3DSparseC2C<double> plan(comm, 1, dim_x, dim_y, dim_z, dim_z_local, indices, opts);
   // [create-plan]
 
   std::vector<std::complex<double>> freq(plan.sparse_buffer_size());

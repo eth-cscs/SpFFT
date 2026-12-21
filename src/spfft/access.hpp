@@ -4,8 +4,8 @@
 
 #include <spfft/communicator.hpp>
 #include <spfft/options.hpp>
-#include <spfft/plan_c2c.hpp>
-#include <spfft/plan_r2c.hpp>
+#include <spfft/plan_3d_sparse_c2c.hpp>
+#include <spfft/plan_3d_sparse_r2c.hpp>
 
 #include <memory>
 
@@ -25,22 +25,22 @@ struct Access {
   static Options::Impl& impl(Options& opts) noexcept { return *opts.impl_; }
 
   template <SupportedFloat T>
-  static const typename PlanC2C<T>::Impl& impl(const PlanC2C<T>& plan) noexcept {
+  static const typename Plan3DSparseC2C<T>::Impl& impl(const Plan3DSparseC2C<T>& plan) noexcept {
     return *plan.impl_;
   }
 
   template <SupportedFloat T>
-  static typename PlanC2C<T>::Impl& impl(PlanC2C<T>& plan) noexcept {
+  static typename Plan3DSparseC2C<T>::Impl& impl(Plan3DSparseC2C<T>& plan) noexcept {
     return *plan.impl_;
   }
 
   template <SupportedFloat T>
-  static const typename PlanR2C<T>::Impl& impl(const PlanR2C<T>& plan) noexcept {
+  static const typename Plan3DSparseR2C<T>::Impl& impl(const Plan3DSparseR2C<T>& plan) noexcept {
     return *plan.impl_;
   }
 
   template <SupportedFloat T>
-  static typename PlanR2C<T>::Impl& impl(PlanR2C<T>& plan) noexcept {
+  static typename Plan3DSparseR2C<T>::Impl& impl(Plan3DSparseR2C<T>& plan) noexcept {
     return *plan.impl_;
   }
 };

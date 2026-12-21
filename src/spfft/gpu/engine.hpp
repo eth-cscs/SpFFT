@@ -25,8 +25,8 @@ class GpuPlan;
 // True if at least one GPU device is available.
 [[nodiscard]] bool has_gpu_device() noexcept;
 
-// GPU engine of PlanC2C (R2C = false) and PlanR2C (R2C = true). Owns a GpuPlan and copies its
-// layout, so the layout getters need no call into GPU code.
+// GPU engine of Plan3DSparseC2C (R2C = false) and Plan3DSparseR2C (R2C = true). Owns a GpuPlan
+// and copies its layout, so the layout getters need no call into GPU code.
 template <SupportedFloat T, bool R2C>
 class GpuEngine : public PlanLayout {
 public:

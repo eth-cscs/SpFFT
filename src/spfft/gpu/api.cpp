@@ -83,35 +83,35 @@ std::optional<bool> gpu_direct(const Options& opts) noexcept {
   return spfft::detail::Access::impl(opts).gpu.gpu_direct;
 }
 
-std::optional<IntType> device_id(const PlanC2C<float>& plan) noexcept {
+std::optional<IntType> device_id(const Plan3DSparseC2C<float>& plan) noexcept {
   return engine_device_id(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<IntType> device_id(const PlanC2C<double>& plan) noexcept {
+std::optional<IntType> device_id(const Plan3DSparseC2C<double>& plan) noexcept {
   return engine_device_id(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<IntType> device_id(const PlanR2C<float>& plan) noexcept {
+std::optional<IntType> device_id(const Plan3DSparseR2C<float>& plan) noexcept {
   return engine_device_id(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<IntType> device_id(const PlanR2C<double>& plan) noexcept {
+std::optional<IntType> device_id(const Plan3DSparseR2C<double>& plan) noexcept {
   return engine_device_id(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<void*> stream(const PlanC2C<float>& plan) noexcept {
+std::optional<void*> stream(const Plan3DSparseC2C<float>& plan) noexcept {
   return engine_stream(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<void*> stream(const PlanC2C<double>& plan) noexcept {
+std::optional<void*> stream(const Plan3DSparseC2C<double>& plan) noexcept {
   return engine_stream(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<void*> stream(const PlanR2C<float>& plan) noexcept {
+std::optional<void*> stream(const Plan3DSparseR2C<float>& plan) noexcept {
   return engine_stream(spfft::detail::Access::impl(plan).engine);
 }
 
-std::optional<void*> stream(const PlanR2C<double>& plan) noexcept {
+std::optional<void*> stream(const Plan3DSparseR2C<double>& plan) noexcept {
   return engine_stream(spfft::detail::Access::impl(plan).engine);
 }
 

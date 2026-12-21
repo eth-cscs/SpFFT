@@ -18,8 +18,8 @@
  * spfft::Options opts;
  *
  * std::vector<spfft::IntType> indices = ...;  // (x, y, z) triplets
- * spfft::PlanC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, indices,
- *                             opts);
+ * spfft::Plan3DSparseC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, indices,
+ *                                     opts);
  * @endcode
  */
 

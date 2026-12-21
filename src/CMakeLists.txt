@@ -11,8 +11,8 @@ target_sources(spfft
     spfft/host/simd_fft_double.cpp
     spfft/host/simd_fft_float.cpp
     spfft/options.cpp
-    spfft/plan_c2c.cpp
-    spfft/plan_r2c.cpp
+    spfft/plan_3d_sparse_c2c.cpp
+    spfft/plan_3d_sparse_r2c.cpp
     spfft/types.cpp
   PUBLIC
     FILE_SET HEADERS
@@ -26,8 +26,8 @@ target_sources(spfft
       "${PROJECT_SOURCE_DIR}/include/spfft/errors.h"
       "${PROJECT_SOURCE_DIR}/include/spfft/exceptions.hpp"
       "${PROJECT_SOURCE_DIR}/include/spfft/options.hpp"
-      "${PROJECT_SOURCE_DIR}/include/spfft/plan_c2c.hpp"
-      "${PROJECT_SOURCE_DIR}/include/spfft/plan_r2c.hpp"
+      "${PROJECT_SOURCE_DIR}/include/spfft/plan_3d_sparse_c2c.hpp"
+      "${PROJECT_SOURCE_DIR}/include/spfft/plan_3d_sparse_r2c.hpp"
       "${PROJECT_SOURCE_DIR}/include/spfft/spfft.h"
       "${PROJECT_SOURCE_DIR}/include/spfft/spfft.hpp"
       "${PROJECT_SOURCE_DIR}/include/spfft/types.hpp"

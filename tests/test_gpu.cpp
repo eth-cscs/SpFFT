@@ -261,7 +261,7 @@ void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
   const TestGpuStream exec_stream = use_user_stream ? user_stream.get() : nullptr;
 
   {
-    spfft::PlanC2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+    spfft::Plan3DSparseC2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
 
     const std::size_t num_elems = indices.size() / 3;
     const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
@@ -416,7 +416,7 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
   }
 
   {
-    spfft::PlanR2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+    spfft::Plan3DSparseR2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
 
     const std::size_t num_elems = indices.size() / 3;
     const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
@@ -539,8 +539,8 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
   // Precompiled even and odd rows, runtime-compiled direct and Bluestein rows,
   // and multi-block transforms with and without a chirp.
   for (int x : {128, 125, 16, 9, 17, 118, 129, 131, 32768, 16381}) {
-    spfft::PlanC2C<T> complex_plan(2, x, 3, 3, idx, opts);
-    spfft::PlanR2C<T> real_plan(2, x, 3, 3, idx, opts);
+    spfft::Plan3DSparseC2C<T> complex_plan(2, x, 3, 3, idx, opts);
+    spfft::Plan3DSparseR2C<T> real_plan(2, x, 3, 3, idx, opts);
     for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
       EXPECT_LT(test_util::product_error<T>(complex_plan, scale), test_util::default_tol<T>()) << x;
       EXPECT_LT(test_util::product_error<T>(real_plan, scale), test_util::default_tol<T>()) << x;
@@ -548,7 +548,7 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
   }
   TestStreamGuard stream;
   spfft::gpu::set_stream(opts, stream.get());
-  spfft::PlanC2C<T> plan(2, 16, 3, 3, idx, opts);
+  spfft::Plan3DSparseC2C<T> plan(2, 16, 3, 3, idx, opts);
   std::vector<C> values(plan.sparse_buffer_size(), C(1, 2));
   std::vector<T> field(plan.dense_buffer_size() / 2, T(-2));
   TestDeviceBuffer<C> input(values.size()), output(values.size());
@@ -603,7 +603,7 @@ TYPED_TEST(GpuTransformTest, C2CMisalignedDevicePointers) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  spfft::PlanC2C<T> plan(kBatch, kDimX, kDimY, kDimZ, idx, opts);
+  spfft::Plan3DSparseC2C<T> plan(kBatch, kDimX, kDimY, kDimZ, idx, opts);
   const std::size_t dense = plan.dense_buffer_size();
   const std::size_t sparse = plan.sparse_buffer_size();
 
@@ -749,12 +749,12 @@ TEST(GpuEdgeAndOptions, RejectOversizedMapsBeforeIndexing) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   const spfft::IntType column[] = {32768, 0, 0};
-  EXPECT_THROW((spfft::PlanC2C<float>(1, 65536, 65536, 1, column, opts)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<float>(1, 65536, 65536, 1, column, opts)),
                spfft::NotImplementedError);
-  EXPECT_THROW((spfft::PlanR2C<float>(1, 65536, 65536, 1, column, opts)),
+  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(1, 65536, 65536, 1, column, opts)),
                spfft::NotImplementedError);
   const spfft::IntType sticks[] = {0, 0, 0, 1, 0, 1073741824};
-  EXPECT_THROW((spfft::PlanC2C<float>(1, 2, 1, 1073741825, sticks, opts)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<float>(1, 2, 1, 1073741825, sticks, opts)),
                spfft::NotImplementedError);
 }
 
@@ -826,7 +826,7 @@ void verify_gpu_r2c_misaligned(int dim_x, int dim_y, int dim_z) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  spfft::PlanR2C<T> plan(kBatch, dim_x, dim_y, dim_z, idx, opts);
+  spfft::Plan3DSparseR2C<T> plan(kBatch, dim_x, dim_y, dim_z, idx, opts);
   const std::size_t dense = plan.dense_buffer_size();
   const std::size_t sparse = plan.sparse_buffer_size();
   ASSERT_EQ(in.size(), sparse);
@@ -921,7 +921,7 @@ TYPED_TEST(GpuTransformTest, RandomSparsePatterns) {
       SCOPED_TRACE(::testing::Message() << "C2C case " << c << ": dims " << dx << "x" << dy << "x"
                                         << dz << ", batch " << b << ", " << n << " elements, "
                                         << (on_device ? "device" : "host") << " pointers");
-      spfft::PlanC2C<T> plan(b, dx, dy, dz, idx, opts);
+      spfft::Plan3DSparseC2C<T> plan(b, dx, dy, dz, idx, opts);
 
       std::vector<C> sparse(plan.sparse_buffer_size());
       for (auto& v : sparse) v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
@@ -961,7 +961,7 @@ TYPED_TEST(GpuTransformTest, RandomSparsePatterns) {
       SCOPED_TRACE(::testing::Message() << "R2C case " << c << ": dims " << dx << "x" << dy << "x"
                                         << dz << ", batch " << b << ", " << n << " elements, "
                                         << (on_device ? "device" : "host") << " pointers");
-      spfft::PlanR2C<T> plan(b, dx, dy, dz, idx, opts);
+      spfft::Plan3DSparseR2C<T> plan(b, dx, dy, dz, idx, opts);
 
       const auto dense_out =
           run_gpu_transform<C, T>(on_device, problem.values, plan.dense_buffer_size(),
@@ -998,7 +998,7 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
 
   // Empty R2C on device
   {
-    spfft::PlanR2C<double> empty_r2c(2, 8, 8, 8, {}, opts);
+    spfft::Plan3DSparseR2C<double> empty_r2c(2, 8, 8, 8, {}, opts);
     TestDeviceBuffer<double> d_out(empty_r2c.dense_buffer_size());
     d_out.fill_byte(0x55);
     empty_r2c.backward(nullptr, d_out.data());
@@ -1013,7 +1013,7 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
   {
     std::vector<spfft::IntType> no_x0 = {1, 0, 0, 2, 1, 3, 2, 7, 5};
     std::vector<std::complex<double>> in = {{1.0, 0.5}, {-0.3, 0.7}, {0.2, -0.4}};
-    spfft::PlanR2C<double> plan(1, 8, 8, 8, no_x0, opts);
+    spfft::Plan3DSparseR2C<double> plan(1, 8, 8, 8, no_x0, opts);
     std::vector<double> space(plan.dense_buffer_size());
     plan.backward(in.data(), space.data());
     auto ref = test_util::ref_backward_r2c<double>(8, 8, 8, no_x0, in.data());
@@ -1024,7 +1024,7 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
   {
     std::vector<spfft::IntType> only_00 = {0, 0, 0, 0, 0, 1, 0, 0, 3};
     std::vector<std::complex<double>> in = {{2.5, 0.0}, {0.4, -0.9}, {-0.2, 0.3}};
-    spfft::PlanR2C<double> plan(1, 7, 8, 9, only_00, opts);
+    spfft::Plan3DSparseR2C<double> plan(1, 7, 8, 9, only_00, opts);
     std::vector<double> space(plan.dense_buffer_size());
     plan.backward(in.data(), space.data());
     auto ref = test_util::ref_backward_r2c<double>(7, 8, 9, only_00, in.data());
@@ -1035,7 +1035,7 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
   {
     std::vector<spfft::IntType> x0_no_00 = {0, 1, 2, 0, 2, 5, 1, 3, 1};
     std::vector<std::complex<double>> in = {{0.5, 0.2}, {-0.4, 0.6}, {0.7, -0.1}};
-    spfft::PlanR2C<double> plan(1, 6, 8, 8, x0_no_00, opts);
+    spfft::Plan3DSparseR2C<double> plan(1, 6, 8, 8, x0_no_00, opts);
     std::vector<double> space(plan.dense_buffer_size());
     plan.backward(in.data(), space.data());
     auto ref = test_util::ref_backward_r2c<double>(6, 8, 8, x0_no_00, in.data());
@@ -1049,7 +1049,7 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
     std::vector<spfft::IntType> sc = {3, 0, 1, 3, 4, 2, 3, 2, 5, 0, 4, 3, 3, 4, 0};
     std::vector<std::complex<double>> in = {
         {0.5, 0.2}, {-0.4, 0.6}, {0.7, -0.1}, {0.3, 0.35}, {0.6, 0.0}};
-    spfft::PlanR2C<double> plan(1, 6, 8, 8, sc, opts);
+    spfft::Plan3DSparseR2C<double> plan(1, 6, 8, 8, sc, opts);
     std::vector<double> space(plan.dense_buffer_size());
     plan.backward(in.data(), space.data());
     auto ref = test_util::ref_backward_r2c<double>(6, 8, 8, sc, in.data());
@@ -1062,7 +1062,7 @@ TEST(GpuEdgeAndOptions, R2CSpecialX0PatternsAndPointerRebinding) {
   // Pointer rebinding test: execute same plan on decoy device buffers, then real device buffers.
   {
     auto idx = test_util::make_c2c_sphere_indices(16, 16, 16, 0.5, true, true);
-    spfft::PlanC2C<double> plan(1, 16, 16, 16, idx, opts);
+    spfft::Plan3DSparseC2C<double> plan(1, 16, 16, 16, idx, opts);
 
     std::vector<std::complex<double>> h_a(plan.sparse_buffer_size(), {1.0, -0.25});
     std::vector<std::complex<double>> h_b(plan.sparse_buffer_size(), {-2.0, 0.75});
@@ -1113,7 +1113,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
 
   // Plan with Auto resolves to GPU, explicit stream 0
   std::vector<spfft::IntType> idx = {0, 0, 0, 1, 2, 3};
-  spfft::PlanC2C<double> plan_default_stream(1, 8, 8, 8, idx, opts);
+  spfft::Plan3DSparseC2C<double> plan_default_stream(1, 8, 8, 8, idx, opts);
   EXPECT_EQ(plan_default_stream.processing_unit(), spfft::ProcessingUnit::GPU);
   ASSERT_TRUE(spfft::gpu::device_id(plan_default_stream).has_value());
   EXPECT_EQ(*spfft::gpu::device_id(plan_default_stream), 0);
@@ -1134,8 +1134,8 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   // Host plan returns nullopt for GPU queries
   spfft::Options host_opts;
   host_opts.set_processing_unit(spfft::ProcessingUnit::Host);
-  spfft::PlanC2C<float> host_c2c(1, 4, 4, 4, idx, host_opts);
-  spfft::PlanR2C<double> host_r2c(1, 4, 4, 4, idx, host_opts);
+  spfft::Plan3DSparseC2C<float> host_c2c(1, 4, 4, 4, idx, host_opts);
+  spfft::Plan3DSparseR2C<double> host_r2c(1, 4, 4, 4, idx, host_opts);
   EXPECT_FALSE(spfft::gpu::device_id(host_c2c).has_value());
   EXPECT_FALSE(spfft::gpu::stream(host_c2c).has_value());
   EXPECT_FALSE(spfft::gpu::device_id(host_r2c).has_value());
@@ -1145,7 +1145,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   spfft::Options bad_dev_opts;
   bad_dev_opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   spfft::gpu::set_device_id(bad_dev_opts, 9999);
-  EXPECT_THROW((spfft::PlanC2C<double>(1, 4, 4, 4, idx, bad_dev_opts)), spfft::GPUError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, idx, bad_dev_opts)), spfft::GPUError);
 
   // Failing GPU allocator throws MemoryAllocError without leaking. A value on the Nyquist plane
   // x = 4: the backward transform then needs a work buffer for the half spectrum, which is wider
@@ -1155,7 +1155,7 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   fail_opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(fail_alloc);
   {
     const std::vector<spfft::IntType> nyquist_idx = {0, 0, 0, 4, 2, 3};
-    spfft::PlanR2C<double> fail_plan(1, 8, 8, 8, nyquist_idx, fail_opts);
+    spfft::Plan3DSparseR2C<double> fail_plan(1, 8, 8, 8, nyquist_idx, fail_opts);
     TestDeviceBuffer<std::complex<double>> sp(fail_plan.sparse_buffer_size());
     TestDeviceBuffer<double> gr(fail_plan.dense_buffer_size());
     fail_alloc->set_fail(true);
@@ -1172,7 +1172,7 @@ TEST(GpuEdgeAndOptions, OverlappingBuffersRejected) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
-  spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, opts);
+  spfft::Plan3DSparseC2C<double> plan(1, 8, 8, 8, idx, opts);
   const std::size_t n = plan.sparse_buffer_size() + plan.dense_buffer_size();
 
   std::vector<std::complex<double>> h(n);
@@ -1198,7 +1198,7 @@ TEST(GpuEdgeAndOptions, ForeignDeviceMemoryRejected) {
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
-  spfft::PlanC2C<double> plan(1, 8, 8, 8, idx, opts);
+  spfft::Plan3DSparseC2C<double> plan(1, 8, 8, 8, idx, opts);
 
   const std::size_t bytes = plan.dense_buffer_size() * sizeof(std::complex<double>);
   void* foreign = nullptr;
@@ -1252,8 +1252,8 @@ TYPED_TEST(GpuTransformTest, PlansSideBySideAgree) {
   for (int i = 0; i < 2; ++i) {
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-    spfft::PlanC2C<T> c2c(1, dx, dy, dz, c2c_idx, opts);
-    spfft::PlanR2C<T> r2c(1, dx, dy, dz, r2c_idx, opts);
+    spfft::Plan3DSparseC2C<T> c2c(1, dx, dy, dz, c2c_idx, opts);
+    spfft::Plan3DSparseR2C<T> r2c(1, dx, dy, dz, r2c_idx, opts);
     Results& res = results.emplace_back();
     res.c2c_dense.resize(c2c.dense_buffer_size());
     res.c2c_sparse.resize(c2c.sparse_buffer_size());
@@ -1335,36 +1335,40 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   EXPECT_EQ(has_val, 0);
 
   const int32_t indices[6] = {0, 0, 0, 1, 2, 1};
-  SpfftPlanC2CDouble c2c_d = nullptr;
-  SpfftPlanC2CFloat c2c_f = nullptr;
-  SpfftPlanR2CDouble r2c_d = nullptr;
-  SpfftPlanR2CFloat r2c_f = nullptr;
+  SpfftPlan3DSparseC2CDouble c2c_d = nullptr;
+  SpfftPlan3DSparseC2CFloat c2c_f = nullptr;
+  SpfftPlan3DSparseR2CDouble r2c_d = nullptr;
+  SpfftPlan3DSparseR2CFloat r2c_f = nullptr;
 
-  ASSERT_EQ(spfft_plan_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_r2c_double_create(&r2c_d, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
-  ASSERT_EQ(spfft_plan_r2c_float_create(&r2c_f, 1, 8, 8, 8, 2, indices, opts), SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_create(&c2c_d, 1, 8, 8, 8, 2, indices, opts),
+            SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_3d_sparse_c2c_float_create(&c2c_f, 1, 8, 8, 8, 2, indices, opts),
+            SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_3d_sparse_r2c_double_create(&r2c_d, 1, 8, 8, 8, 2, indices, opts),
+            SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_3d_sparse_r2c_float_create(&r2c_f, 1, 8, 8, 8, 2, indices, opts),
+            SPFFT_SUCCESS);
 
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_device_id(c2c_d, &dev, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_device_id(c2c_d, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
   EXPECT_EQ(dev, 0);
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_stream(c2c_d, &q_stream, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_stream(c2c_d, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
   EXPECT_EQ(q_stream, static_cast<void*>(user_stream.get()));
 
-  EXPECT_EQ(spfft_gpu_plan_c2c_float_device_id(c2c_f, &dev, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_float_device_id(c2c_f, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
-  EXPECT_EQ(spfft_gpu_plan_c2c_float_stream(c2c_f, &q_stream, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(has_val, 1);
-
-  EXPECT_EQ(spfft_gpu_plan_r2c_double_device_id(r2c_d, &dev, &has_val), SPFFT_SUCCESS);
-  EXPECT_EQ(has_val, 1);
-  EXPECT_EQ(spfft_gpu_plan_r2c_double_stream(r2c_d, &q_stream, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_float_stream(c2c_f, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
 
-  EXPECT_EQ(spfft_gpu_plan_r2c_float_device_id(r2c_f, &dev, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_double_device_id(r2c_d, &dev, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
-  EXPECT_EQ(spfft_gpu_plan_r2c_float_stream(r2c_f, &q_stream, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_double_stream(r2c_d, &q_stream, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 1);
+
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_float_device_id(r2c_f, &dev, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(has_val, 1);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_r2c_float_stream(r2c_f, &q_stream, &has_val), SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 1);
 
   // Execute C API plan with GPU pointers
@@ -1374,22 +1378,22 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
   std::vector<double> h_in = {2.0, -1.0, 0.5, 0.25};
   // On the plan's stream: it is non-blocking, so it would not wait for the legacy default stream.
   d_sparse_in.upload(h_in, user_stream.get());
-  ASSERT_EQ(
-      spfft_plan_c2c_double_backward(c2c_d, d_sparse_in.data(), d_space.data(), SPFFT_NO_SCALING),
-      SPFFT_SUCCESS);
-  ASSERT_EQ(
-      spfft_plan_c2c_double_forward(c2c_d, d_space.data(), d_sparse_out.data(), SPFFT_FULL_SCALING),
-      SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_backward(c2c_d, d_sparse_in.data(), d_space.data(),
+                                                     SPFFT_NO_SCALING),
+            SPFFT_SUCCESS);
+  ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_forward(c2c_d, d_space.data(), d_sparse_out.data(),
+                                                    SPFFT_FULL_SCALING),
+            SPFFT_SUCCESS);
   user_stream.sync();
   auto h_out = d_sparse_out.download();
   for (std::size_t i = 0; i < h_in.size(); ++i) {
     EXPECT_NEAR(h_in[i], h_out[i], 1e-12);
   }
 
-  EXPECT_EQ(spfft_plan_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_c2c_float_destroy(c2c_f), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_double_destroy(r2c_d), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_float_destroy(r2c_f), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(c2c_d), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_c2c_float_destroy(c2c_f), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_double_destroy(r2c_d), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_destroy(r2c_f), SPFFT_SUCCESS);
 
   // Clear stream & device_id
   EXPECT_EQ(spfft_gpu_options_clear_stream(opts), SPFFT_SUCCESS);
@@ -1401,13 +1405,15 @@ TEST(GpuCApi, OptionsAndPlanQueries) {
 
   // Host plan via C API returns has_value == 0
   ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST), SPFFT_SUCCESS);
-  SpfftPlanC2CDouble host_plan = nullptr;
-  ASSERT_EQ(spfft_plan_c2c_double_create(&host_plan, 1, 4, 4, 4, 2, indices, opts), SPFFT_SUCCESS);
+  SpfftPlan3DSparseC2CDouble host_plan = nullptr;
+  ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_create(&host_plan, 1, 4, 4, 4, 2, indices, opts),
+            SPFFT_SUCCESS);
   dev = 77;
-  EXPECT_EQ(spfft_gpu_plan_c2c_double_device_id(host_plan, &dev, &has_val), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_gpu_plan_3d_sparse_c2c_double_device_id(host_plan, &dev, &has_val),
+            SPFFT_SUCCESS);
   EXPECT_EQ(has_val, 0);
   EXPECT_EQ(dev, 77);
-  EXPECT_EQ(spfft_plan_c2c_double_destroy(host_plan), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(host_plan), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_options_destroy(opts), SPFFT_SUCCESS);
 }
 
@@ -1418,7 +1424,7 @@ TEST(GpuThreadSafety, PlanUsedOnFreshThreads) {
     auto idx = test_util::make_c2c_sphere_indices(16, 16, 16, 2.0, true, true);
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-    auto plan = std::make_unique<spfft::PlanC2C<double>>(1, 16, 16, 16, idx, opts);
+    auto plan = std::make_unique<spfft::Plan3DSparseC2C<double>>(1, 16, 16, 16, idx, opts);
     std::vector<std::complex<double>> sparse(plan->sparse_buffer_size(), {1.0, -0.5});
     TestDeviceBuffer<std::complex<double>> d_sparse(plan->sparse_buffer_size());
     TestDeviceBuffer<std::complex<double>> d_space(plan->dense_buffer_size());
@@ -1463,7 +1469,7 @@ TEST(GpuThreadSafety, ConcurrentDistinctPlans) {
         auto idx = test_util::make_c2c_sphere_indices(n, n + 1, n + 2, 0.5, true, true, 10 + w);
         spfft::Options opts;
         opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-        spfft::PlanC2C<double> plan(2, n, n + 1, n + 2, idx, opts);
+        spfft::Plan3DSparseC2C<double> plan(2, n, n + 1, n + 2, idx, opts);
         std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(), {1.0, -0.5});
         std::vector<std::complex<double>> space(plan.dense_buffer_size());
         plan.backward(sparse.data(), space.data());
@@ -1494,7 +1500,7 @@ TEST(GpuTuning, EqualLengthsDifferentStageOrders) {
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   const std::vector<spfft::IntType> idx{0, 0, 0, 1, 2, 3, 4, 5, 6};
   const std::vector<C> input{{1, 2}, {3, 4}, {-1, 2}};
-  spfft::PlanC2C<double> baseline(1, 32, 32, 32, idx, opts);
+  spfft::Plan3DSparseC2C<double> baseline(1, 32, 32, 32, idx, opts);
   std::vector<C> expected(baseline.dense_buffer_size()), actual(expected.size());
   baseline.backward(input.data(), expected.data());
   for (bool force : {false, true}) {
@@ -1511,7 +1517,7 @@ TEST(GpuTuning, EqualLengthsDifferentStageOrders) {
       }
     };
     spfft::detail::Access::impl(opts).gpu.tuning = tuning;
-    spfft::PlanC2C<double> plan(1, 32, 32, 32, idx, opts);
+    spfft::Plan3DSparseC2C<double> plan(1, 32, 32, 32, idx, opts);
     plan.backward(input.data(), actual.data());
     for (std::size_t i = 0; i < actual.size(); ++i)
       ASSERT_LT(std::abs(actual[i] - expected[i]), 1e-11);

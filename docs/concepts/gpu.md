@@ -38,7 +38,7 @@ opts.set_processing_unit(spfft::ProcessingUnit::GPU);
 spfft::gpu::set_device_id(opts, 0);
 spfft::gpu::set_stream(opts, stream);  // cudaStream_t or hipStream_t
 
-spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
 ```
 
 **No stream set (default).**

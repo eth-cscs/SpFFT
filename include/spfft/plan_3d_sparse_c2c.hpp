@@ -106,7 +106,7 @@ namespace spfft {
  * @tparam T Value type (@c float or @c double).
  */
 template <SupportedFloat T>
-class SPFFT_EXPORT PlanC2C {
+class SPFFT_EXPORT Plan3DSparseC2C {
 public:
   using ValueType = T;
 
@@ -129,8 +129,8 @@ public:
    * @throws GPUError            If a GPU runtime error occurs.
    * @throws GPUFFTError         If GPU FFT plan creation fails.
    */
-  PlanC2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          std::span<const IntType> indices, const Options& opts);
+  Plan3DSparseC2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+                  std::span<const IntType> indices, const Options& opts);
 
   /**
    * @brief Create a distributed (MPI) complex-to-complex plan.
@@ -167,16 +167,17 @@ public:
    * @throws GPUError            If a GPU runtime error occurs.
    * @throws GPUFFTError         If GPU FFT plan creation fails.
    */
-  PlanC2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-          IntType dim_z_local, std::span<const IntType> indices, const Options& opts);
+  Plan3DSparseC2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
+                  IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
+                  const Options& opts);
 
-  ~PlanC2C();
+  ~Plan3DSparseC2C();
 
-  PlanC2C(PlanC2C&&) noexcept;
-  PlanC2C& operator=(PlanC2C&&) noexcept;
+  Plan3DSparseC2C(Plan3DSparseC2C&&) noexcept;
+  Plan3DSparseC2C& operator=(Plan3DSparseC2C&&) noexcept;
 
-  PlanC2C(const PlanC2C&) = delete;
-  PlanC2C& operator=(const PlanC2C&) = delete;
+  Plan3DSparseC2C(const Plan3DSparseC2C&) = delete;
+  Plan3DSparseC2C& operator=(const Plan3DSparseC2C&) = delete;
 
   /**
    * @brief Execute the backward (frequency -> space) transform with exponent sign +1.
@@ -294,7 +295,7 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-extern template class PlanC2C<float>;
-extern template class PlanC2C<double>;
+extern template class Plan3DSparseC2C<float>;
+extern template class Plan3DSparseC2C<double>;
 
 }  // namespace spfft

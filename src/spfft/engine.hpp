@@ -2,14 +2,15 @@
 
 #pragma once
 
-// Backend selection for PlanC2C / PlanR2C. This is the only place that decides between the host
-// (PlanesPlan) and GPU (GpuEngine) engines; the plan implementations dispatch through Engine.
+// Backend selection for Plan3DSparseC2C / Plan3DSparseR2C. This is the only place that decides
+// between the host (PlanesPlan) and GPU (GpuEngine) engines; the plan implementations dispatch
+// through Engine.
 
 #include <spfft/config.h>
 #include <spfft/exceptions.hpp>
 #include <spfft/options.hpp>
-#include <spfft/plan_c2c.hpp>
-#include <spfft/plan_r2c.hpp>
+#include <spfft/plan_3d_sparse_c2c.hpp>
+#include <spfft/plan_3d_sparse_r2c.hpp>
 
 #include "spfft/host/planes_plan.hpp"
 
@@ -118,7 +119,7 @@ template <typename Impl, SupportedFloat T, bool R2C, typename... Args>
 }  // namespace detail
 
 template <SupportedFloat T>
-struct PlanC2C<T>::Impl {
+struct Plan3DSparseC2C<T>::Impl {
   template <typename... Args>
   explicit Impl(const Options& opts, Args&&... args)
       : engine(detail::make_engine<T, false>(opts, std::forward<Args>(args)...)) {}
@@ -130,7 +131,7 @@ struct PlanC2C<T>::Impl {
 };
 
 template <SupportedFloat T>
-struct PlanR2C<T>::Impl {
+struct Plan3DSparseR2C<T>::Impl {
   template <typename... Args>
   explicit Impl(const Options& opts, Args&&... args)
       : engine(detail::make_engine<T, true>(opts, std::forward<Args>(args)...)) {}

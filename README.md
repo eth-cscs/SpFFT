@@ -17,9 +17,9 @@ FFT grid, and a sparse transform skips the work on the columns that are all zero
 
 - **Sparse frequency domain.** Frequencies are given as arbitrary `(x, y, z)` index triplets, in
   standard (`0 … n-1`) or centered (negative frequencies allowed) indexing.
-- **Complex-to-complex and real-to-complex transforms** (`PlanC2C`, `PlanR2C`) in single and
-  double precision. R2C plans use the full Hermitian symmetry of real data and reconstruct omitted
-  conjugate values on the self-conjugate planes.
+- **Complex-to-complex and real-to-complex transforms** (`Plan3DSparseC2C`, `Plan3DSparseR2C`) in
+  single and double precision. R2C plans use the full Hermitian symmetry of real data and
+  reconstruct omitted conjugate values on the self-conjugate planes.
 - **Batches**: one plan executes several transforms sharing a grid and index set in one call.
 - **CPU and GPU execution** through one interface. The host backend uses built-in SIMD FFT kernels
   (via [Google Highway](https://github.com/google/highway)) and OpenMP; the GPU backend (CUDA or
@@ -62,7 +62,7 @@ int main() {
   // Runs on the GPU if the build supports it and one is available, otherwise on the host.
   const spfft::Options opts;
 
-  spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
+  spfft::Plan3DSparseC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
 
   std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
   std::vector<std::complex<double>> space(plan.dense_buffer_size());
@@ -82,18 +82,19 @@ The same in C:
 #include <spfft/spfft.h>
 
 SpfftOptions opts = NULL;
-SpfftPlanC2CDouble plan = NULL;
+SpfftPlan3DSparseC2CDouble plan = NULL;
 const int32_t indices[] = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
 spfft_options_create(&opts);
-spfft_plan_c2c_double_create(&plan, 1, 16, 16, 16, 3, indices, opts);
+spfft_plan_3d_sparse_c2c_double_create(&plan, 1, 16, 16, 16, 3, indices, opts);
 
-/* freq and space: double arrays of 2 * spfft_plan_c2c_double_{sparse,dense}_buffer_size()
-   elements. Complex values are interleaved (real, imag) pairs. */
-spfft_plan_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING);
-spfft_plan_c2c_double_forward(plan, space, freq, SPFFT_FULL_SCALING);
+/* freq and space: double arrays of
+   2 * spfft_plan_3d_sparse_c2c_double_{sparse,dense}_buffer_size() elements. Complex values are
+   interleaved (real, imag) pairs. */
+spfft_plan_3d_sparse_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING);
+spfft_plan_3d_sparse_c2c_double_forward(plan, space, freq, SPFFT_FULL_SCALING);
 
-spfft_plan_c2c_double_destroy(plan);
+spfft_plan_3d_sparse_c2c_double_destroy(plan);
 spfft_options_destroy(opts);
 ```
 
@@ -153,7 +154,8 @@ A distributed plan takes a communicator and the local part of both domains:
 
 auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);  // duplicates the communicator
 const spfft::Options opts;
-spfft::PlanC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_indices, opts);
+spfft::Plan3DSparseC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local,
+                                    local_indices, opts);
 plan.backward(freq.data(), slab.data());  // collective
 ```
 
@@ -265,9 +267,9 @@ full C++ and C API reference. See [`docs/README.md`](docs/README.md) to build it
 
 ## Migrating from SpFFT 1.x
 
-SpFFT 2 is a new API. A 1.x `Transform` becomes a `PlanC2C` or `PlanR2C` (`backward()` and
-`forward()` keep their names), and settings such as the processing unit and thread count move to
-`spfft::Options`. The transforms themselves are the same. See the
+SpFFT 2 is a new API. A 1.x `Transform` becomes a `Plan3DSparseC2C` or `Plan3DSparseR2C`
+(`backward()` and `forward()` keep their names), and settings such as the processing unit and
+thread count move to `spfft::Options`. The transforms themselves are the same. See the
 [migration guide](docs/migration-v1.md).
 
 ## License

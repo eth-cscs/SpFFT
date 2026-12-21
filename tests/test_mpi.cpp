@@ -47,10 +47,10 @@ constexpr bool requires_distributed_options =
     !std::is_constructible_v<Plan, const spfft::Communicator&, int, int, int, int, int,
                              std::span<const spfft::IntType>>;
 
-static_assert(requires_distributed_options<spfft::PlanC2C<float>>);
-static_assert(requires_distributed_options<spfft::PlanC2C<double>>);
-static_assert(requires_distributed_options<spfft::PlanR2C<float>>);
-static_assert(requires_distributed_options<spfft::PlanR2C<double>>);
+static_assert(requires_distributed_options<spfft::Plan3DSparseC2C<float>>);
+static_assert(requires_distributed_options<spfft::Plan3DSparseC2C<double>>);
+static_assert(requires_distributed_options<spfft::Plan3DSparseR2C<float>>);
+static_assert(requires_distributed_options<spfft::Plan3DSparseR2C<double>>);
 
 // Partition a global list of (x, y, z) triplets by (x, y) stick across ranks.
 // Mode 0: round-robin sticks across ranks.
@@ -133,7 +133,8 @@ void verify_mpi_c2c_with_scaling(const spfft::Communicator& comm, int batch_size
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(num_threads);
-  spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
+  spfft::Plan3DSparseC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
+                                 opts);
 
   EXPECT_EQ(plan.batch_size(), batch_size);
   EXPECT_EQ(plan.dim_x(), dim_x);
@@ -254,7 +255,8 @@ void verify_mpi_r2c(const spfft::Communicator& comm, int batch_size, int dim_x, 
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(num_threads);
-  spfft::PlanR2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
+  spfft::Plan3DSparseR2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
+                                 opts);
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
   const std::size_t local_grid = static_cast<std::size_t>(dim_z_local) * plane_size;
@@ -576,7 +578,8 @@ void verify_mpi_gpu_c2c_with_scaling(const spfft::Communicator& comm, int batch_
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
   }
-  spfft::PlanC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
+  spfft::Plan3DSparseC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
+                                 opts);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
   EXPECT_EQ(plan.num_threads(), 1);
 
@@ -736,7 +739,8 @@ void verify_mpi_gpu_r2c_mode(const spfft::Communicator& comm, int batch_size, in
   if (use_user_stream) {
     spfft::gpu::set_stream(opts, user_stream.get());
   }
-  spfft::PlanR2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
+  spfft::Plan3DSparseR2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
+                                 opts);
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
   const std::size_t local_grid = static_cast<std::size_t>(dim_z_local) * plane_size;
@@ -925,8 +929,8 @@ TYPED_TEST(MpiTransformTest, BackwardMultiplyForward) {
   }
   const auto local = compute_dim_z_local(2, comm.rank(), comm.size(), 0);
   auto check = [&](const spfft::Options& opts) {
-    spfft::PlanC2C<T> complex_plan(comm, 2, 8, 5, 2, local, idx, opts);
-    spfft::PlanR2C<T> real_plan(comm, 2, 8, 5, 2, local, idx, opts);
+    spfft::Plan3DSparseC2C<T> complex_plan(comm, 2, 8, 5, 2, local, idx, opts);
+    spfft::Plan3DSparseR2C<T> real_plan(comm, 2, 8, 5, 2, local, idx, opts);
     EXPECT_LT(test_util::product_error<T>(complex_plan, spfft::ScalingType::Full),
               test_util::default_tol<T>());
     EXPECT_LT(test_util::product_error<T>(real_plan, spfft::ScalingType::None),
@@ -956,7 +960,7 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
 
   // Global empty distributed plan
   {
-    spfft::PlanC2C<double> empty_plan(comm, 2, 6, 6, 8, dz_local, {}, opts);
+    spfft::Plan3DSparseC2C<double> empty_plan(comm, 2, 6, 6, 8, dz_local, {}, opts);
     std::vector<std::complex<double>> space(empty_plan.dense_buffer_size(), {5.0, 5.0});
     empty_plan.backward(nullptr, space.empty() ? nullptr : space.data());
     for (const auto& v : space) {
@@ -966,39 +970,42 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
   }
 
   // Sum of dim_z_local != dim_z -> InputError on all ranks
-  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local + 1, {}, opts)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(comm, 1, 6, 6, 8, dz_local + 1, {}, opts)),
                spfft::InputError);
 
   if (size > 1) {
     // Mismatched dim_x across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, rank == 0 ? 6 : 8, 6, 8, dz_local, {}, opts)),
-                 spfft::InputError);
+    EXPECT_THROW(
+        (spfft::Plan3DSparseC2C<double>(comm, 1, rank == 0 ? 6 : 8, 6, 8, dz_local, {}, opts)),
+        spfft::InputError);
 
     // Split (x, y) stick column across ranks -> InputError on all ranks
     std::vector<spfft::IntType> split_idx = {1, 2, rank % 8};
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, dz_local, split_idx, opts)),
+    EXPECT_THROW((spfft::Plan3DSparseC2C<double>(comm, 1, 6, 6, 8, dz_local, split_idx, opts)),
                  spfft::InputError);
 
     // Mismatched batch_size, dim_y or dim_z across ranks -> InputError on all ranks
-    EXPECT_THROW((spfft::PlanC2C<float>(comm, rank == 0 ? 1 : 2, 6, 6, 8, dz_local, {}, opts)),
+    EXPECT_THROW(
+        (spfft::Plan3DSparseC2C<float>(comm, rank == 0 ? 1 : 2, 6, 6, 8, dz_local, {}, opts)),
+        spfft::InputError);
+    EXPECT_THROW((spfft::Plan3DSparseR2C<double>(comm, 1, 6, rank == size - 1 ? 7 : 6, 8, dz_local,
+                                                 {}, opts)),
                  spfft::InputError);
-    EXPECT_THROW(
-        (spfft::PlanR2C<double>(comm, 1, 6, rank == size - 1 ? 7 : 6, 8, dz_local, {}, opts)),
-        spfft::InputError);
-    EXPECT_THROW(
-        (spfft::PlanR2C<float>(comm, 1, 6, 6, rank == 0 ? 9 : 8,
-                               compute_dim_z_local(rank == 0 ? 9 : 8, rank, size, 0), {}, opts)),
-        spfft::InputError);
+    EXPECT_THROW((spfft::Plan3DSparseR2C<float>(
+                     comm, 1, 6, 6, rank == 0 ? 9 : 8,
+                     compute_dim_z_local(rank == 0 ? 9 : 8, rank, size, 0), {}, opts)),
+                 spfft::InputError);
 
     // Split R2C stick column across ranks -> InputError on all ranks
     std::vector<spfft::IntType> r2c_split_idx = {0, 0, rank % 8};
-    EXPECT_THROW((spfft::PlanR2C<double>(comm, 1, 6, 6, 8, dz_local, r2c_split_idx, opts)),
+    EXPECT_THROW((spfft::Plan3DSparseR2C<double>(comm, 1, 6, 6, 8, dz_local, r2c_split_idx, opts)),
                  spfft::InputError);
   }
 
   // Invalid local arguments on all ranks -> InputError without a collective call
-  EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, 6, 6, 8, -1, {}, opts)), spfft::InputError);
-  EXPECT_THROW((spfft::PlanR2C<double>(comm, 0, 6, 6, 8, dz_local, {}, opts)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(comm, 1, 6, 6, 8, -1, {}, opts)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(comm, 0, 6, 6, 8, dz_local, {}, opts)),
+               spfft::InputError);
 
   // Invalid input on a single rank -> the same error type on all ranks, instead of the other
   // ranks waiting forever in a collective call. The failing rank reports its own error, the
@@ -1011,32 +1018,32 @@ TEST(MpiEdgeAndErrors, GlobalEmptyAndParameterValidation) {
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{6, 0, 0} : std::vector<spfft::IntType>{};
-      spfft::PlanC2C<double> plan(comm, 1, 6, 6, 8, dz_local, idx, opts);
+      spfft::Plan3DSparseC2C<double> plan(comm, 1, 6, 6, 8, dz_local, idx, opts);
     });
     // Duplicate index
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{1, 1, 1, 1, 1, 1} : std::vector<spfft::IntType>{};
-      spfft::PlanC2C<float>(comm, 1, 6, 6, 8, dz_local, idx, opts);
+      spfft::Plan3DSparseC2C<float>(comm, 1, 6, 6, 8, dz_local, idx, opts);
     });
     // Negative R2C x index
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
       const std::vector<spfft::IntType> idx =
           fail ? std::vector<spfft::IntType>{-1, 0, 0} : std::vector<spfft::IntType>{};
-      spfft::PlanR2C<double>(comm, 1, 6, 6, 8, dz_local, idx, opts);
+      spfft::Plan3DSparseR2C<double>(comm, 1, 6, 6, 8, dz_local, idx, opts);
     });
     // Invalid batch size or dim_z_local
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
-      spfft::PlanR2C<float>(comm, fail ? 0 : 1, 6, 6, 8, dz_local, {}, opts);
+      spfft::Plan3DSparseR2C<float>(comm, fail ? 0 : 1, 6, 6, 8, dz_local, {}, opts);
     });
     expect_error_on_all_ranks(failing_rank, [&](bool fail) {
-      spfft::PlanC2C<double>(comm, 1, 6, 6, 8, fail ? -1 : dz_local, {}, opts);
+      spfft::Plan3DSparseC2C<double>(comm, 1, 6, 6, 8, fail ? -1 : dz_local, {}, opts);
     });
     // The dense buffer size overflows only on the rank with the most z-planes; all ranks detect
     // it alike.
     constexpr spfft::IntType kLarge = 1 << 30;  // plane size 2^60, 16 planes overflow 64 bits
-    EXPECT_THROW((spfft::PlanC2C<double>(comm, 1, kLarge, kLarge, 16 + size - 1,
-                                         rank == failing_rank ? 16 : 1, {}, opts)),
+    EXPECT_THROW((spfft::Plan3DSparseC2C<double>(comm, 1, kLarge, kLarge, 16 + size - 1,
+                                                 rank == failing_rank ? 16 : 1, {}, opts)),
                  spfft::InputError);
   }
 
@@ -1101,7 +1108,7 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
                                           spfft::ProcessingUnit pu) {
   using C = std::complex<T>;
   using Dense = std::conditional_t<R2C, T, C>;
-  using Plan = std::conditional_t<R2C, spfft::PlanR2C<T>, spfft::PlanC2C<T>>;
+  using Plan = std::conditional_t<R2C, spfft::Plan3DSparseR2C<T>, spfft::Plan3DSparseC2C<T>>;
   const int rank = comm.rank();
   const int size = comm.size();
   constexpr int dx = 9, dy = 8, dz = 8;
@@ -1229,8 +1236,8 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   // C API: a null plan pointer on the last rank.
   SpfftComm c_comm = nullptr;
   ASSERT_EQ(spfft_mpi_comm_create(&c_comm, MPI_COMM_WORLD), SPFFT_SUCCESS);
-  SpfftPlanC2CDouble plan = nullptr;
-  const SpfftError err = spfft_plan_c2c_double_create_distributed(
+  SpfftPlan3DSparseC2CDouble plan = nullptr;
+  const SpfftError err = spfft_plan_3d_sparse_c2c_double_create_distributed(
       rank == size - 1 ? nullptr : &plan, c_comm, 1, dx, dy, dz, dz_local, num_local, idx, nullptr);
   EXPECT_EQ(err, SPFFT_INPUT_ERROR);
   EXPECT_EQ(plan, nullptr);
@@ -1240,14 +1247,14 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
     const spfft::Options opts;
     // Empty indices are valid for both transform types, so only the plan type differs.
     if (rank == 0) {
-      EXPECT_THROW(spfft::PlanR2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+      EXPECT_THROW(spfft::Plan3DSparseR2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
                    spfft::InputError);
-      EXPECT_THROW(spfft::PlanC2C<float>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+      EXPECT_THROW(spfft::Plan3DSparseC2C<float>(comm, 1, dx, dy, dz, dz_local, {}, opts),
                    spfft::InputError);
     } else {
-      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+      EXPECT_THROW(spfft::Plan3DSparseC2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
                    spfft::InputError);
-      EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
+      EXPECT_THROW(spfft::Plan3DSparseC2C<double>(comm, 1, dx, dy, dz, dz_local, {}, opts),
                    spfft::InputError);
     }
   }
@@ -1256,7 +1263,7 @@ TEST(MpiEdgeAndErrors, CreationMismatchOnOneRank) {
   if (size > 1) {
     spfft::Options opts;
     opts.set_processing_unit(rank == 0 ? spfft::ProcessingUnit::Host : spfft::ProcessingUnit::GPU);
-    EXPECT_THROW(spfft::PlanC2C<double>(comm, 1, dx, dy, dz, dz_local, local_idx, opts),
+    EXPECT_THROW(spfft::Plan3DSparseC2C<double>(comm, 1, dx, dy, dz, dz_local, local_idx, opts),
                  spfft::InputError);
   }
 #endif
@@ -1285,20 +1292,20 @@ TEST(MpiEdgeAndErrors, CApiDistributedR2CFloat) {
   SpfftOptions opts = nullptr;
   ASSERT_EQ(spfft_options_create(&opts), SPFFT_SUCCESS);
   ASSERT_EQ(spfft_options_set_processing_unit(opts, SPFFT_PU_HOST), SPFFT_SUCCESS);
-  SpfftPlanR2CFloat plan = nullptr;
+  SpfftPlan3DSparseR2CFloat plan = nullptr;
   ASSERT_EQ(
-      spfft_plan_r2c_float_create_distributed(&plan, c_comm, 1, dx, dy, dz, dz_local,
-                                              static_cast<int32_t>(local_to_global.size()),
-                                              local_idx.empty() ? nullptr : local_idx.data(), opts),
+      spfft_plan_3d_sparse_r2c_float_create_distributed(
+          &plan, c_comm, 1, dx, dy, dz, dz_local, static_cast<int32_t>(local_to_global.size()),
+          local_idx.empty() ? nullptr : local_idx.data(), opts),
       SPFFT_SUCCESS);
   EXPECT_EQ(spfft_options_destroy(opts), SPFFT_SUCCESS);
   EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
 
   int32_t z_offset = -1, z_local = -1;
   int64_t num_global = 0;
-  EXPECT_EQ(spfft_plan_r2c_float_local_z_offset(plan, &z_offset), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_float_dim_z_local(plan, &z_local), SPFFT_SUCCESS);
-  EXPECT_EQ(spfft_plan_r2c_float_num_global_elements(plan, &num_global), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_local_z_offset(plan, &z_offset), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_dim_z_local(plan, &z_local), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_num_global_elements(plan, &num_global), SPFFT_SUCCESS);
   int expected_z_offset = 0;
   for (int r = 0; r < rank; ++r) {
     expected_z_offset += compute_dim_z_local(dz, r, size, 3);
@@ -1310,7 +1317,7 @@ TEST(MpiEdgeAndErrors, CApiDistributedR2CFloat) {
   const std::size_t plane = static_cast<std::size_t>(dx) * dy;
   std::vector<float> dense(static_cast<std::size_t>(dz_local) * plane);
   EXPECT_EQ(
-      spfft_plan_r2c_float_backward(
+      spfft_plan_3d_sparse_r2c_float_backward(
           plan, local_vals.empty() ? nullptr : reinterpret_cast<const float*>(local_vals.data()),
           dense.empty() ? nullptr : dense.data(), SPFFT_NO_SCALING),
       SPFFT_SUCCESS);
@@ -1323,7 +1330,7 @@ TEST(MpiEdgeAndErrors, CApiDistributedR2CFloat) {
   }
 
   std::vector<std::complex<float>> back(local_vals.size());
-  EXPECT_EQ(spfft_plan_r2c_float_forward(
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_forward(
                 plan, dense.empty() ? nullptr : dense.data(),
                 back.empty() ? nullptr : reinterpret_cast<float*>(back.data()), SPFFT_FULL_SCALING),
             SPFFT_SUCCESS);
@@ -1331,7 +1338,7 @@ TEST(MpiEdgeAndErrors, CApiDistributedR2CFloat) {
     std::vector<std::complex<double>> expected(local_vals.begin(), local_vals.end());
     EXPECT_LT(test_util::rel_l2_error_complex(back.data(), expected.data(), back.size()), 1e-5);
   }
-  EXPECT_EQ(spfft_plan_r2c_float_destroy(plan), SPFFT_SUCCESS);
+  EXPECT_EQ(spfft_plan_3d_sparse_r2c_float_destroy(plan), SPFFT_SUCCESS);
 }
 
 TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
@@ -1344,13 +1351,14 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
 
   // Plan remains valid after temporary Communicator is destroyed
   {
-    std::unique_ptr<spfft::PlanC2C<double>> plan;
+    std::unique_ptr<spfft::Plan3DSparseC2C<double>> plan;
     {
       auto temp_comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
       std::vector<spfft::IntType> idx =
           (rank == 0) ? std::vector<spfft::IntType>{0, 0, 0} : std::vector<spfft::IntType>{};
       const spfft::Options opts;
-      plan = std::make_unique<spfft::PlanC2C<double>>(temp_comm, 1, 4, 4, 8, dz_local, idx, opts);
+      plan = std::make_unique<spfft::Plan3DSparseC2C<double>>(temp_comm, 1, 4, 4, 8, dz_local, idx,
+                                                              opts);
     }
     std::vector<std::complex<double>> sparse(plan->sparse_buffer_size(), {2.0, 0.0});
     std::vector<std::complex<double>> space(plan->dense_buffer_size());
@@ -1382,22 +1390,23 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
     EXPECT_EQ(spfft_comm_destroy(c_comm_f), SPFFT_SUCCESS);
 
     std::vector<int32_t> idx = (rank == 0) ? std::vector<int32_t>{0, 0, 0} : std::vector<int32_t>{};
-    SpfftPlanC2CDouble c_plan = nullptr;
-    ASSERT_EQ(spfft_plan_c2c_double_create_distributed(&c_plan, c_comm, 1, 4, 4, 8, dz_local,
-                                                       static_cast<int32_t>(idx.size() / 3),
-                                                       idx.empty() ? nullptr : idx.data(), nullptr),
+    SpfftPlan3DSparseC2CDouble c_plan = nullptr;
+    ASSERT_EQ(spfft_plan_3d_sparse_c2c_double_create_distributed(
+                  &c_plan, c_comm, 1, 4, 4, 8, dz_local, static_cast<int32_t>(idx.size() / 3),
+                  idx.empty() ? nullptr : idx.data(), nullptr),
               SPFFT_SUCCESS);
     EXPECT_EQ(spfft_comm_destroy(c_comm), SPFFT_SUCCESS);
 
     SpfftComm queried_comm = nullptr;
     int has_val = 0;
-    EXPECT_EQ(spfft_plan_c2c_double_communicator(c_plan, &queried_comm, &has_val), SPFFT_SUCCESS);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_communicator(c_plan, &queried_comm, &has_val),
+              SPFFT_SUCCESS);
     EXPECT_EQ(has_val, 1);
     ASSERT_NE(queried_comm, nullptr);
     EXPECT_EQ(spfft_comm_rank(queried_comm, &c_rank), SPFFT_SUCCESS);
     EXPECT_EQ(c_rank, rank);
     EXPECT_EQ(spfft_comm_destroy(queried_comm), SPFFT_SUCCESS);
-    EXPECT_EQ(spfft_plan_c2c_double_destroy(c_plan), SPFFT_SUCCESS);
+    EXPECT_EQ(spfft_plan_3d_sparse_c2c_double_destroy(c_plan), SPFFT_SUCCESS);
   }
 }
 

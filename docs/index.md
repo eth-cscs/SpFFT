@@ -5,8 +5,8 @@ grid** in space. Only the frequencies you list are stored and transformed. All o
 implicitly zero. A typical example is the plane-wave coefficients inside a cutoff sphere in
 electronic-structure codes.
 
-- Complex-to-complex (`PlanC2C`) and real-to-complex (`PlanR2C`) transforms in single and double
-  precision, with optional batching.
+- Complex-to-complex (`Plan3DSparseC2C`) and real-to-complex (`Plan3DSparseR2C`) transforms in
+  single and double precision, with optional batching.
 - Runs on CPUs (built-in SIMD FFT kernels via Google Highway, OpenMP) and GPUs (CUDA and ROCm,
   with FFT kernels that work on the sparse data directly).
 - Distributed over MPI: the frequencies are split into z-columns and the space grid into z-slabs.
@@ -21,7 +21,7 @@ electronic-structure codes.
 std::vector<spfft::IntType> indices = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
 const spfft::Options opts;
-spfft::PlanC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices, opts);
+spfft::Plan3DSparseC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices, opts);
 
 std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
 std::vector<std::complex<double>> space(plan.dense_buffer_size());

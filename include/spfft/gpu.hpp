@@ -24,7 +24,7 @@
  * spfft::gpu::set_stream(opts, stream);  // cudaStream_t or hipStream_t
  *
  * std::vector<spfft::IntType> indices = ...;  // (x, y, z) triplets
- * spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+ * spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
  * @endcode
  */
 
@@ -35,8 +35,8 @@
 #endif
 
 #include <spfft/options.hpp>
-#include <spfft/plan_c2c.hpp>
-#include <spfft/plan_r2c.hpp>
+#include <spfft/plan_3d_sparse_c2c.hpp>
+#include <spfft/plan_3d_sparse_r2c.hpp>
 #include <spfft/types.hpp>
 
 #include <concepts>
@@ -163,10 +163,14 @@ SPFFT_EXPORT Options& clear_gpu_direct(Options& opts) noexcept;
  * @brief GPU device ordinal bound to @p plan, or @c std::nullopt if it executes on host.
  * @{
  */
-[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(const PlanC2C<float>& plan) noexcept;
-[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(const PlanC2C<double>& plan) noexcept;
-[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(const PlanR2C<float>& plan) noexcept;
-[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(const PlanR2C<double>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(
+    const Plan3DSparseC2C<float>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(
+    const Plan3DSparseC2C<double>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(
+    const Plan3DSparseR2C<float>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<IntType> device_id(
+    const Plan3DSparseR2C<double>& plan) noexcept;
 /** @} */
 
 /**
@@ -176,10 +180,12 @@ SPFFT_EXPORT Options& clear_gpu_direct(Options& opts) noexcept;
  * 0), or the non-null user/library stream handle otherwise.
  * @{
  */
-[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(const PlanC2C<float>& plan) noexcept;
-[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(const PlanC2C<double>& plan) noexcept;
-[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(const PlanR2C<float>& plan) noexcept;
-[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(const PlanR2C<double>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(const Plan3DSparseC2C<float>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(
+    const Plan3DSparseC2C<double>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(const Plan3DSparseR2C<float>& plan) noexcept;
+[[nodiscard]] SPFFT_EXPORT std::optional<void*> stream(
+    const Plan3DSparseR2C<double>& plan) noexcept;
 /** @} */
 
 }  // namespace spfft::gpu

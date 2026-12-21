@@ -2,8 +2,8 @@
 
 // Local real-to-complex transform.
 //
-// Real space-domain data has conjugate-symmetric frequency coefficients, so a PlanR2C only takes
-// the frequencies with x >= 0. This example builds a Hermitian set of coefficients inside a
+// Real space-domain data has conjugate-symmetric frequency coefficients, so a Plan3DSparseR2C only
+// takes the frequencies with x >= 0. This example builds a Hermitian set of coefficients inside a
 // sphere, transforms them to a real grid and back, and checks the round trip.
 
 #include <spfft/spfft.hpp>
@@ -40,7 +40,7 @@ int main() {
 
     // [create-plan]
     const spfft::Options opts;
-    spfft::PlanR2C<double> plan(1, dim_x, dim_y, dim_z, indices, opts);
+    spfft::Plan3DSparseR2C<double> plan(1, dim_x, dim_y, dim_z, indices, opts);
     // [create-plan]
 
     // [execute]

@@ -388,392 +388,422 @@ SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAllocator* alloc
 }
 
 /* ============================================================
- * PlanC2C — float
+ * Plan3DSparseC2C — float
  * ============================================================ */
 
-SpfftError spfft_plan_c2c_float_create(SpfftPlanC2CFloat* plan, int32_t batch_size, int32_t dim_x,
-                                       int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                       const int32_t* indices, SpfftConstOptions opts) {
-  return create_local_plan_impl<SpfftPlanC2CFloat_s, spfft::PlanC2C<float>>(
+SpfftError spfft_plan_3d_sparse_c2c_float_create(SpfftPlan3DSparseC2CFloat* plan,
+                                                 int32_t batch_size, int32_t dim_x, int32_t dim_y,
+                                                 int32_t dim_z, int32_t num_elements,
+                                                 const int32_t* indices, SpfftConstOptions opts) {
+  return create_local_plan_impl<SpfftPlan3DSparseC2CFloat_s, spfft::Plan3DSparseC2C<float>>(
       plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts);
 }
 
-SpfftError spfft_plan_c2c_float_create_distributed(SpfftPlanC2CFloat* plan, SpfftConstComm comm,
-                                                   int32_t batch_size, int32_t dim_x, int32_t dim_y,
-                                                   int32_t dim_z, int32_t dim_z_local,
-                                                   int32_t num_local_elements,
-                                                   const int32_t* indices, SpfftConstOptions opts) {
-  return create_distributed_plan_impl<SpfftPlanC2CFloat_s, spfft::PlanC2C<float>>(
+SpfftError spfft_plan_3d_sparse_c2c_float_create_distributed(
+    SpfftPlan3DSparseC2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts) {
+  return create_distributed_plan_impl<SpfftPlan3DSparseC2CFloat_s, spfft::Plan3DSparseC2C<float>>(
       plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts);
 }
 
-SpfftError spfft_plan_c2c_float_destroy(SpfftPlanC2CFloat plan) {
+SpfftError spfft_plan_3d_sparse_c2c_float_destroy(SpfftPlan3DSparseC2CFloat plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_c2c_float_backward(SpfftPlanC2CFloat plan, const float* input, float* output,
-                                         SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_c2c_float_backward(SpfftPlan3DSparseC2CFloat plan,
+                                                   const float* input, float* output,
+                                                   SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
-SpfftError spfft_plan_c2c_float_forward(SpfftPlanC2CFloat plan, const float* input, float* output,
-                                        SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_c2c_float_forward(SpfftPlan3DSparseC2CFloat plan,
+                                                  const float* input, float* output,
+                                                  SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
-SpfftError spfft_plan_c2c_float_batch_size(SpfftConstPlanC2CFloat plan, int32_t* batch_size) {
+SpfftError spfft_plan_3d_sparse_c2c_float_batch_size(SpfftConstPlan3DSparseC2CFloat plan,
+                                                     int32_t* batch_size) {
   return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
-SpfftError spfft_plan_c2c_float_dim_x(SpfftConstPlanC2CFloat plan, int32_t* dim_x) {
+SpfftError spfft_plan_3d_sparse_c2c_float_dim_x(SpfftConstPlan3DSparseC2CFloat plan,
+                                                int32_t* dim_x) {
   return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
-SpfftError spfft_plan_c2c_float_dim_y(SpfftConstPlanC2CFloat plan, int32_t* dim_y) {
+SpfftError spfft_plan_3d_sparse_c2c_float_dim_y(SpfftConstPlan3DSparseC2CFloat plan,
+                                                int32_t* dim_y) {
   return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
-SpfftError spfft_plan_c2c_float_dim_z(SpfftConstPlanC2CFloat plan, int32_t* dim_z) {
+SpfftError spfft_plan_3d_sparse_c2c_float_dim_z(SpfftConstPlan3DSparseC2CFloat plan,
+                                                int32_t* dim_z) {
   return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
-SpfftError spfft_plan_c2c_float_dim_z_local(SpfftConstPlanC2CFloat plan, int32_t* dim_z_local) {
+SpfftError spfft_plan_3d_sparse_c2c_float_dim_z_local(SpfftConstPlan3DSparseC2CFloat plan,
+                                                      int32_t* dim_z_local) {
   return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
-SpfftError spfft_plan_c2c_float_local_z_offset(SpfftConstPlanC2CFloat plan,
-                                               int32_t* local_z_offset) {
+SpfftError spfft_plan_3d_sparse_c2c_float_local_z_offset(SpfftConstPlan3DSparseC2CFloat plan,
+                                                         int32_t* local_z_offset) {
   return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
-SpfftError spfft_plan_c2c_float_num_local_elements(SpfftConstPlanC2CFloat plan,
-                                                   int32_t* num_local_elements) {
+SpfftError spfft_plan_3d_sparse_c2c_float_num_local_elements(SpfftConstPlan3DSparseC2CFloat plan,
+                                                             int32_t* num_local_elements) {
   return query_impl(plan, num_local_elements, "num_local_elements",
                     &decltype(plan->plan)::num_local_elements);
 }
 
-SpfftError spfft_plan_c2c_float_num_global_elements(SpfftConstPlanC2CFloat plan,
-                                                    int64_t* num_global_elements) {
+SpfftError spfft_plan_3d_sparse_c2c_float_num_global_elements(SpfftConstPlan3DSparseC2CFloat plan,
+                                                              int64_t* num_global_elements) {
   return query_impl(plan, num_global_elements, "num_global_elements",
                     &decltype(plan->plan)::num_global_elements);
 }
 
-SpfftError spfft_plan_c2c_float_dense_buffer_size(SpfftConstPlanC2CFloat plan,
-                                                  size_t* dense_buffer_size) {
+SpfftError spfft_plan_3d_sparse_c2c_float_dense_buffer_size(SpfftConstPlan3DSparseC2CFloat plan,
+                                                            size_t* dense_buffer_size) {
   return query_impl(plan, dense_buffer_size, "dense_buffer_size",
                     &decltype(plan->plan)::dense_buffer_size);
 }
 
-SpfftError spfft_plan_c2c_float_sparse_buffer_size(SpfftConstPlanC2CFloat plan,
-                                                   size_t* sparse_buffer_size) {
+SpfftError spfft_plan_3d_sparse_c2c_float_sparse_buffer_size(SpfftConstPlan3DSparseC2CFloat plan,
+                                                             size_t* sparse_buffer_size) {
   return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
                     &decltype(plan->plan)::sparse_buffer_size);
 }
 
-SpfftError spfft_plan_c2c_float_processing_unit(SpfftConstPlanC2CFloat plan,
-                                                SpfftProcessingUnit* pu) {
+SpfftError spfft_plan_3d_sparse_c2c_float_processing_unit(SpfftConstPlan3DSparseC2CFloat plan,
+                                                          SpfftProcessingUnit* pu) {
   return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
-SpfftError spfft_plan_c2c_float_num_threads(SpfftConstPlanC2CFloat plan, int32_t* num_threads) {
+SpfftError spfft_plan_3d_sparse_c2c_float_num_threads(SpfftConstPlan3DSparseC2CFloat plan,
+                                                      int32_t* num_threads) {
   return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
-SpfftError spfft_plan_c2c_float_communicator(SpfftConstPlanC2CFloat plan, SpfftComm* comm,
-                                             int* has_value) {
+SpfftError spfft_plan_3d_sparse_c2c_float_communicator(SpfftConstPlan3DSparseC2CFloat plan,
+                                                       SpfftComm* comm, int* has_value) {
   return plan_communicator_impl(plan, comm, has_value);
 }
 
 /* ============================================================
- * PlanC2C — double
+ * Plan3DSparseC2C — double
  * ============================================================ */
 
-SpfftError spfft_plan_c2c_double_create(SpfftPlanC2CDouble* plan, int32_t batch_size, int32_t dim_x,
-                                        int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                        const int32_t* indices, SpfftConstOptions opts) {
-  return create_local_plan_impl<SpfftPlanC2CDouble_s, spfft::PlanC2C<double>>(
+SpfftError spfft_plan_3d_sparse_c2c_double_create(SpfftPlan3DSparseC2CDouble* plan,
+                                                  int32_t batch_size, int32_t dim_x, int32_t dim_y,
+                                                  int32_t dim_z, int32_t num_elements,
+                                                  const int32_t* indices, SpfftConstOptions opts) {
+  return create_local_plan_impl<SpfftPlan3DSparseC2CDouble_s, spfft::Plan3DSparseC2C<double>>(
       plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts);
 }
 
-SpfftError spfft_plan_c2c_double_create_distributed(SpfftPlanC2CDouble* plan, SpfftConstComm comm,
-                                                    int32_t batch_size, int32_t dim_x,
-                                                    int32_t dim_y, int32_t dim_z,
-                                                    int32_t dim_z_local, int32_t num_local_elements,
-                                                    const int32_t* indices,
-                                                    SpfftConstOptions opts) {
-  return create_distributed_plan_impl<SpfftPlanC2CDouble_s, spfft::PlanC2C<double>>(
+SpfftError spfft_plan_3d_sparse_c2c_double_create_distributed(
+    SpfftPlan3DSparseC2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts) {
+  return create_distributed_plan_impl<SpfftPlan3DSparseC2CDouble_s, spfft::Plan3DSparseC2C<double>>(
       plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts);
 }
 
-SpfftError spfft_plan_c2c_double_destroy(SpfftPlanC2CDouble plan) {
+SpfftError spfft_plan_3d_sparse_c2c_double_destroy(SpfftPlan3DSparseC2CDouble plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_c2c_double_backward(SpfftPlanC2CDouble plan, const double* input,
-                                          double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_c2c_double_backward(SpfftPlan3DSparseC2CDouble plan,
+                                                    const double* input, double* output,
+                                                    SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
-SpfftError spfft_plan_c2c_double_forward(SpfftPlanC2CDouble plan, const double* input,
-                                         double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_c2c_double_forward(SpfftPlan3DSparseC2CDouble plan,
+                                                   const double* input, double* output,
+                                                   SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
-SpfftError spfft_plan_c2c_double_batch_size(SpfftConstPlanC2CDouble plan, int32_t* batch_size) {
+SpfftError spfft_plan_3d_sparse_c2c_double_batch_size(SpfftConstPlan3DSparseC2CDouble plan,
+                                                      int32_t* batch_size) {
   return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
-SpfftError spfft_plan_c2c_double_dim_x(SpfftConstPlanC2CDouble plan, int32_t* dim_x) {
+SpfftError spfft_plan_3d_sparse_c2c_double_dim_x(SpfftConstPlan3DSparseC2CDouble plan,
+                                                 int32_t* dim_x) {
   return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
-SpfftError spfft_plan_c2c_double_dim_y(SpfftConstPlanC2CDouble plan, int32_t* dim_y) {
+SpfftError spfft_plan_3d_sparse_c2c_double_dim_y(SpfftConstPlan3DSparseC2CDouble plan,
+                                                 int32_t* dim_y) {
   return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
-SpfftError spfft_plan_c2c_double_dim_z(SpfftConstPlanC2CDouble plan, int32_t* dim_z) {
+SpfftError spfft_plan_3d_sparse_c2c_double_dim_z(SpfftConstPlan3DSparseC2CDouble plan,
+                                                 int32_t* dim_z) {
   return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
-SpfftError spfft_plan_c2c_double_dim_z_local(SpfftConstPlanC2CDouble plan, int32_t* dim_z_local) {
+SpfftError spfft_plan_3d_sparse_c2c_double_dim_z_local(SpfftConstPlan3DSparseC2CDouble plan,
+                                                       int32_t* dim_z_local) {
   return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
-SpfftError spfft_plan_c2c_double_local_z_offset(SpfftConstPlanC2CDouble plan,
-                                                int32_t* local_z_offset) {
+SpfftError spfft_plan_3d_sparse_c2c_double_local_z_offset(SpfftConstPlan3DSparseC2CDouble plan,
+                                                          int32_t* local_z_offset) {
   return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
-SpfftError spfft_plan_c2c_double_num_local_elements(SpfftConstPlanC2CDouble plan,
-                                                    int32_t* num_local_elements) {
+SpfftError spfft_plan_3d_sparse_c2c_double_num_local_elements(SpfftConstPlan3DSparseC2CDouble plan,
+                                                              int32_t* num_local_elements) {
   return query_impl(plan, num_local_elements, "num_local_elements",
                     &decltype(plan->plan)::num_local_elements);
 }
 
-SpfftError spfft_plan_c2c_double_num_global_elements(SpfftConstPlanC2CDouble plan,
-                                                     int64_t* num_global_elements) {
+SpfftError spfft_plan_3d_sparse_c2c_double_num_global_elements(SpfftConstPlan3DSparseC2CDouble plan,
+                                                               int64_t* num_global_elements) {
   return query_impl(plan, num_global_elements, "num_global_elements",
                     &decltype(plan->plan)::num_global_elements);
 }
 
-SpfftError spfft_plan_c2c_double_dense_buffer_size(SpfftConstPlanC2CDouble plan,
-                                                   size_t* dense_buffer_size) {
+SpfftError spfft_plan_3d_sparse_c2c_double_dense_buffer_size(SpfftConstPlan3DSparseC2CDouble plan,
+                                                             size_t* dense_buffer_size) {
   return query_impl(plan, dense_buffer_size, "dense_buffer_size",
                     &decltype(plan->plan)::dense_buffer_size);
 }
 
-SpfftError spfft_plan_c2c_double_sparse_buffer_size(SpfftConstPlanC2CDouble plan,
-                                                    size_t* sparse_buffer_size) {
+SpfftError spfft_plan_3d_sparse_c2c_double_sparse_buffer_size(SpfftConstPlan3DSparseC2CDouble plan,
+                                                              size_t* sparse_buffer_size) {
   return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
                     &decltype(plan->plan)::sparse_buffer_size);
 }
 
-SpfftError spfft_plan_c2c_double_processing_unit(SpfftConstPlanC2CDouble plan,
-                                                 SpfftProcessingUnit* pu) {
+SpfftError spfft_plan_3d_sparse_c2c_double_processing_unit(SpfftConstPlan3DSparseC2CDouble plan,
+                                                           SpfftProcessingUnit* pu) {
   return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
-SpfftError spfft_plan_c2c_double_num_threads(SpfftConstPlanC2CDouble plan, int32_t* num_threads) {
+SpfftError spfft_plan_3d_sparse_c2c_double_num_threads(SpfftConstPlan3DSparseC2CDouble plan,
+                                                       int32_t* num_threads) {
   return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
-SpfftError spfft_plan_c2c_double_communicator(SpfftConstPlanC2CDouble plan, SpfftComm* comm,
-                                              int* has_value) {
+SpfftError spfft_plan_3d_sparse_c2c_double_communicator(SpfftConstPlan3DSparseC2CDouble plan,
+                                                        SpfftComm* comm, int* has_value) {
   return plan_communicator_impl(plan, comm, has_value);
 }
 
 /* ============================================================
- * PlanR2C — float
+ * Plan3DSparseR2C — float
  * ============================================================ */
 
-SpfftError spfft_plan_r2c_float_create(SpfftPlanR2CFloat* plan, int32_t batch_size, int32_t dim_x,
-                                       int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                       const int32_t* indices, SpfftConstOptions opts) {
-  return create_local_plan_impl<SpfftPlanR2CFloat_s, spfft::PlanR2C<float>>(
+SpfftError spfft_plan_3d_sparse_r2c_float_create(SpfftPlan3DSparseR2CFloat* plan,
+                                                 int32_t batch_size, int32_t dim_x, int32_t dim_y,
+                                                 int32_t dim_z, int32_t num_elements,
+                                                 const int32_t* indices, SpfftConstOptions opts) {
+  return create_local_plan_impl<SpfftPlan3DSparseR2CFloat_s, spfft::Plan3DSparseR2C<float>>(
       plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts);
 }
 
-SpfftError spfft_plan_r2c_float_create_distributed(SpfftPlanR2CFloat* plan, SpfftConstComm comm,
-                                                   int32_t batch_size, int32_t dim_x, int32_t dim_y,
-                                                   int32_t dim_z, int32_t dim_z_local,
-                                                   int32_t num_local_elements,
-                                                   const int32_t* indices, SpfftConstOptions opts) {
-  return create_distributed_plan_impl<SpfftPlanR2CFloat_s, spfft::PlanR2C<float>>(
+SpfftError spfft_plan_3d_sparse_r2c_float_create_distributed(
+    SpfftPlan3DSparseR2CFloat* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts) {
+  return create_distributed_plan_impl<SpfftPlan3DSparseR2CFloat_s, spfft::Plan3DSparseR2C<float>>(
       plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts);
 }
 
-SpfftError spfft_plan_r2c_float_destroy(SpfftPlanR2CFloat plan) {
+SpfftError spfft_plan_3d_sparse_r2c_float_destroy(SpfftPlan3DSparseR2CFloat plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_r2c_float_backward(SpfftPlanR2CFloat plan, const float* input, float* output,
-                                         SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_r2c_float_backward(SpfftPlan3DSparseR2CFloat plan,
+                                                   const float* input, float* output,
+                                                   SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
-SpfftError spfft_plan_r2c_float_forward(SpfftPlanR2CFloat plan, const float* input, float* output,
-                                        SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_r2c_float_forward(SpfftPlan3DSparseR2CFloat plan,
+                                                  const float* input, float* output,
+                                                  SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
-SpfftError spfft_plan_r2c_float_batch_size(SpfftConstPlanR2CFloat plan, int32_t* batch_size) {
+SpfftError spfft_plan_3d_sparse_r2c_float_batch_size(SpfftConstPlan3DSparseR2CFloat plan,
+                                                     int32_t* batch_size) {
   return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
-SpfftError spfft_plan_r2c_float_dim_x(SpfftConstPlanR2CFloat plan, int32_t* dim_x) {
+SpfftError spfft_plan_3d_sparse_r2c_float_dim_x(SpfftConstPlan3DSparseR2CFloat plan,
+                                                int32_t* dim_x) {
   return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
-SpfftError spfft_plan_r2c_float_dim_y(SpfftConstPlanR2CFloat plan, int32_t* dim_y) {
+SpfftError spfft_plan_3d_sparse_r2c_float_dim_y(SpfftConstPlan3DSparseR2CFloat plan,
+                                                int32_t* dim_y) {
   return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
-SpfftError spfft_plan_r2c_float_dim_z(SpfftConstPlanR2CFloat plan, int32_t* dim_z) {
+SpfftError spfft_plan_3d_sparse_r2c_float_dim_z(SpfftConstPlan3DSparseR2CFloat plan,
+                                                int32_t* dim_z) {
   return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
-SpfftError spfft_plan_r2c_float_dim_z_local(SpfftConstPlanR2CFloat plan, int32_t* dim_z_local) {
+SpfftError spfft_plan_3d_sparse_r2c_float_dim_z_local(SpfftConstPlan3DSparseR2CFloat plan,
+                                                      int32_t* dim_z_local) {
   return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
-SpfftError spfft_plan_r2c_float_local_z_offset(SpfftConstPlanR2CFloat plan,
-                                               int32_t* local_z_offset) {
+SpfftError spfft_plan_3d_sparse_r2c_float_local_z_offset(SpfftConstPlan3DSparseR2CFloat plan,
+                                                         int32_t* local_z_offset) {
   return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
-SpfftError spfft_plan_r2c_float_num_local_elements(SpfftConstPlanR2CFloat plan,
-                                                   int32_t* num_local_elements) {
+SpfftError spfft_plan_3d_sparse_r2c_float_num_local_elements(SpfftConstPlan3DSparseR2CFloat plan,
+                                                             int32_t* num_local_elements) {
   return query_impl(plan, num_local_elements, "num_local_elements",
                     &decltype(plan->plan)::num_local_elements);
 }
 
-SpfftError spfft_plan_r2c_float_num_global_elements(SpfftConstPlanR2CFloat plan,
-                                                    int64_t* num_global_elements) {
+SpfftError spfft_plan_3d_sparse_r2c_float_num_global_elements(SpfftConstPlan3DSparseR2CFloat plan,
+                                                              int64_t* num_global_elements) {
   return query_impl(plan, num_global_elements, "num_global_elements",
                     &decltype(plan->plan)::num_global_elements);
 }
 
-SpfftError spfft_plan_r2c_float_dense_buffer_size(SpfftConstPlanR2CFloat plan,
-                                                  size_t* dense_buffer_size) {
+SpfftError spfft_plan_3d_sparse_r2c_float_dense_buffer_size(SpfftConstPlan3DSparseR2CFloat plan,
+                                                            size_t* dense_buffer_size) {
   return query_impl(plan, dense_buffer_size, "dense_buffer_size",
                     &decltype(plan->plan)::dense_buffer_size);
 }
 
-SpfftError spfft_plan_r2c_float_sparse_buffer_size(SpfftConstPlanR2CFloat plan,
-                                                   size_t* sparse_buffer_size) {
+SpfftError spfft_plan_3d_sparse_r2c_float_sparse_buffer_size(SpfftConstPlan3DSparseR2CFloat plan,
+                                                             size_t* sparse_buffer_size) {
   return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
                     &decltype(plan->plan)::sparse_buffer_size);
 }
 
-SpfftError spfft_plan_r2c_float_processing_unit(SpfftConstPlanR2CFloat plan,
-                                                SpfftProcessingUnit* pu) {
+SpfftError spfft_plan_3d_sparse_r2c_float_processing_unit(SpfftConstPlan3DSparseR2CFloat plan,
+                                                          SpfftProcessingUnit* pu) {
   return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
-SpfftError spfft_plan_r2c_float_num_threads(SpfftConstPlanR2CFloat plan, int32_t* num_threads) {
+SpfftError spfft_plan_3d_sparse_r2c_float_num_threads(SpfftConstPlan3DSparseR2CFloat plan,
+                                                      int32_t* num_threads) {
   return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
-SpfftError spfft_plan_r2c_float_communicator(SpfftConstPlanR2CFloat plan, SpfftComm* comm,
-                                             int* has_value) {
+SpfftError spfft_plan_3d_sparse_r2c_float_communicator(SpfftConstPlan3DSparseR2CFloat plan,
+                                                       SpfftComm* comm, int* has_value) {
   return plan_communicator_impl(plan, comm, has_value);
 }
 
 /* ============================================================
- * PlanR2C — double
+ * Plan3DSparseR2C — double
  * ============================================================ */
 
-SpfftError spfft_plan_r2c_double_create(SpfftPlanR2CDouble* plan, int32_t batch_size, int32_t dim_x,
-                                        int32_t dim_y, int32_t dim_z, int32_t num_elements,
-                                        const int32_t* indices, SpfftConstOptions opts) {
-  return create_local_plan_impl<SpfftPlanR2CDouble_s, spfft::PlanR2C<double>>(
+SpfftError spfft_plan_3d_sparse_r2c_double_create(SpfftPlan3DSparseR2CDouble* plan,
+                                                  int32_t batch_size, int32_t dim_x, int32_t dim_y,
+                                                  int32_t dim_z, int32_t num_elements,
+                                                  const int32_t* indices, SpfftConstOptions opts) {
+  return create_local_plan_impl<SpfftPlan3DSparseR2CDouble_s, spfft::Plan3DSparseR2C<double>>(
       plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, opts);
 }
 
-SpfftError spfft_plan_r2c_double_create_distributed(SpfftPlanR2CDouble* plan, SpfftConstComm comm,
-                                                    int32_t batch_size, int32_t dim_x,
-                                                    int32_t dim_y, int32_t dim_z,
-                                                    int32_t dim_z_local, int32_t num_local_elements,
-                                                    const int32_t* indices,
-                                                    SpfftConstOptions opts) {
-  return create_distributed_plan_impl<SpfftPlanR2CDouble_s, spfft::PlanR2C<double>>(
+SpfftError spfft_plan_3d_sparse_r2c_double_create_distributed(
+    SpfftPlan3DSparseR2CDouble* plan, SpfftConstComm comm, int32_t batch_size, int32_t dim_x,
+    int32_t dim_y, int32_t dim_z, int32_t dim_z_local, int32_t num_local_elements,
+    const int32_t* indices, SpfftConstOptions opts) {
+  return create_distributed_plan_impl<SpfftPlan3DSparseR2CDouble_s, spfft::Plan3DSparseR2C<double>>(
       plan, comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, num_local_elements, indices, opts);
 }
 
-SpfftError spfft_plan_r2c_double_destroy(SpfftPlanR2CDouble plan) {
+SpfftError spfft_plan_3d_sparse_r2c_double_destroy(SpfftPlan3DSparseR2CDouble plan) {
   return destroy_handle_impl(plan);
 }
 
-SpfftError spfft_plan_r2c_double_backward(SpfftPlanR2CDouble plan, const double* input,
-                                          double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_r2c_double_backward(SpfftPlan3DSparseR2CDouble plan,
+                                                    const double* input, double* output,
+                                                    SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::backward);
 }
 
-SpfftError spfft_plan_r2c_double_forward(SpfftPlanR2CDouble plan, const double* input,
-                                         double* output, SpfftScalingType scaling) {
+SpfftError spfft_plan_3d_sparse_r2c_double_forward(SpfftPlan3DSparseR2CDouble plan,
+                                                   const double* input, double* output,
+                                                   SpfftScalingType scaling) {
   return transform_impl(plan, input, output, scaling, &decltype(plan->plan)::forward);
 }
 
-SpfftError spfft_plan_r2c_double_batch_size(SpfftConstPlanR2CDouble plan, int32_t* batch_size) {
+SpfftError spfft_plan_3d_sparse_r2c_double_batch_size(SpfftConstPlan3DSparseR2CDouble plan,
+                                                      int32_t* batch_size) {
   return query_impl(plan, batch_size, "batch_size", &decltype(plan->plan)::batch_size);
 }
 
-SpfftError spfft_plan_r2c_double_dim_x(SpfftConstPlanR2CDouble plan, int32_t* dim_x) {
+SpfftError spfft_plan_3d_sparse_r2c_double_dim_x(SpfftConstPlan3DSparseR2CDouble plan,
+                                                 int32_t* dim_x) {
   return query_impl(plan, dim_x, "dim_x", &decltype(plan->plan)::dim_x);
 }
 
-SpfftError spfft_plan_r2c_double_dim_y(SpfftConstPlanR2CDouble plan, int32_t* dim_y) {
+SpfftError spfft_plan_3d_sparse_r2c_double_dim_y(SpfftConstPlan3DSparseR2CDouble plan,
+                                                 int32_t* dim_y) {
   return query_impl(plan, dim_y, "dim_y", &decltype(plan->plan)::dim_y);
 }
 
-SpfftError spfft_plan_r2c_double_dim_z(SpfftConstPlanR2CDouble plan, int32_t* dim_z) {
+SpfftError spfft_plan_3d_sparse_r2c_double_dim_z(SpfftConstPlan3DSparseR2CDouble plan,
+                                                 int32_t* dim_z) {
   return query_impl(plan, dim_z, "dim_z", &decltype(plan->plan)::dim_z);
 }
 
-SpfftError spfft_plan_r2c_double_dim_z_local(SpfftConstPlanR2CDouble plan, int32_t* dim_z_local) {
+SpfftError spfft_plan_3d_sparse_r2c_double_dim_z_local(SpfftConstPlan3DSparseR2CDouble plan,
+                                                       int32_t* dim_z_local) {
   return query_impl(plan, dim_z_local, "dim_z_local", &decltype(plan->plan)::dim_z_local);
 }
 
-SpfftError spfft_plan_r2c_double_local_z_offset(SpfftConstPlanR2CDouble plan,
-                                                int32_t* local_z_offset) {
+SpfftError spfft_plan_3d_sparse_r2c_double_local_z_offset(SpfftConstPlan3DSparseR2CDouble plan,
+                                                          int32_t* local_z_offset) {
   return query_impl(plan, local_z_offset, "local_z_offset", &decltype(plan->plan)::local_z_offset);
 }
 
-SpfftError spfft_plan_r2c_double_num_local_elements(SpfftConstPlanR2CDouble plan,
-                                                    int32_t* num_local_elements) {
+SpfftError spfft_plan_3d_sparse_r2c_double_num_local_elements(SpfftConstPlan3DSparseR2CDouble plan,
+                                                              int32_t* num_local_elements) {
   return query_impl(plan, num_local_elements, "num_local_elements",
                     &decltype(plan->plan)::num_local_elements);
 }
 
-SpfftError spfft_plan_r2c_double_num_global_elements(SpfftConstPlanR2CDouble plan,
-                                                     int64_t* num_global_elements) {
+SpfftError spfft_plan_3d_sparse_r2c_double_num_global_elements(SpfftConstPlan3DSparseR2CDouble plan,
+                                                               int64_t* num_global_elements) {
   return query_impl(plan, num_global_elements, "num_global_elements",
                     &decltype(plan->plan)::num_global_elements);
 }
 
-SpfftError spfft_plan_r2c_double_dense_buffer_size(SpfftConstPlanR2CDouble plan,
-                                                   size_t* dense_buffer_size) {
+SpfftError spfft_plan_3d_sparse_r2c_double_dense_buffer_size(SpfftConstPlan3DSparseR2CDouble plan,
+                                                             size_t* dense_buffer_size) {
   return query_impl(plan, dense_buffer_size, "dense_buffer_size",
                     &decltype(plan->plan)::dense_buffer_size);
 }
 
-SpfftError spfft_plan_r2c_double_sparse_buffer_size(SpfftConstPlanR2CDouble plan,
-                                                    size_t* sparse_buffer_size) {
+SpfftError spfft_plan_3d_sparse_r2c_double_sparse_buffer_size(SpfftConstPlan3DSparseR2CDouble plan,
+                                                              size_t* sparse_buffer_size) {
   return query_impl(plan, sparse_buffer_size, "sparse_buffer_size",
                     &decltype(plan->plan)::sparse_buffer_size);
 }
 
-SpfftError spfft_plan_r2c_double_processing_unit(SpfftConstPlanR2CDouble plan,
-                                                 SpfftProcessingUnit* pu) {
+SpfftError spfft_plan_3d_sparse_r2c_double_processing_unit(SpfftConstPlan3DSparseR2CDouble plan,
+                                                           SpfftProcessingUnit* pu) {
   return query_impl(plan, pu, "pu", &decltype(plan->plan)::processing_unit);
 }
 
-SpfftError spfft_plan_r2c_double_num_threads(SpfftConstPlanR2CDouble plan, int32_t* num_threads) {
+SpfftError spfft_plan_3d_sparse_r2c_double_num_threads(SpfftConstPlan3DSparseR2CDouble plan,
+                                                       int32_t* num_threads) {
   return query_impl(plan, num_threads, "num_threads", &decltype(plan->plan)::num_threads);
 }
 
-SpfftError spfft_plan_r2c_double_communicator(SpfftConstPlanR2CDouble plan, SpfftComm* comm,
-                                              int* has_value) {
+SpfftError spfft_plan_3d_sparse_r2c_double_communicator(SpfftConstPlan3DSparseR2CDouble plan,
+                                                        SpfftComm* comm, int* has_value) {
   return plan_communicator_impl(plan, comm, has_value);
 }
 

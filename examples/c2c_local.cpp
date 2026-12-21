@@ -39,7 +39,7 @@ int main() {
     opts.set_processing_unit(spfft::ProcessingUnit::Host);
 
     const spfft::IntType batch_size = 1;
-    spfft::PlanC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+    spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
     // [create-plan]
 
     // [execute]

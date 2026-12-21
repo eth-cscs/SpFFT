@@ -106,23 +106,23 @@ SPFFT_EXPORT SpfftError spfft_gpu_options_gpu_direct(SpfftConstOptions opts, int
  * For stream queries on GPU plans, `*stream` may be NULL if the plan uses default stream 0.
  * ============================================================ */
 
-SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_float_device_id(SpfftConstPlanC2CFloat plan,
-                                                           int32_t* device_id, int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_double_device_id(SpfftConstPlanC2CDouble plan,
-                                                            int32_t* device_id, int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_float_device_id(SpfftConstPlanR2CFloat plan,
-                                                           int32_t* device_id, int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_double_device_id(SpfftConstPlanR2CDouble plan,
-                                                            int32_t* device_id, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_c2c_float_device_id(
+    SpfftConstPlan3DSparseC2CFloat plan, int32_t* device_id, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_c2c_double_device_id(
+    SpfftConstPlan3DSparseC2CDouble plan, int32_t* device_id, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_r2c_float_device_id(
+    SpfftConstPlan3DSparseR2CFloat plan, int32_t* device_id, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_r2c_double_device_id(
+    SpfftConstPlan3DSparseR2CDouble plan, int32_t* device_id, int* has_value);
 
-SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_float_stream(SpfftConstPlanC2CFloat plan, void** stream,
-                                                        int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_c2c_double_stream(SpfftConstPlanC2CDouble plan,
-                                                         void** stream, int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_float_stream(SpfftConstPlanR2CFloat plan, void** stream,
-                                                        int* has_value);
-SPFFT_EXPORT SpfftError spfft_gpu_plan_r2c_double_stream(SpfftConstPlanR2CDouble plan,
-                                                         void** stream, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_c2c_float_stream(
+    SpfftConstPlan3DSparseC2CFloat plan, void** stream, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_c2c_double_stream(
+    SpfftConstPlan3DSparseC2CDouble plan, void** stream, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_r2c_float_stream(
+    SpfftConstPlan3DSparseR2CFloat plan, void** stream, int* has_value);
+SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_r2c_double_stream(
+    SpfftConstPlan3DSparseR2CDouble plan, void** stream, int* has_value);
 
 #ifdef __cplusplus
 }

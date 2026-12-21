@@ -364,7 +364,7 @@ inline constexpr double default_tol() {
 template <typename T, typename Plan>
 double product_error(Plan& plan, spfft::ScalingType scaling) {
   using C = std::complex<T>;
-  using Space = std::conditional_t<std::is_same_v<Plan, spfft::PlanR2C<T>>, T, C>;
+  using Space = std::conditional_t<std::is_same_v<Plan, spfft::Plan3DSparseR2C<T>>, T, C>;
   std::vector<C> input(plan.sparse_buffer_size()), result(input.size()), reference(input.size());
   std::vector<Space> grid(plan.dense_buffer_size());
   std::vector<T> field(grid.size() / plan.batch_size());

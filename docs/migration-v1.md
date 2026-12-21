@@ -2,13 +2,14 @@
 
 SpFFT 2 is a new API: it requires C++20, separates plan types and moves configuration into
 `spfft::Options`. The transforms themselves are the same. A 1.x `Transform` becomes a
-`PlanC2C` or `PlanR2C`, whose `backward()` and `forward()` keep their names and exponent signs.
+`Plan3DSparseC2C` or `Plan3DSparseR2C`, whose `backward()` and `forward()` keep their names and
+exponent signs.
 
 ## Equivalents
 
 | SpFFT 1.x | SpFFT 2 |
 | --- | --- |
-| `spfft::Transform` / `spfft::TransformFloat` | `spfft::PlanC2C<double>` / `<float>`, `spfft::PlanR2C<double>` / `<float>` |
+| `spfft::Transform` / `spfft::TransformFloat` | `spfft::Plan3DSparseC2C<double>` / `<float>`, `spfft::Plan3DSparseR2C<double>` / `<float>` |
 | `SPFFT_TRANS_C2C` / `SPFFT_TRANS_R2C` | the plan class |
 | `transform.backward(input, output)` | `plan.backward(input, output)` |
 | `transform.forward(input, output, scaling)` | `plan.forward(input, output, scaling)` |
@@ -37,7 +38,7 @@ transform.forward(reinterpret_cast<const double*>(space), reinterpret_cast<doubl
 spfft::Options opts;
 opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(num_threads);
 
-spfft::PlanC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
+spfft::Plan3DSparseC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
 plan.backward(freq, space);
 plan.forward(space, freq, spfft::ScalingType::Full);
 ```

@@ -23,7 +23,7 @@ Each function's reference documentation lists the exceptions it can throw. Funct
 ```cpp
 try {
   const spfft::Options opts;
-  spfft::PlanC2C<double> plan(1, dim_x, dim_y, dim_z, indices, opts);
+  spfft::Plan3DSparseC2C<double> plan(1, dim_x, dim_y, dim_z, indices, opts);
   // ...
 } catch (const spfft::InputError& e) {
   // invalid parameters

@@ -9,8 +9,8 @@
 #include <spfft/communicator.hpp>
 #include <spfft/exceptions.hpp>
 #include <spfft/options.hpp>
-#include <spfft/plan_c2c.hpp>
-#include <spfft/plan_r2c.hpp>
+#include <spfft/plan_3d_sparse_c2c.hpp>
+#include <spfft/plan_3d_sparse_r2c.hpp>
 #include <spfft/types.hpp>
 
 // Feature-specific APIs are not included here, so that this header never requires MPI or GPU

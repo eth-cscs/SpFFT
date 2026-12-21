@@ -6,10 +6,10 @@ set, creates the FFT plans and allocates persistent buffers.
 
 There are two plan types, each for `float` and `double`:
 
-`spfft::PlanC2C<T>`
+`spfft::Plan3DSparseC2C<T>`
 : Complex frequencies to and from a complex grid.
 
-`spfft::PlanR2C<T>`
+`spfft::Plan3DSparseR2C<T>`
 : Complex frequencies to and from a real grid. Only half of the frequencies are stored. See
   [Real-to-complex transforms](r2c.md).
 
@@ -39,10 +39,11 @@ The forward transform computes only the frequencies of the plan.
 
 The exponent signs are fixed: $+1$ for `backward()` and $-1$ for `forward()`.
 
-For the opposite convention with `PlanC2C`, create the plan with negated frequency indices: a
-value stored at $-k$ contributes $e^{+2\pi i (-k) x / N} = e^{-2\pi i k x / N}$, so both
-transforms change their sign, at no extra cost. The order of the sparse values stays the same.
-Negate each index modulo the grid size, in [standard indexing](indexing.md#standard-and-centered-indexing):
+For the opposite convention with `Plan3DSparseC2C`, create the plan with negated frequency
+indices: a value stored at $-k$ contributes $e^{+2\pi i (-k) x / N} = e^{-2\pi i k x / N}$, so
+both transforms change their sign, at no extra cost. The order of the sparse values stays the
+same. Negate each index modulo the grid size, in
+[standard indexing](indexing.md#standard-and-centered-indexing):
 
 ```cpp
 // (k mod n) for k in standard or centered indexing, then negated: (n - k) mod n.
@@ -58,8 +59,8 @@ Simply flipping the sign of centered indices fails for even $n$: the frequency $
 $-n / 2$, outside the centered range, and plan creation throws `spfft::InputError`. Distributed
 plans are not affected otherwise: the negated z-columns of a rank still form whole columns.
 
-`PlanR2C` only accepts $x \ge 0$, so its indices cannot be negated. Conjugate the sparse values
-instead (the input of `backward()`, the output of `forward()`): for real $f$,
+`Plan3DSparseR2C` only accepts $x \ge 0$, so its indices cannot be negated. Conjugate the sparse
+values instead (the input of `backward()`, the output of `forward()`): for real $f$,
 $\sum_x f(x)\, e^{+2\pi i k x / N} = \hat{f}^*(k)$.
 
 ### Scaling

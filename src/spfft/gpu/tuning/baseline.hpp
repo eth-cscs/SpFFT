@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <span>
+#include <utility>
 
 #include "spfft/gpu/tuning/types.hpp"
 
@@ -160,6 +161,10 @@ struct Geometry {
         batch = wide;
       }
     }
+    if (policy.whole_warps && radix == 1 && n == transform_length && factors.radix[0] >= 11 &&
+        policy.warp % threads == 0 && threads * batch > policy.warp) {
+      batch -= batch % (policy.warp / threads);
+    }
   }
 };
 
@@ -192,15 +197,60 @@ constexpr int few_line_option(const Policy& policy, const Parameters& p, int axi
   return previous;
 }
 
+// Replace the parameters of a direct pass of length n by those of Policy::two_stage. Returns false
+// if the policy does not cover the length.
+constexpr bool apply_two_stage(Parameters& p, const PassRequest& q, int n, const Profile& profile) {
+  const auto& two = profile.policy.two_stage;
+  if (two.max_radix == 0 || n < two.min_length || n > two.max_radix * two.max_radix) return false;
+  const bool real_x = q.real && q.axis == 0;
+  if (real_x && n > two.max_real_x_length) return false;
+  if (q.real && q.axis == 2 && !q.forward && n <= two.max_three_stage_real_z_length &&
+      p.order.count >= 3 && p.order.radix[0] < 11) {
+    return false;
+  }
+  for (const auto& table : {profile.direct_orders, profile.orders}) {
+    for (const auto& order : table) {
+      if (order.n == n) return false;
+    }
+  }
+  int wide = 0;
+  for (int b = 2; b * b <= n; ++b) {
+    if (n % b == 0 && n / b <= two.max_radix) wide = n / b;
+  }
+  if (!wide) return false;
+  const int narrow = n / wide;
+  const bool wide_last = !q.forward && !real_x;
+  const RadixOrder order[] = {{n, wide_last ? Radices{narrow, wide} : Radices{wide, narrow}}};
+  p.threads = wide;
+  p.batch = std::clamp(int(std::bit_floor(unsigned(two.block_threads / wide))), 1, two.max_batch);
+  p.stride = line_stride(n, q.bytes, profile.policy, order);
+  p.order = Factors(n, order);
+  return true;
+}
+
 // Baseline parameters of a single-block stage: tile length n, split radix, and logical transform
-// length.
-constexpr Parameters defaults(int axis, int n, int bytes, int radix, int length,
+// length. packed: see Geometry. threads: threads per line for a pass with few lines, or 0.
+constexpr Parameters defaults(const PassRequest& q, int n, int radix, int length,
                               const Profile& profile, bool packed = false, int threads = 0) {
+  const int axis = q.axis;
+  const int bytes = q.bytes;
   const Geometry g(axis, n, bytes, radix, length, profile, packed, threads);
   const auto direct =
       radix == 1 && n == length ? profile.direct_orders : std::span<const RadixOrder>{};
-  return {g.threads, g.batch, line_stride(n, bytes, profile.policy, profile.orders, direct),
-          Factors(n / radix, profile.orders, direct), Factors(radix, profile.orders)};
+  Parameters p{g.threads, g.batch, line_stride(n, bytes, profile.policy, profile.orders, direct),
+               Factors(n / radix, profile.orders, direct), Factors(radix, profile.orders)};
+  if (radix != 1 || n != length) return p;
+  const bool real_x = q.real && axis == 0;
+  if (!threads && apply_two_stage(p, q, n, profile)) return p;
+  if (axis == 0 && p.order.count == 1 && profile.policy.max_single_radix_x_batch) {
+    p.batch = std::min(p.batch, profile.policy.max_single_radix_x_batch);
+  }
+  const auto& wide = profile.policy.wide_last;
+  if (wide.min_radix > 0 && n <= wide.max_length && !q.forward && !real_x && p.order.count == 2 &&
+      p.order.radix[0] >= wide.min_radix) {
+    std::swap(p.order.radix[0], p.order.radix[1]);
+  }
+  return p;
 }
 
 // First parameter rule in profile matching a direct single-block pass without a line range.
@@ -221,10 +271,10 @@ constexpr const ParameterEntry* find_static_parameter_entry(const Profile& profi
 constexpr Parameters resolve_direct_parameters(const Profile& profile, const PassRequest& q,
                                                int tile, int variant = 0) {
   const bool packed = q.real && q.axis == 0 && tile != q.n;
-  auto p = defaults(q.axis, tile, q.bytes, 1, tile, profile, packed);
+  auto p = defaults(q, tile, 1, tile, profile, packed);
   if (variant > 0) {
     if (const int threads = few_line_option(profile.policy, p, q.axis, tile, variant - 1)) {
-      p = defaults(q.axis, tile, q.bytes, 1, tile, profile, packed, threads);
+      p = defaults(q, tile, 1, tile, profile, packed, threads);
     }
   }
   if (const auto* entry = find_static_parameter_entry(profile, q, tile)) {

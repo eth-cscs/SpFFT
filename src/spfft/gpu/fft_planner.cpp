@@ -201,7 +201,7 @@ Stage configure(const Profile& profile, const DeviceLimits& dev, const PassReque
   const bool direct_single = !s.multi && d == 1 && r == s.n;
 
   Parameters p = s.multi ? Parameters{(r + 3) / 4, r <= 512 ? 4 : 2, r, Factors(r, profile.orders)}
-                         : defaults(q.axis, r, q.bytes, d, s.n, profile, s.packed);
+                         : defaults(q, r, d, s.n, profile, s.packed);
   const int variant = few_line_variant(profile.policy, dev, q, s, r, p);
   const auto rule = tuning && tuning->parameters ? tuning->parameters(dev, q, s, r)
                                                  : parameter_rule(profile, dev, q, s, r);
@@ -219,7 +219,7 @@ Stage configure(const Profile& profile, const DeviceLimits& dev, const PassReque
     } else {
       if (variant > 0) {
         if (const int threads = few_line_option(profile.policy, p, q.axis, r, variant - 1)) {
-          p = defaults(q.axis, r, q.bytes, d, s.n, profile, s.packed, threads);
+          p = defaults(q, r, d, s.n, profile, s.packed, threads);
         }
       }
       require(apply_rule(p, rule, r, d));
@@ -227,7 +227,7 @@ Stage configure(const Profile& profile, const DeviceLimits& dev, const PassReque
   } else {
     if (variant > 0) {
       if (const int threads = few_line_option(profile.policy, p, q.axis, r, variant - 1)) {
-        p = defaults(q.axis, r, q.bytes, d, s.n, profile, s.packed, threads);
+        p = defaults(q, r, d, s.n, profile, s.packed, threads);
       }
     }
     require(apply_rule(p, rule, r, d));

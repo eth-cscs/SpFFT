@@ -74,9 +74,12 @@ TEST(GpuPlanner, WarpWidth) {
   wave32.target = "gfx1100";
   EXPECT_EQ(resolve_profile(wave32).id, "rocm_wave32");
   EXPECT_EQ(resolve_profile(wave32).policy.warp, 32);
+  // The two-stage policy of the sm_90 profile covers the length, but not that of the backend.
+  auto generic = cuda;
+  generic.target = "sm_80";
   PassRequest q{0, 256, 16, 4096, 1, 0, false, true};
-  EXPECT_EQ(select_pass(cuda, q).stages.front().params.threads, 32);
-  EXPECT_EQ(select_pass(cuda, q).stages.front().params.batch, 1);
+  EXPECT_EQ(select_pass(generic, q).stages.front().params.threads, 32);
+  EXPECT_EQ(select_pass(generic, q).stages.front().params.batch, 1);
   EXPECT_EQ(select_pass(wave32, q).stages.front().params.batch, 1);
   EXPECT_EQ(select_pass(amd, q).stages.front().params.batch, 4);
 }
@@ -116,7 +119,8 @@ TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
   // AMD y-pass few-line options exceeding the fixed thread budget (320) are omitted from the
   // catalog and never selected.
   for (int n : {972, 1024}) {
-    const auto p = defaults(1, n, 16, 1, n, profiles::rocm_wave64);
+    const auto p =
+        defaults(PassRequest{1, n, 16, 10, 1, 0, false, true}, n, 1, n, profiles::rocm_wave64);
     EXPECT_EQ(few_line_option(profiles::rocm_wave64.policy, p, 1, n, 0), 0) << n;
   }
 }
@@ -293,6 +297,54 @@ TEST(GpuPlanner, CatalogCoversPlans) {
                     << " lines=" << lines;
               }
   }
+}
+
+// The sm_90 policies for direct FFTs, on lengths without entries of their own.
+TEST(GpuPlanner, DirectPolicies) {
+  const auto params = [](int axis, int n, bool real, bool forward, const DeviceLimits& dev) {
+    return select_pass(dev, PassRequest{axis, n, 16, 8000, 1, 0, real, forward})
+        .stages.front()
+        .params;
+  };
+  const auto order = [](const Parameters& p) {
+    return std::vector<int>(p.order.radix, p.order.radix + p.order.count);
+  };
+  using Order = std::vector<int>;
+  auto generic = cuda;
+  generic.target = "sm_80";
+
+  // Two stages: a thread per butterfly of the smaller radix, the wider one last in backward
+  // passes. Real x keeps the forward order.
+  const auto two = params(1, 84, false, true, cuda);
+  EXPECT_EQ(order(two), (Order{12, 7}));
+  EXPECT_EQ(two.threads, 12);
+  EXPECT_EQ(two.batch, 8);
+  EXPECT_EQ(order(params(1, 84, false, false, cuda)), (Order{7, 12}));
+  EXPECT_EQ(order(params(0, 168, true, false, cuda)), (Order{12, 7}));
+  EXPECT_EQ(order(params(1, 84, false, true, generic)).size(), 3u);
+
+  // Backward z passes of real transforms keep three small radices, but not a radix of 11 or 13.
+  EXPECT_EQ(order(params(2, 84, true, false, cuda)).size(), 3u);
+  EXPECT_EQ(order(params(2, 84, false, false, cuda)), (Order{7, 12}));
+  EXPECT_EQ(order(params(2, 110, true, false, cuda)), (Order{10, 11}));
+
+  // Lengths with a radix order of their own do not use the policy.
+  EXPECT_EQ(order(params(1, 75, false, true, cuda)), (Order{5, 3, 5}));
+
+  // A radix of 17 or more goes last in backward passes below length 100.
+  EXPECT_EQ(order(params(1, 57, false, true, cuda)), (Order{19, 3}));
+  EXPECT_EQ(order(params(1, 57, false, false, cuda)), (Order{3, 19}));
+  EXPECT_EQ(order(params(1, 57, false, false, generic)), (Order{19, 3}));
+
+  // Whole warps with a radix of 11 or more.
+  const auto partial = params(1, 145, false, true, generic);
+  const auto whole = params(1, 145, false, true, cuda);
+  EXPECT_NE(partial.threads * partial.batch % cuda.warp, 0);
+  EXPECT_EQ(whole.threads * whole.batch % cuda.warp, 0);
+
+  // Single-radix x passes.
+  EXPECT_EQ(params(0, 13, false, true, cuda).batch, 16);
+  EXPECT_GT(params(0, 13, false, true, generic).batch, 16);
 }
 
 // The parameter entry from docs/concepts/gpu-tuning.md.

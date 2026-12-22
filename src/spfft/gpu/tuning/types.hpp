@@ -153,6 +153,29 @@ struct CompactWidePolicy {
   int min_paired_radix = 0;
 };
 
+// Direct FFTs of a length a x b with 2 <= b <= a <= max_radix run in two stages, with the most
+// balanced factors. Every butterfly of the smaller radix gets a thread, a in total, and a block
+// takes a power of two of lines. Forward passes start with the wider radix, which needs no
+// twiddles there. Backward passes end with it, except for real x. Lengths in a profile's radix
+// orders are excluded.
+struct TwoStagePolicy {
+  int max_radix = 0;  // 0 disables
+  int min_length = 0;
+  int max_real_x_length = 0;  // upper bound of the tile length of real x passes
+  // Backward z passes of real transforms up to this length keep a baseline order of three or more
+  // radices below 11.
+  int max_three_stage_real_z_length = 0;
+  int block_threads = 128;  // upper bound of threads x lines per block
+  int max_batch = 32;
+};
+
+// Direct FFTs of up to max_length values with two radices, the wider one at least min_radix, end
+// with the wider radix in backward passes, except for real x. The other parameters stay the same.
+struct WideLastPolicy {
+  int min_radix = 0;  // 0 disables
+  int max_length = 0;
+};
+
 // Hardware and heuristic policy for one architecture profile. Every knob is explicit data so
 // profiles can specialize behavior without affecting other architectures.
 struct Policy {
@@ -163,6 +186,12 @@ struct Policy {
   int min_z_row_elements = 0;
   int packed_real_min_threads = 1;
   CompactWidePolicy compact_wide{};
+  TwoStagePolicy two_stage{};
+  WideLastPolicy wide_last{};
+  // Direct FFTs with a radix of 11 or more: round the lines per block down to whole warps. A
+  // partial last warp takes the registers and shared memory of a full one.
+  bool whole_warps = false;
+  int max_single_radix_x_batch = 0;  // lines per block of x passes with one butterfly, 0: no limit
   FewLinePolicy few_line{};
 };
 

@@ -360,6 +360,8 @@ The planner separates generic formulas from self-contained architecture profiles
     padding, minimum coalesced row widths, packed real x minimum threads, and few-line thread
     budgets (about 90,000 threads on the 132 SMs of a GH200 for CUDA; about 64,000 threads on the
     228 CUs of an MI300A for ROCm z passes, plus a 320-thread fixed budget for ROCm y passes).
+    The knobs for direct FFTs (`compact_wide`, `two_stage`, `wide_last`, `whole_warps` and
+    `max_single_radix_x_batch`) are off by default.
   - Architecture profiles (`sm_90.hpp`, `gfx942.hpp`) inherit their backend default `Policy` (and
     may override any policy knob without affecting other architectures) and add measured algorithm
     rules, parameter rules and radix orders.
@@ -409,7 +411,8 @@ table:
  {.order = {5, 6, 3, 3}}}
 ```
 
-Unspecified fields of a parameter rule inherit the baseline. The planner still applies the
+Unspecified fields of a parameter rule inherit the baseline, including the profile's policy. If a
+policy may change later, set `threads`, `batch` and `order` together. The planner still applies the
 device's own limits and reduces the number of lines per block if a block does not fit.
 Benchmark overrides of `threads` or `batch` fail instead.
 
@@ -417,10 +420,10 @@ A parameter rule changes one pass. To change how the baseline factors a length f
 pass, including the thread count derived from the first radix, add an entry to a profile's
 radix orders instead. A profile has two tables:
 
-- `direct_orders` apply to direct FFTs of that length. The `sm_90` profile lists the orders
-  that `tune_aggregate.py` found for lengths 32-128. Use this table for orders measured on
+- `direct_orders` apply to direct FFTs of that length. Use this table for orders measured on
   direct passes: the same length as the inner FFT of a Rader or Bluestein convolution can
-  favor a different order.
+  favor a different order. Lengths in this table do not use the `two_stage` policy. The `sm_90`
+  profile lists three that are faster in three stages.
 - `orders` apply everywhere, including convolution tiles and the planner's cost estimates
   for padding. The `gfx942` profile uses this table for three lengths:
 
@@ -429,6 +432,31 @@ radix orders instead. A profile has two tables:
 :start-at: inline constexpr RadixOrder kGfx942Orders
 :end-before: inline constexpr Profile gfx942
 ```
+
+### Replace entries with a policy
+
+If many entries of a profile point the same way, a `Policy` knob is shorter and also covers
+lengths that nobody tuned. In the `sm_90` profile, four knobs and 32 remaining entries replaced
+202 direct FFT entries for lengths 16-128:
+
+```{literalinclude} ../../src/spfft/gpu/tuning/profiles/sm_90.hpp
+:language: cpp
+:start-at: inline constexpr Policy kSm90Policy
+:end-before: inline constexpr Profile sm_90
+```
+
+To add or change a knob:
+
+1. Time the rule on every pass it would change, not only on the passes with entries. The winners
+   of a sweep are a biased sample.
+2. Split the results by axis, direction and transform kind before you average them. The two-stage
+   rule was faster overall, but up to 30% slower in backward z passes of real transforms.
+3. Time lengths that did not take part in choosing the rule, and limit the rule to the range where
+   it holds.
+4. Build the profile with the rule and without the entries, then run `tune_select.py` on that
+   build. Keep only the entries that still gain clearly.
+5. Compare the result with the old profile using `tune_ab.py`. Repeat the run if transforms with
+   equal plans differ by more than about 1% on average.
 
 ### Precompiled kernels
 

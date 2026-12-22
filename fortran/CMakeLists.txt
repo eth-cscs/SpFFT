@@ -22,6 +22,15 @@ set_target_properties(spfft_fortran PROPERTIES
   WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 target_link_libraries(spfft_fortran PUBLIC spfft)
+# Find libspfft next to this library when installed. The RUNPATH of an executable does not apply to
+# the dependencies of its libraries, and linkers using --as-needed drop a libspfft that the
+# executable does not call directly.
+if(APPLE)
+  set(_spfft_fortran_rpath "@loader_path" ${CMAKE_INSTALL_RPATH})
+else()
+  set(_spfft_fortran_rpath "$ORIGIN" ${CMAKE_INSTALL_RPATH})
+endif()
+set_target_properties(spfft_fortran PROPERTIES INSTALL_RPATH "${_spfft_fortran_rpath}")
 target_include_directories(spfft_fortran
   INTERFACE
     "$<BUILD_INTERFACE:${_spfft_fortran_module_dir}>"

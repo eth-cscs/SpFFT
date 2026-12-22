@@ -9,7 +9,8 @@ unless the sweep used --time transform):
 
   order      radix orders, grouped by the length they factor (a profile's direct_orders)
   algorithm  Rader and Bluestein overrides, grouped by physical length
-  geometry   threads per line and lines per block, grouped by stage length
+  parameters radix order, threads per line and lines per block together, grouped by physical
+             length, stage length and split
 
 First it reports which pass properties the best choice depends on. Using one choice for a
 whole group costs some time relative to the best choice of each pass (the regret). The
@@ -20,6 +21,10 @@ matters; the others do not.
 Then it suggests entries: for each group, the choice with the lowest mean time ratio, if it
 gains at least --min-gain on average and slows no pass in the group by more than --tolerance.
 Choices that some pass of the group did not time are not considered for that group.
+
+The suggestions hold for the grids of the sweep. The best number of lines per block depends on the
+number of lines, so use tune_select.py to time the leading candidates on other grids and to produce
+the entries of a profile.
 
 Example:
 
@@ -71,6 +76,24 @@ class Observation:
 
     def describe(self):
         return f"n={self.n} " + " ".join(self.props.values())
+
+
+class ParameterObservation(Observation):
+    """The parameter overrides that the order and geometry phases of a pass timed, as ratios to its
+    default parameters. The geometry phase starts from the winner of the order phase, so its ratios
+    are scaled by the gain of that winner. The empty label stands for the default."""
+
+    def __init__(self, report):
+        phases = [report["phases"][p] for p in ("order", "geometry") if p in report["phases"]]
+        super().__init__(report, phases[0],
+                         lambda o: (o.n, o.stage["stage"], o.stage["split"]),
+                         lambda o, tune: split_tune(tune)[1])
+        scale = 1.0
+        for phase in phases:
+            times = {x["tune"]: x["median_ms"] for x in phase["results"]}
+            for tune, t in times.items():
+                self.ratios.setdefault(split_tune(tune)[1], scale * t / times[phase["start"]])
+            scale *= times[phase["chosen"]] / times[phase["start"]]
 
 
 def observations(reports, name, group, label):
@@ -148,7 +171,8 @@ def analyze(name, obs, args, entry, by=()):
         elif worst > args.tolerance:
             status = "mixed"
         if args.verbose or not status:
-            label = " ".join(map(str, key))
+            head = key[0] if isinstance(key[0], tuple) else key[:1]
+            label = " ".join(map(str, head + key[1:]))
             print(f"    {label:>14}: {choice or '(start)'!r:32} {mean:+6.1%} mean, worst pass "
                   f"{worst:+.1%}, {len(members)} passes {status}")
             if args.verbose and status == "mixed":
@@ -170,12 +194,12 @@ def main():
                         help="slowdown allowed for any pass of a group (default 0.01)")
     parser.add_argument("--algorithm-by", default="", metavar="DIMS",
                         help=f"split algorithm groups by these of {','.join(DIMENSIONS)}")
-    parser.add_argument("--geometry-by", default="", metavar="DIMS",
-                        help="split geometry groups likewise, e.g. axis,precision")
+    parser.add_argument("--parameters-by", default="", metavar="DIMS",
+                        help="split parameter groups likewise, e.g. axis,precision")
     parser.add_argument("--verbose", action="store_true", help="list every group")
     args = parser.parse_args()
     by = {}
-    for name in ("algorithm", "geometry"):
+    for name in ("algorithm", "parameters"):
         by[name] = tuple(d for d in getattr(args, f"{name}_by").split(",") if d)
         if any(d not in DIMENSIONS for d in by[name]):
             sys.exit(f"--{name}-by takes dimensions from {', '.join(DIMENSIONS)}")
@@ -213,15 +237,20 @@ def main():
                                       lambda o, tune: split_tune(tune)[0]),
             args, algorithm_entry, by["algorithm"])
 
-    # Geometry, by stage length. Entries match the stage of single-block passes.
-    def geometry_entry(key, choice, match):
+    # Parameters, by physical length and stage. Each entry sets exactly the fields of the timed
+    # override, because an entry, too, leaves the other fields to the baseline.
+    def parameter_entry(key, choice, match):
+        n, stage, split = key
         fields = dict(i.partition("=")[::2] for i in choice.split(","))
-        return (f"    {{{{{', '.join(match)}}}, {{.stage = {key}, .multi = 0}}, "
-                f"{{.threads = {fields['threads']}, .batch = {fields['batch']}}}}},")
+        rule = [f".{k} = {fields[k]}" for k in ("threads", "batch") if k in fields]
+        if "order" in fields:
+            rule.append(f".order = {{{fields['order'].replace('x', ', ')}}}")
+        return (f"    {{{{{', '.join([f'.n = {n}'] + match)}}}, "
+                f"{{.split = {split}, .stage = {stage}, .multi = 0}}, {{{', '.join(rule)}}}}},")
 
-    analyze("geometry", observations(reports, "geometry", lambda o: o.stage["stage"],
-                                     lambda o, tune: part(tune, {"threads", "batch"})),
-            args, geometry_entry, by["geometry"])
+    analyze("parameters", [ParameterObservation(r) for r in reports if not r.get("error")
+                           and {"order", "geometry"} & set(r.get("phases", {}))],
+            args, parameter_entry, by["parameters"])
 
 
 if __name__ == "__main__":

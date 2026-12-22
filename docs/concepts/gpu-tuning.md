@@ -79,6 +79,10 @@ A direct FFT here means a length with no prime factor greater than 31.
 | `pad`, `unpad` | Enable or disable extra shared-memory slots for sequential lines. Supported for single-block, unsplit, non-Rader x and z passes except direct forward z. This leaves the Bluestein length unchanged. |
 | `pair`, `unpair` | Combine two real rows in one complex FFT or disable optional pairing. Applies only to single-block real x convolutions. Forward pairing needs extra shared memory. Odd backward real rows always use pairing. |
 
+A kernel parameter override replaces the profile's parameter entry for the pass as a whole.
+Settings that you leave out come from the generic baseline, not from that entry. If the trace shows
+`"parameter_rule":"architecture"`, repeat the `threads`, `batch` and `order` that you want to keep.
+
 An override applies to every stage of the selected pass. A single `order` must therefore work
 for every stage of a multi-block pass. The planner rejects incompatible settings, including
 blocks that exceed device thread or shared-memory limits. If a run fails, start with an empty
@@ -237,10 +241,82 @@ creation, which the driver performs for one process at a time when persistence m
 GPUs pay off for longer lists: the forward x, y and z passes of 97 grids with lengths 32-128
 take 77 s on four GPUs.
 
-### Combine many passes
+### Tune a range of lengths
 
-Tuning a range of sizes produces a winner for every pass. `benchmark/tune_aggregate.py`
-reads the `--output` files of such sweeps and condenses them into few entries. It compares
+A sweep times each pass on one grid, and its winner can be slower on another. The best number of
+lines per block depends above all on how many lines a pass has. On a GH200, the winners for lengths
+16-128 on n³ C2C grids slowed some transforms by 5-14% on denser spheres, on wide grids or in R2C
+plans. `benchmark/tune_select.py` therefore times the best candidates of a sweep again under all of
+these conditions and prints only entries that hold everywhere:
+
+```sh
+benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 --lengths 16-128 \
+  --output sweep.json
+benchmark/tune_select.py build/bin/bench_spfft_v2 sweep.json --gpus 0,1,2,3 \
+  --profile src/spfft/gpu/tuning/profiles/sm_90.hpp --output select.json
+```
+
+`--lengths` adds the jobs for all passes of n³ grids that have kernels of their own: C2C x, y and z
+and R2C x, in both directions and precisions. The y and z passes of R2C plans run the C2C kernels on
+about half the lines, so the sweep leaves them out and the second script covers them. The sweep of
+these 1808 passes takes 6.5 minutes on four GH200 GPUs.
+
+The second script times up to ten candidates per length and axis with these conditions:
+
+- n³ grids, and grids with 160 points along the other two axes (`--wide`)
+- spheres of radius 0.5 and 0.914 (`--radii`)
+- for y and z, C2C and R2C plans
+
+It selects the candidate with the lowest mean pass time that gains at least `--min-gain` (4%) and
+slows no timed pass by more than `--tolerance` (1.5%). One entry covers both precisions and
+directions unless separate entries gain `--split-gain` (5%) more. Add conditions that matter for
+your application, such as `--radii 0.5,0.7,0.914`. To try other thresholds, select again from the
+stored timings with `--timings select.json`, which needs no GPU.
+
+To adopt the entries:
+
+1. Keep the build that you measured with as the reference for the comparison below.
+2. Insert the entries at the start of the profile's tables, so that broader entries do not hide them,
+   and run clang-format. The comment behind an entry is the mean gain of the pass.
+3. Remove the old entries that the script lists for `--profile`. The new ones hide them, and
+   `test_gpu_planner` fails for entries that no pass can reach.
+4. Rebuild in a second build directory, run the tests and compare the two builds.
+
+### Compare two builds
+
+Pass times do not show the whole effect of a profile change. `benchmark/tune_ab.py` compares whole
+transforms of two builds with their default policies:
+
+```sh
+benchmark/tune_ab.py build_base/bin/bench_spfft_v2 build/bin/bench_spfft_v2 \
+  --gpus 0,1,2,3 --lengths 16-128 --radius 0.914 --output ab.json
+```
+
+This compares n³ grids. `--shapes x,y,z` selects grids with the length along one axis and `--wide`
+points along the others. The run above compares 904 transforms in about two minutes on four GH200
+GPUs.
+
+Two processes can differ by several percent even if they run the same code. Every GPU therefore runs
+two processes of each build with alternating rounds, and the report starts with two controls:
+
+- **equal plans**: transforms that the change does not affect. Their mean ratio should be 1. If it is
+  not, the other ratios are off by a similar amount.
+- **same build**: the ratios between two processes of one build. Do not trust a single difference
+  within this spread.
+
+The controls average out over many lengths. With six lengths on one GPU, equal plans appeared 2%
+slower. With all lengths from 16 to 128 on four GPUs, they matched within 0.1%.
+
+The report lists slowdowns above `--threshold` (3%) only if the plan changed and both pairs of
+processes agree, together with the stages that changed. It also lists transforms that lose accuracy
+or a precompiled kernel. Run it with grids and radii that you did not tune with, too. If a
+slowdown repeats, time the length again with `tune_select.py` under that condition instead of
+removing the entry by hand.
+
+### Find patterns across many passes
+
+`benchmark/tune_aggregate.py` shows whether a general rule could replace many entries. It
+reads the `--output` files of sweeps and condenses them into few suggestions. It compares
 every candidate with the start of its phase in the same pass, as a ratio of times, for three
 kinds of choices. The ratios, and the thresholds below, refer to the pass alone unless the sweep
 used `--time transform`. The script does not combine files of both kinds.
@@ -248,7 +324,11 @@ used `--time transform`. The script does not combine files of both kinds.
 - **order**: radix orders, grouped by the length they factor. A suggestion is an entry of a
   profile's direct radix orders, which applies to every direct FFT of that length.
 - **algorithm**: Rader and Bluestein overrides, grouped by physical length.
-- **geometry**: threads per line and lines per block, grouped by stage length.
+- **parameters**: radix order, threads per line and lines per block together, grouped by physical
+  length, stage length and split. The ratios refer to the default parameters of the pass.
+
+The suggestions hold only for the grids of the sweep. Use `tune_select.py` for entries that you want
+to adopt.
 
 ```sh
 benchmark/tune_aggregate.py sweep.json
@@ -258,8 +338,8 @@ First, the script shows which pass properties a choice depends on. One choice pe
 slower than the best choice of each pass by some amount, the regret. The report lists the
 mean regret for groups by length alone and when the groups are also split by axis,
 direction, precision or transform kind. A dimension that removes most of the regret matters.
-Split the algorithm and geometry suggestions by such dimensions with `--algorithm-by` and
-`--geometry-by`, for example `--geometry-by axis`. The entries then match these fields.
+Split the algorithm and parameter suggestions by such dimensions with `--algorithm-by` and
+`--parameters-by`, for example `--parameters-by axis`. The entries then match these fields.
 
 For each group, the script suggests the choice with the lowest mean time ratio among those
 that every pass of the group timed. It prints an entry if the choice gains at least

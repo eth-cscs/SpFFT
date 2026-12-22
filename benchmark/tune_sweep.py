@@ -28,6 +28,11 @@ Several passes, tuned in parallel on four GPUs, one pass per GPU at a time:
   benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \\
       --job '-d 270,64,64' --job '-d 360,64,64' --job '--axis z -d 64,64,250'
 
+All passes of a range of lengths, whose --output tune_select.py turns into profile entries:
+
+  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 --lengths 16-128 \\
+      --output sweep.json
+
 Each benchmark process sees only its GPU, which also shortens GPU initialization. It compiles the
 kernels of a phase in parallel before timing (--compile-threads) and drops slow candidates after
 the first rounds (--drop).
@@ -301,6 +306,15 @@ def join(*parts):
 ALGORITHM_KEYS = {"rader", "bluestein", "split", "full", "parts"}
 
 
+def pinned(stage):
+    """The overrides that repeat the profile's parameter entry of a stage, as (order, geometry).
+    An override replaces such an entry as a whole, so a candidate that changes one field has to
+    repeat the others. Both are empty if no entry applies."""
+    if stage["parameter_rule"] not in ("architecture", "backend"):
+        return "", ""
+    return f"order={stage['order']}", f"threads={stage['threads']},batch={stage['batch']}"
+
+
 def split_tune(tune):
     """Split a tuning string into its algorithm and parameter overrides."""
     items = [i for i in tune.split(",") if i]
@@ -427,18 +441,20 @@ def tune_job(args):
               "a multi-block pass.")
     else:
         order = [int(r) for r in stage["order"].split("x")]
+        order_item, geometry_items = pinned(stage)
         if "order" in phases:
-            choice = phase("order", [join(algorithm, c) for c in
+            choice = phase("order", [join(algorithm, c, geometry_items) for c in
                                      order_candidates(order, args.max_orders)], algorithm)
-            params = choice[len(algorithm):].lstrip(",") if choice != algorithm else ""
+            params = split_tune(choice)[1]
             if params:
-                order = [int(r) for r in params.split("=")[1].split("x")]
+                order_item = params.split(",")[0]
+                order = [int(r) for r in order_item.split("=")[1].split("x")]
         if "geometry" in phases:
             start = join(algorithm, params)
             candidates = geometry_candidates(stage["stage"], stage["split"], order,
                                              stage["threads"], stage["batch"])
-            choice = phase("geometry", [join(start, c) for c in candidates], start)
-            params = choice[len(algorithm):].lstrip(",")
+            choice = phase("geometry", [join(algorithm, order_item, c) for c in candidates], start)
+            params = split_tune(choice)[1]
     best = join(algorithm, params)
     if args.candidates:
         best = phase("extra candidates", args.candidates, best)
@@ -515,11 +531,45 @@ def parse_job(text, defaults):
     return job
 
 
+def parse_lengths(text):
+    """Lengths from a list of numbers and ranges, e.g. 16-128,135."""
+    lengths = []
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        try:
+            lengths += range(int(first), int(last or first) + 1)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid lengths {part!r}") from None
+    if not lengths or min(lengths) < 1:
+        raise argparse.ArgumentTypeError(f"invalid lengths {text!r}")
+    return list(dict.fromkeys(lengths))
+
+
+def length_jobs(lengths):
+    """Jobs for every pass of n^3 grids with kernels of its own: C2C x, y and z and R2C x. The y
+    and z passes of R2C plans run the C2C kernels on about half the lines."""
+    return [f"--axis {axis} --direction {direction} -d {n},{n},{n} -P {precision} -t {kind}"
+            for n in lengths for precision in ("double", "float")
+            for kind, axes in (("c2c", AXES), ("r2c", "x")) for axis in axes
+            for direction in ("forward", "backward")]
+
+
 def default_device():
     for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
         if os.environ.get(var):
             return os.environ[var].split(",")[0]
     return "0"
+
+
+def default_compile_threads(processes):
+    return max(1, min(16, len(os.sched_getaffinity(0)) // processes))
+
+
+def run_workers(work, devices):
+    """Run work(device) for all devices in parallel and pass on its exceptions."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(devices)) as pool:
+        for worker in [pool.submit(work, d) for d in devices]:
+            worker.result()
 
 
 def main():
@@ -534,6 +584,9 @@ def main():
                              "e.g. '-d 270,64,64 -P double'; repeat for more passes")
     parser.add_argument("--jobs", metavar="FILE",
                         help="file with one --job value per line; # starts a comment")
+    parser.add_argument("--lengths", type=parse_lengths, default=[], metavar="LIST",
+                        help="add jobs for all passes of n^3 grids of these lengths, e.g. "
+                             "16-128,135: C2C x, y, z and R2C x, both directions and precisions")
     parser.add_argument("--gpus", default=default_device(),
                         help="comma-separated GPU ids for parallel jobs, one job per GPU at a "
                              "time (default: the first visible GPU)")
@@ -573,6 +626,7 @@ def main():
     if args.jobs:
         with open(args.jobs) as f:
             texts += [line.split("#")[0].strip() for line in f if line.split("#")[0].strip()]
+    texts += length_jobs(args.lengths)
     if split < len(argv) or not texts:
         texts.append(shlex.join(argv[split + 1:]))
     jobs = [parse_job(t, args) for t in texts]
@@ -580,8 +634,7 @@ def main():
     if not devices:
         sys.exit("--gpus lists no device")
     if args.compile_threads is None:
-        cpus = len(os.sched_getaffinity(0)) // min(len(devices), len(jobs))
-        args.compile_threads = max(1, min(16, cpus))
+        args.compile_threads = default_compile_threads(min(len(devices), len(jobs)))
 
     # A single job reports as it goes. Parallel jobs collect their report and print it whole.
     live = len(jobs) == 1
@@ -629,10 +682,7 @@ def main():
             if server:
                 server.close()
 
-    devices = devices[:len(jobs)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(devices)) as pool:
-        for worker in [pool.submit(work, d) for d in devices]:
-            worker.result()
+    run_workers(work, devices[:len(jobs)])
 
     if args.output:
         with open(args.output, "w") as f:

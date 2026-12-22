@@ -124,7 +124,7 @@ public:
 
 private:
   static PlanT create_plan(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
-                           const Tune* tune) {
+                           [[maybe_unused]] const Tune* tune) {
     spfft::Options opts;
     if (cfg.use_gpu) {
 #ifdef SPFFT_BENCH_GPU

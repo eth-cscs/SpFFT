@@ -240,7 +240,7 @@ TEST(GpuPlanner, RuleTables) {
       bool reached = false;
       for (const auto& q : requests(device, entry.match)) {
         // The rule applies only where planning resolves the stage it names.
-        Selection s;
+        Selection s{};
         ASSERT_NO_THROW(s = select_pass(device, q)) << name << " n=" << q.n;
         for (const auto& stage : s.stages)
           reached |= find_entry(p->parameters, device, q, s, stage.length) == &entry;

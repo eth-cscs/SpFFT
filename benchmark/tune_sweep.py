@@ -310,7 +310,7 @@ def pinned(stage):
     """The overrides that repeat the profile's parameter entry of a stage, as (order, geometry).
     An override replaces such an entry as a whole, so a candidate that changes one field has to
     repeat the others. Both are empty if no entry applies."""
-    if stage["parameter_rule"] not in ("architecture", "backend"):
+    if stage["parameter_rule"] != "architecture":
         return "", ""
     return f"order={stage['order']}", f"threads={stage['threads']},batch={stage['batch']}"
 

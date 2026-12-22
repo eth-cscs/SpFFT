@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -106,6 +107,9 @@ public:
   struct Tune {
     const std::string& spec;
     std::ostream& trace;
+#ifdef SPFFT_BENCH_GPU
+    std::function<void(const spfft::detail::gpu_fft::PassLaunch&)> launch;
+#endif
   };
 
   V2PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
@@ -131,7 +135,7 @@ private:
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
       spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
       if (tune) {
-        spfft_bench::tune(opts, tune->spec, tune->trace);
+        spfft_bench::tune(opts, tune->spec, tune->trace, tune->launch);
       } else {
         spfft_bench::tune(opts);
       }
@@ -292,11 +296,77 @@ std::string json_string(std::string_view s) {
   return out + "\"";
 }
 
+// Times one pass of a transform. The other passes run once per transform, to give the timed pass
+// its regular input, and the timed pass then runs repeatedly.
+class PassTimer {
+public:
+  // max_growth: largest factor by which the values may grow before the transform starts over.
+  PassTimer(int axis, int dim, double max_growth) : axis_(axis) {
+    // Repeating an in-place pass multiplies the values by up to sqrt(2 dim), including the
+    // doubled spectrum of a real transform.
+    const double growth = 0.5 * std::log10(2.0 * std::max(dim, 2));
+    in_place_runs_ = std::max(2, static_cast<int>(std::log10(max_growth) / growth));
+  }
+
+  // For Tuning::launch. Runs every pass once outside median().
+  void launch(const spfft::detail::gpu_fft::PassLaunch& pass) {
+    if (!samples_ || pass.axis != axis_ || pass.forward != forward_) {
+      pass.run();
+      return;
+    }
+    pass.run();  // untimed, follows a different pass
+    for (int i = 1; samples_->size() < iters_ && (!pass.in_place || i < in_place_runs_); ++i) {
+      if (warmup_ > 0) {
+        --warmup_;
+        pass.run();
+        continue;
+      }
+      start_.record();
+      pass.run();
+      samples_->push_back(stop_.elapsed_since(start_));
+    }
+  }
+
+  // Median time of the pass in milliseconds. transform runs the given direction once.
+  template <typename F>
+  double median(bool forward, int warmup, int iters, F&& transform) {
+    std::vector<double> samples;
+    samples.reserve(static_cast<std::size_t>(iters));
+    samples_ = &samples;
+    forward_ = forward;
+    warmup_ = warmup;
+    iters_ = static_cast<std::size_t>(iters);
+    try {
+      while (samples.size() < iters_) {
+        const auto progress = std::pair(samples.size(), warmup_);
+        transform();
+        if (progress == std::pair(samples.size(), warmup_))
+          throw std::runtime_error("The timed pass is empty");
+      }
+    } catch (...) {
+      samples_ = nullptr;
+      throw;
+    }
+    samples_ = nullptr;
+    return spfft_bench::median_ms(std::move(samples));
+  }
+
+private:
+  int axis_;
+  int in_place_runs_;
+  bool forward_ = false;
+  int warmup_ = 0;
+  std::size_t iters_ = 0;
+  std::vector<double>* samples_ = nullptr;  // set while median() runs
+  spfft_bench::BenchEvent start_, stop_;
+};
+
 // Time every SPFFT_BENCH_TUNE string of cfg.tune_list in this process, so that the GPU context is
 // initialized once. Each round creates the plans in a new random order and times them on stream
 // zero with GPU events. One plan exists at a time; the first creation of a runtime-compiled
 // kernel is cached for later rounds. Prints one JSON line per string, with the median time of
-// every round and the trace records of the plan.
+// every round and the trace records of the plan. With cfg.tune_axis, the times are those of one
+// pass instead of the whole transform.
 template <typename T, bool R2C>
 void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p,
                const std::vector<std::string>& specs) {
@@ -346,6 +416,13 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
     return median_ms(std::move(samples));
   };
 
+  const int dims[] = {static_cast<int>(p.dim_x), static_cast<int>(p.dim_y),
+                      static_cast<int>(p.dim_z)};
+  const bool pass_only = cfg.tune_axis >= 0;
+  // Keep repeated in-place passes far from overflow, also for large input values.
+  PassTimer timer(cfg.tune_axis, pass_only ? dims[cfg.tune_axis] : 0,
+                  std::is_same_v<T, double> ? 1e200 : 1e24);
+
   std::mt19937 rng(0);
   std::vector<std::size_t> order(specs.size());
   std::iota(order.begin(), order.end(), std::size_t(0));
@@ -356,7 +433,8 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
       if (!c.error.empty()) continue;
       try {
         std::ostringstream trace;
-        const typename Runner::Tune tune{specs[i], trace};
+        typename Runner::Tune tune{specs[i], trace, {}};
+        if (pass_only) tune.launch = [&timer](const auto& pass) { timer.launch(pass); };
         const auto t0 = Clock::now();
         Runner plan(p, cfg, &tune);
         if (round == 0) {
@@ -367,10 +445,13 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
           d_freq_out.download(freq_out.data());
           c.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq.data(), p);
         }
+        auto time = [&](bool forward, auto&& run) {
+          return pass_only ? timer.median(forward, cfg.warmup, cfg.iters, run) : median(run);
+        };
         if (time_bwd)
-          c.bwd.push_back(median([&] { plan.backward(d_freq.data(), d_space_out.data()); }));
+          c.bwd.push_back(time(false, [&] { plan.backward(d_freq.data(), d_space_out.data()); }));
         if (time_fwd)
-          c.fwd.push_back(median([&] { plan.forward(d_space.data(), d_freq_out.data()); }));
+          c.fwd.push_back(time(true, [&] { plan.forward(d_space.data(), d_freq_out.data()); }));
       } catch (const std::exception& e) {
         c.error = e.what();
       }
@@ -396,8 +477,9 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
       line << ",\"error\":" << json_string(c.error);
     } else {
       line << ",\"setup_ms\":" << c.setup_ms << ",\"roundtrip_err\":" << c.roundtrip_err;
-      list("bwd_median_ms", c.bwd);
-      list("fwd_median_ms", c.fwd);
+      if (pass_only) line << ",\"timed_axis\":\"" << "xyz"[cfg.tune_axis] << "\"";
+      list(pass_only ? "bwd_pass_median_ms" : "bwd_median_ms", c.bwd);
+      list(pass_only ? "fwd_pass_median_ms" : "fwd_median_ms", c.fwd);
       line << ",\"stages\":[";
       std::istringstream records(c.trace);
       bool first = true;
@@ -413,8 +495,9 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
 
 // --tune-serve: answer batches of tuning strings from stdin in one process, so that a caller
 // that chooses the next candidates from earlier results initializes the GPU only once. A batch
-// is a line "@batch <rounds> <count>" followed by count strings. The reply is the output of
-// run_sweep followed by "@end". The process ends at the end of the input.
+// is a line "@batch <rounds> <count> [<axis>]" followed by count strings. An axis (x, y or z)
+// times only that pass, "all" whole transforms; the default is cfg.tune_axis. The reply is the
+// output of run_sweep followed by "@end". The process ends at the end of the input.
 template <typename T, bool R2C>
 void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
   for (std::string line; std::getline(std::cin, line);) {
@@ -422,13 +505,15 @@ void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
     std::string tag;
     int rounds = 0, count = 0;
     if (!(header >> tag >> rounds >> count) || tag != "@batch" || rounds < 1 || count < 1)
-      throw std::runtime_error("Expected '@batch <rounds> <count>', got '" + line + "'");
+      throw std::runtime_error("Expected '@batch <rounds> <count> [<axis>]', got '" + line + "'");
     std::vector<std::string> specs(static_cast<std::size_t>(count));
     for (auto& spec : specs) {
       if (!std::getline(std::cin, spec)) throw std::runtime_error("Incomplete batch");
     }
     auto batch = cfg;
     batch.rounds = rounds;
+    if (std::string axis; header >> axis)
+      batch.tune_axis = axis == "all" ? -1 : spfft_bench::parse_axis(axis);
     run_sweep<T, R2C>(batch, p, specs);
     std::cout << "@end" << std::endl;
   }

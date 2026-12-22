@@ -4,7 +4,8 @@
 """Combine tune_sweep.py results of many passes into a few profile entries.
 
 Reads the --output files of tune_sweep.py. For each kind of choice, it compares every
-candidate with the start of its phase in the same pass, as a time ratio:
+candidate with the start of its phase in the same pass, as a time ratio (of the pass alone,
+unless the sweep used --time transform):
 
   order      radix orders, grouped by the length they factor (a profile's direct_orders)
   algorithm  Rader and Bluestein overrides, grouped by physical length
@@ -179,8 +180,16 @@ def main():
         if any(d not in DIMENSIONS for d in by[name]):
             sys.exit(f"--{name}-by takes dimensions from {', '.join(DIMENSIONS)}")
     reports = [r for f in args.files for r in json.load(open(f))]
+    # Ratios of pass times and of whole transform times are not comparable. Files without the
+    # field predate pass timing.
+    timing = {r.get("timing", "transform") for r in reports if not r.get("error")}
+    if len(timing) > 1:
+        sys.exit("The files mix sweeps with --time pass and --time transform")
     failed = [r for r in reports if r.get("error")]
     print(f"{len(reports)} passes from {len(args.files)} file(s), {len(failed)} failed")
+    if timing:
+        print("Times are those of the " +
+              ("tuned pass alone" if timing == {"pass"} else "whole transform"))
     for r in failed:
         print(f"  failed: {r['job']}: {r['error']}")
 

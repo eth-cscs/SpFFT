@@ -30,6 +30,14 @@ struct Selection {
   bool operator==(const Selection&) const = default;
 };
 
+// One pass of a transform, about to be launched.
+struct PassLaunch {
+  int axis;  // 0 = x, 1 = y, 2 = z
+  bool forward;
+  bool in_place;                     // the pass overwrites its input
+  const std::function<void()>& run;  // enqueues the pass on the plan's stream
+};
+
 // Internal, plan-local benchmark hooks. No production environment or file lookup.
 struct Tuning {
   // Optional profile id override (e.g. "cuda_default", "sm_90") for A/B benchmarking.
@@ -41,6 +49,9 @@ struct Tuning {
   bool force_rtc = false;  // bypass the AOT catalog for every pass, still allow RTC cache hits
   // The final flag identifies an AOT hit for the main pass kernel.
   std::function<void(const DeviceLimits&, const PassRequest&, const Selection&, bool)> trace;
+  // Replaces the launch of every nonempty pass and must call run at least once. Repeated calls
+  // time a pass on valid input, but an in-place pass then transforms its own output.
+  std::function<void(const PassLaunch&)> launch;
 };
 
 Selection select_pass(const DeviceLimits&, const PassRequest&, const Profile&,

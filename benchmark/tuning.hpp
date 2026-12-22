@@ -3,11 +3,14 @@
 
 #include <charconv>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include "spfft/access.hpp"
 #include "spfft/gpu/tuning/registry.hpp"
 #include "spfft/options_impl.hpp"
@@ -19,10 +22,13 @@ namespace spfft_bench {
 // The default scope is x in both directions. The rtc and profile switches apply to the entire plan.
 // See docs/concepts/gpu-tuning.md for the full syntax, constraints and JSON fields.
 // Install the overrides of one SPFFT_BENCH_TUNE string. Plan creation writes one JSON trace
-// record per stage to trace, which must outlive it.
-inline void tune(spfft::Options& options, const std::string& input, std::ostream& trace) {
+// record per stage to trace, which must outlive it. launch optionally wraps the pass launches of
+// every transform (see Tuning::launch).
+inline void tune(spfft::Options& options, const std::string& input, std::ostream& trace,
+                 std::function<void(const spfft::detail::gpu_fft::PassLaunch&)> launch = {}) {
   using namespace spfft::detail::gpu_fft;
   auto tuning = std::make_shared<Tuning>();
+  tuning->launch = std::move(launch);
   ParameterRule params;
   AlgorithmRule algo;
   int axis = 0, direction = -1;

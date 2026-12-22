@@ -165,6 +165,8 @@ struct KernelPart {
 
 // One axis of a transform direction: a single-block kernel or a sequence of multi-block parts.
 struct Pass : KernelPart {
+  int axis = 0;
+  bool forward = false;
   Shape shape{};
   MapBuffer map;
   int planes = 1;  // y pass: planes of the launch grid
@@ -504,6 +506,8 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       const bool convolved = length != n;
 
       Pass& pass = d.pass[a];
+      pass.axis = a;
+      pass.forward = forward;
       pass.paired = selection.paired;
       pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);
       const bool plane_grid = a == 1;
@@ -741,10 +745,17 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     if (in && (pass.shape.lines == 0 || pass.planes == 0)) {
       return;
     }
-    if (pass.parts.empty()) {
-      launch_single(pass, in, out, scale, multiplier);
+    const auto run = [&] {
+      if (pass.parts.empty()) {
+        launch_single(pass, in, out, scale, multiplier);
+      } else {
+        launch_multi(pass, in, out, scratch, scale, multiplier);
+      }
+    };
+    if (in && ctx.tuning && ctx.tuning->launch) {
+      ctx.tuning->launch({pass.axis, pass.forward, in == out, run});
     } else {
-      launch_multi(pass, in, out, scratch, scale, multiplier);
+      run();
     }
   }
 

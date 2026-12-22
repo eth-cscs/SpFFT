@@ -127,10 +127,22 @@ Stdout then contains one JSON line per configuration, in the order of the file: 
 `bwd_median_ms`, and the trace records of the plan in `stages`. Only one plan exists at a
 time. A runtime-compiled kernel is compiled in the first round and reused afterwards.
 
+Add `--tune-axis x` (or `y`, `z`) to time only the pass of that axis. Each transform then runs
+the other passes once, which gives the selected pass its regular input, and repeats the
+selected pass for all warmup and timed iterations. This takes less time on large grids and
+shows the change of the pass undiluted by the other two. The output holds `timed_axis` and
+the pass times in `fwd_pass_median_ms` and `bwd_pass_median_ms` instead of the transform times.
+A pass that works in place transforms its own output when it repeats, so the benchmark starts a
+new transform before the values can overflow. Every timed launch includes a
+microsecond or two of launch overhead, so on small grids the three pass times add up to more than
+the transform.
+
 A program that chooses the next configurations from earlier results can keep one benchmark
 process with `--tune-serve` instead. It reads batches from stdin, each a line
 `@batch <rounds> <count>` followed by `count` tuning strings, and answers each batch with
-the same JSON lines followed by a line `@end`. The process ends at the end of its input.
+the same JSON lines followed by a line `@end`. An optional third field of the `@batch` line
+selects the timed pass (`x`, `y` or `z`) or whole transforms (`all`) for this batch. The process
+ends at the end of its input.
 
 ## Search automatically
 
@@ -151,9 +163,11 @@ benchmark/tune_sweep.py build/bin/bench_spfft_v2 --axis x --direction forward \
 
 Arguments after `--` go to the benchmark. Each phase runs all its candidates once per round,
 in a new random order every round, and ranks them by the median over rounds of the
-benchmark's median time. Candidates that the planner rejects or that lose accuracy are left
-out. A final run compares the best configuration with the baseline over twice as many rounds.
-If it is faster by more than `--min-gain` (3% by default), the script prints entries. For the
+benchmark's median time. The phases time only the tuned pass; `--time transform` times the whole
+transform instead. Candidates that the planner rejects or that lose accuracy are left
+out. A final run compares the whole transform of the best configuration with the baseline over
+twice as many rounds. If the transform is faster by more than `--min-gain` (3% by default), the
+script prints entries. For the
 example above on a GH200, the order phase found `9x5x6`, 6.8% faster than the baseline
 `6x3x3x5` in the confirmation, and the script printed:
 
@@ -180,7 +194,8 @@ algorithm override disables the packing.
 
 A phase keeps its starting configuration unless the winner is faster by more than
 `--min-step` (1.5% by default). Without this threshold, later phases would add changes within
-the measurement noise to the suggested entries.
+the measurement noise to the suggested entries. `--min-step` refers to the time of the pass
+(or of the transform with `--time transform`), `--min-gain` always to the whole transform.
 
 To tune several passes, give one `--job` per pass, or list them in a file passed with
 `--jobs`, one per line. A job holds benchmark options, optionally preceded by `--axis` and
@@ -206,7 +221,8 @@ creation, which the driver performs for one process at a time when persistence m
 Tuning a range of sizes produces a winner for every pass. `benchmark/tune_aggregate.py`
 reads the `--output` files of such sweeps and condenses them into few entries. It compares
 every candidate with the start of its phase in the same pass, as a ratio of times, for three
-kinds of choices:
+kinds of choices. The ratios, and the thresholds below, refer to the pass alone unless the sweep
+used `--time transform`. The script does not combine files of both kinds.
 
 - **order**: radix orders, grouped by the length they factor. A suggestion is an entry of a
   profile's direct radix orders, which applies to every direct FFT of that length.

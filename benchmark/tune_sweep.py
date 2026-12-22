@@ -12,8 +12,9 @@ trace and sweeps in up to three phases, each starting from the winner of the pre
   3. geometry:   threads per line and lines per block
 
 Each pass runs in one benchmark process (--tune-serve), which initializes the GPU once. Every
-phase runs all its candidates once per round in shuffled order. Candidates are ranked by the median over
-rounds of the benchmark's median time. A final confirmation compares the best
+phase runs all its candidates once per round in shuffled order and times only the tuned pass
+(--time transform times the whole transform). Candidates are ranked by the median over rounds of
+the benchmark's median time. A final confirmation compares the whole transform of the best
 configuration with the baseline. If it is faster by more than --min-gain, the script prints
 table entries for the architecture profile under src/spfft/gpu/tuning/profiles/.
 
@@ -59,11 +60,15 @@ class JobError(Exception):
 
 
 class Run:
-    def __init__(self, record, args):
+    def __init__(self, record, args, timing):
         self.ok = record["ok"]
         self.error = record.get("error")
         self.summary = record
-        key = "fwd_median_ms" if args.direction == "forward" else "bwd_median_ms"
+        key = "fwd" if args.direction == "forward" else "bwd"
+        key += "_pass_median_ms" if timing == "pass" else "_median_ms"
+        if self.ok and key not in record:
+            raise JobError(f"The benchmark reported no {key}. Rebuild bench_spfft_v2, or use "
+                           "--time transform with an older build.")
         self.times = record.get(key, [])
         forward = args.direction == "forward"
         self.stages = [r for r in record.get("stages", [])
@@ -89,9 +94,10 @@ class BenchServer:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.stderr, text=True, env=env)
 
-    def run(self, specs, rounds):
+    def run(self, specs, rounds, axis=""):
+        """Time specs: the pass of one axis, or whole transforms if axis is empty."""
         try:
-            self.proc.stdin.write(f"@batch {rounds} {len(specs)}\n")
+            self.proc.stdin.write(f"@batch {rounds} {len(specs)} {axis}".rstrip() + "\n")
             self.proc.stdin.write("".join(s + "\n" for s in specs))
             self.proc.stdin.flush()
         except BrokenPipeError:
@@ -115,17 +121,19 @@ class BenchServer:
         self.stderr.close()
 
 
-def run_list(args, tunes, rounds):
-    """Time all candidates in the job's benchmark process, interleaved over rounds."""
-    records = args.server.run([spec(args, t) for t in tunes], rounds)
+def run_list(args, tunes, rounds, timing):
+    """Time all candidates in the job's benchmark process, interleaved over rounds.
+    timing: "pass" for the tuned pass alone, "transform" for the whole transform."""
+    records = args.server.run([spec(args, t) for t in tunes], rounds,
+                              args.axis if timing == "pass" else "")
     if len(records) != len(tunes):
         raise JobError(f"Expected {len(tunes)} results, got {len(records)}")
-    return [Run(r, args) for r in records]
+    return [Run(r, args, timing) for r in records]
 
 
 def run_bench(args, tune):
     """Run one candidate for one round, for its trace."""
-    return run_list(args, [tune], 1)[0]
+    return run_list(args, [tune], 1, args.time)[0]
 
 
 def accuracy_limit(summary, baseline_err):
@@ -135,12 +143,13 @@ def accuracy_limit(summary, baseline_err):
     return max(10 * baseline_err, 100 * eps)
 
 
-def sweep(args, name, candidates, baseline_err, rounds):
+def sweep(args, name, candidates, baseline_err, rounds, timing):
     """Time candidates (tuning strings) interleaved over rounds. Returns ranked results."""
     candidates = list(dict.fromkeys(candidates))
-    args.say(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds")
+    args.say(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds, "
+             f"{args.axis + ' pass' if timing == 'pass' else 'whole transform'}")
     start = time.perf_counter()
-    runs = run_list(args, candidates, rounds)
+    runs = run_list(args, candidates, rounds, timing)
     failed = {}
     results = []
     for c, run in zip(candidates, runs):
@@ -349,7 +358,7 @@ def sweep_pass(args):
 
     algorithm = ""
     stage = base_stage
-    report = {"baseline": base_stage, "summary": {k: base.summary[k] for k in
+    report = {"baseline": base_stage, "timing": args.time, "summary": {k: base.summary[k] for k in
                                                   ("grid", "type", "precision")}, "phases": {}}
 
     def phase(name, candidates, start=""):
@@ -358,7 +367,8 @@ def sweep_pass(args):
             for c in candidates:
                 args.say(f"   {c}")
             return start
-        results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds)
+        results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds,
+                                args.time)
         if not results:
             raise JobError(f"Every candidate of the {name} phase failed, including "
                            f"{start or 'the baseline'!r}")
@@ -414,11 +424,14 @@ def sweep_pass(args):
     if args.dry_run:
         return report
 
-    # Confirm against the baseline with fresh, longer interleaved runs.
+    # Confirm against the baseline with fresh, longer interleaved runs. Always time the whole
+    # transform: its gain decides whether an entry is worthwhile, and it includes the effect of
+    # the pass on its neighbors.
     if not best:
         args.say("\nThe baseline was fastest in every phase.")
         return report
-    results, failed = sweep(args, "confirmation", ["", best], baseline_err, 2 * args.rounds)
+    results, failed = sweep(args, "confirmation", ["", best], baseline_err, 2 * args.rounds,
+                            "transform")
     report["phases"]["confirmation"] = {"results": results, "rejected": failed}
     times = {x["tune"]: x["median_ms"] for x in results}
     if best not in times or "" not in times:
@@ -426,7 +439,7 @@ def sweep_pass(args):
     gain = 1 - times[best] / times[""]
     report["best"] = {"tune": best, "gain": gain}
     args.say(f"\nBest: {best!r}, {gain:.1%} {'faster' if gain >= 0 else 'slower'} than the "
-          "baseline")
+             "baseline (whole transform)")
     if gain < args.min_gain:
         args.say(f"Below --min-gain {args.min_gain:.0%}: keep the baseline.")
         return report
@@ -481,15 +494,19 @@ def main():
                              "time (default: the first visible GPU)")
     parser.add_argument("--phases", default="algorithm,order,geometry",
                         help="comma-separated subset of algorithm,order,geometry")
+    parser.add_argument("--time", choices=["pass", "transform"], default="pass",
+                        help="what the phases time: the tuned pass or the whole transform. The "
+                             "confirmation always times the whole transform (default: pass)")
     parser.add_argument("--rounds", type=int, default=5, help="interleaved rounds per phase")
     parser.add_argument("-w", "--warmup", type=int, default=10, help="benchmark warmup iterations")
     parser.add_argument("-n", "--iters", type=int, default=100, help="benchmark timed iterations")
     parser.add_argument("--max-orders", type=int, default=32, help="radix order candidates")
     parser.add_argument("--min-gain", type=float, default=0.03,
-                        help="relative gain required to suggest an entry (default 0.03)")
+                        help="relative gain of the whole transform required to suggest an entry "
+                             "(default 0.03)")
     parser.add_argument("--min-step", type=float, default=0.015,
                         help="relative gain a phase's winner needs over the phase's start to be "
-                             "kept (default 0.015)")
+                             "kept, in terms of --time (default 0.015)")
     parser.add_argument("--candidates", nargs="*", default=[],
                         help="extra tuning strings to time in a final phase, e.g. threads=54")
     parser.add_argument("--dry-run", action="store_true",

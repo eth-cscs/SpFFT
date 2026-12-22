@@ -196,6 +196,7 @@ struct BenchConfig {
   std::string tune_list;
   int rounds = 1;
   bool tune_serve = false;  // read batches of tuning strings from stdin, see bench_v2.cpp
+  int tune_axis = -1;       // time only the pass of this axis (0 = x), -1 for whole transforms
 };
 
 inline std::vector<std::string> split_csv(std::string_view s) {
@@ -246,8 +247,17 @@ inline void print_usage(const char* prog) {
       << "                       print one JSON line per string\n"
       << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n"
       << "  --tune-serve         (v2 GPU only) Like --tune-list, for batches read from stdin:\n"
-      << "                       '@batch <rounds> <count>' and count strings; each batch\n"
-      << "                       answers with count JSON lines and '@end'\n";
+      << "                       '@batch <rounds> <count> [<axis>]' and count strings; each\n"
+      << "                       batch answers with count JSON lines and '@end'\n"
+      << "  --tune-axis <x|y|z>  Time only the pass of this axis with --tune-list or\n"
+      << "                       --tune-serve (default: whole transforms)\n";
+}
+
+inline int parse_axis(std::string_view s) {
+  if (s.size() != 1 || s[0] < 'x' || s[0] > 'z') {
+    throw std::runtime_error("Expected axis x, y or z, got '" + std::string(s) + "'");
+  }
+  return s[0] - 'x';
 }
 
 inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false) {
@@ -382,6 +392,8 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
       cfg.tune_list = std::string(need_val(i, arg));
     } else if (arg == "--tune-serve" && allow_product) {
       cfg.tune_serve = true;
+    } else if (arg == "--tune-axis" && allow_product) {
+      cfg.tune_axis = parse_axis(need_val(i, arg));
     } else if (arg == "--rounds") {
       cfg.rounds = std::stoi(std::string(need_val(i, arg)));
     } else {
@@ -403,6 +415,9 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
   }
   if (!cfg.tune_list.empty() && cfg.tune_serve) {
     throw std::runtime_error("--tune-list and --tune-serve exclude each other");
+  }
+  if (cfg.tune_axis >= 0 && cfg.tune_list.empty() && !cfg.tune_serve) {
+    throw std::runtime_error("--tune-axis requires --tune-list or --tune-serve");
   }
   if (cfg.warmup < 0) {
     throw std::runtime_error("-w must not be negative");

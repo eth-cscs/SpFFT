@@ -1591,6 +1591,48 @@ TEST(GpuTuning, EqualLengthsDifferentStageOrders) {
   }
 }
 
+// Tuning::launch wraps every pass in execution order. Repeating an out-of-place pass must not
+// change the result, which the benchmark relies on to time a single pass.
+TEST(GpuTuning, LaunchHookRepeatsPasses) {
+  using namespace spfft::detail::gpu_fft;
+  using C = std::complex<double>;
+  const int nx = 16, ny = 18, nz = 61;
+  const auto idx = test_util::make_c2c_sphere_indices(nx, ny, nz, 0.5, true, true, 3);
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  spfft::Plan3DSparseC2C<double> baseline(1, nx, ny, nz, idx, opts);
+  std::vector<C> input(baseline.sparse_buffer_size());
+  for (std::size_t i = 0; i < input.size(); ++i) input[i] = {1.0 + 0.1 * i, -0.5};
+  std::vector<C> expected(baseline.dense_buffer_size()), actual(expected.size());
+  baseline.backward(input.data(), expected.data());
+
+  struct Seen {
+    int axis;
+    bool forward, in_place;
+    bool operator==(const Seen&) const = default;
+  };
+  std::vector<Seen> seen;
+  auto tuning = std::make_shared<Tuning>();
+  tuning->launch = [&](const PassLaunch& pass) {
+    seen.push_back({pass.axis, pass.forward, pass.in_place});
+    pass.run();
+    if (!pass.in_place) pass.run();
+  };
+  spfft::detail::Access::impl(opts).gpu.tuning = tuning;
+  spfft::Plan3DSparseC2C<double> plan(1, nx, ny, nz, idx, opts);
+  EXPECT_TRUE(seen.empty());  // setup launches are not passes of a transform
+
+  plan.backward(input.data(), actual.data());
+  EXPECT_LT(test_util::rel_l2_error_complex(actual.data(), expected.data(), actual.size()), 1e-14);
+  EXPECT_EQ(seen, (std::vector<Seen>{{2, false, false}, {1, false, true}, {0, false, true}}));
+
+  seen.clear();
+  std::vector<C> back(input.size());
+  plan.forward(actual.data(), back.data(), spfft::ScalingType::Full);
+  EXPECT_LT(test_util::rel_l2_error_complex(back.data(), input.data(), back.size()), 1e-11);
+  EXPECT_EQ(seen, (std::vector<Seen>{{0, true, false}, {1, true, true}, {2, true, false}}));
+}
+
 TEST(GpuTuning, MultiBlockBluesteinSingleRadixStages) {
   using namespace spfft::detail::gpu_fft;
   using C = std::complex<double>;

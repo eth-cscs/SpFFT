@@ -73,14 +73,15 @@ jobs:
             mpi: ON
             omp: ON
             fortran: ON
-          - name: AppleClang Release macOS arm64
-            os: macos-latest
-            compiler: appleclang
-            build_type: Release
-            shared: ON
-            mpi: ON
-            # AppleClang has no OpenMP.
-            omp: OFF
+          # GitHub is out of capacity for macOS runners - December 2026
+          # - name: AppleClang Release macOS arm64
+          #   os: macos-latest
+          #   compiler: appleclang
+          #   build_type: Release
+          #   shared: ON
+          #   mpi: ON
+          #   # AppleClang has no OpenMP.
+          #   omp: OFF
 
     env:
       # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores.

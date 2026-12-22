@@ -11,8 +11,8 @@ trace and sweeps in up to three phases, each starting from the winner of the pre
   2. order:      permutations and regroupings of the radix order
   3. geometry:   threads per line and lines per block
 
-Each pass runs in one benchmark process (--tune-serve), which initializes the GPU once. Every
-phase runs all its candidates once per round in shuffled order and times only the tuned pass
+One benchmark process per GPU (--tune-serve) runs all passes, so that the GPU is initialized once.
+Every phase runs all its candidates once per round in shuffled order and times only the tuned pass
 (--time transform times the whole transform). Candidates are ranked by the median over rounds of
 the benchmark's median time. A final confirmation compares the whole transform of the best
 configuration with the baseline. If it is faster by more than --min-gain, the script prints
@@ -39,7 +39,6 @@ import itertools
 import json
 import math
 import os
-import queue
 import shlex
 import statistics
 import subprocess
@@ -83,29 +82,42 @@ def spec(args, tune):
 
 
 class BenchServer:
-    """One benchmark process (--tune-serve) for all phases of a job, so that the job creates
-    its GPU context once and reuses runtime-compiled kernels between phases."""
+    """One benchmark process (--tune-serve) for all jobs on a GPU, so that they share the GPU
+    context and the runtime-compiled kernels, and the input data of jobs on the same grid."""
 
-    def __init__(self, args):
-        cmd = [args.binary, "--gpu", "-D", args.direction, "-w", str(args.warmup),
-               "-n", str(args.iters), "--tune-serve",
-               "--compile-threads", str(args.compile_threads)] + args.bench_args
+    def __init__(self, args, device):
+        cmd = [args.binary, "--gpu", "--tune-serve", "--compile-threads", str(args.compile_threads)]
         # Show the process only its GPU: initializing every visible GPU costs time, and the
         # candidates of a job must all run on the same device.
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES=args.device, HIP_VISIBLE_DEVICES=args.device)
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES=device, HIP_VISIBLE_DEVICES=device)
         self.stderr = tempfile.TemporaryFile("w+")
+        self.job_stderr = 0  # where the messages of the current job start
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.stderr, text=True, env=env)
+
+    def send(self, text):
+        try:
+            self.proc.stdin.write(text)
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            raise JobError(f"Benchmark failed: {self.error()}") from None
+
+    def start_job(self, args):
+        """Select the problem and options of the following batches. Invalid options end the
+        process, which the first batch reports."""
+        words = ["-D", args.direction, "-w", str(args.warmup), "-n", str(args.iters)]
+        words += args.bench_args
+        if any(not w or any(c.isspace() for c in w) for w in words):
+            raise JobError("Benchmark options must not be empty or contain spaces")
+        # The process shares the file offset, so do not seek while it runs.
+        self.job_stderr = os.fstat(self.stderr.fileno()).st_size
+        self.send(" ".join(["@job"] + words) + "\n")
 
     def run(self, specs, rounds, axis="all", drop="none"):
         """Time specs: the pass of one axis, or whole transforms if axis is "all". drop: see
         --drop. The first spec is never dropped."""
-        try:
-            self.proc.stdin.write(f"@batch {rounds} {len(specs)} {axis} {drop}\n")
-            self.proc.stdin.write("".join(s + "\n" for s in specs))
-            self.proc.stdin.flush()
-        except BrokenPipeError:
-            raise JobError(f"Benchmark failed: {self.error()}") from None
+        self.send(f"@batch {rounds} {len(specs)} {axis} {drop}\n" +
+                  "".join(s + "\n" for s in specs))
         records = []
         while (line := self.proc.stdout.readline()) != "@end\n":
             if not line:
@@ -115,13 +127,19 @@ class BenchServer:
 
     def error(self):
         self.proc.wait()
-        self.stderr.seek(0)
+        self.stderr.seek(self.job_stderr)
         return self.stderr.read().strip() or f"exit code {self.proc.returncode}"
 
+    def alive(self):
+        return self.proc.poll() is None
+
     def close(self):
-        if self.proc.poll() is None:
+        try:
             self.proc.stdin.close()
-            self.proc.wait()
+        except BrokenPipeError:
+            pass  # unsent input of a process that failed
+        self.proc.wait()
+        self.proc.stdout.close()
         self.stderr.close()
 
 
@@ -341,15 +359,9 @@ def entries(args, base_stage, best_stage, algorithm, parameters):
 
 
 def tune_job(args):
-    """Sweep one pass. Writes its report with args.say and returns it as a dict."""
-    args.server = BenchServer(args)
-    try:
-        return sweep_pass(args)
-    finally:
-        args.server.close()
-
-
-def sweep_pass(args):
+    """Sweep one pass with args.server. Writes its report with args.say and returns it as a
+    dict."""
+    args.server.start_job(args)
     phases = args.phases.split(",")
     base = run_bench(args, "")
     if not base.ok:
@@ -458,6 +470,30 @@ def sweep_pass(args):
     return report
 
 
+class JobQueue:
+    """Hands out jobs to the GPUs. A GPU gets a job on its current grid if there is one left,
+    which reuses the input data, else a job on a grid that no other GPU works on, else any."""
+
+    def __init__(self, jobs):
+        self.waiting = list(enumerate(jobs))
+        self.current = {}  # benchmark options of the job of each device
+        self.lock = threading.Lock()
+
+    def take(self, device):
+        """The (index, job) to run next, or None."""
+        with self.lock:
+            own = self.current.pop(device, None)
+            if not self.waiting:
+                return None
+
+            def rank(item):
+                grid = item[1].bench_args
+                return 0 if grid == own else 1 if grid not in self.current.values() else 2
+
+            item = min(self.waiting, key=rank)
+            self.waiting.remove(item)
+            self.current[device] = item[1].bench_args
+            return item
 
 
 def parse_job(text, defaults):
@@ -546,18 +582,14 @@ def main():
     if args.compile_threads is None:
         cpus = len(os.sched_getaffinity(0)) // min(len(devices), len(jobs))
         args.compile_threads = max(1, min(16, cpus))
-    for job in jobs:
-        job.compile_threads = args.compile_threads
 
     # A single job reports as it goes. Parallel jobs collect their report and print it whole.
     live = len(jobs) == 1
-    free = queue.Queue()
-    for d in devices:
-        free.put(d)
     lock = threading.Lock()
+    todo = JobQueue(jobs)
+    reports = [None] * len(jobs)
 
     def run(index, job):
-        job.device = free.get()
         lines = []
         job.say = (lambda text="": print(text, flush=True)) if live else lines.append
         start = time.perf_counter()
@@ -571,8 +603,6 @@ def main():
         except JobError as e:
             report, error = {}, str(e)
             job.say(f"Error: {error}")
-        finally:
-            free.put(job.device)
         report.update(job=job.name, device=job.device, error=error)
         if not live:
             with lock:
@@ -582,8 +612,27 @@ def main():
                 print("\n".join(lines), flush=True)
         return report
 
+    def work(device):
+        server = None
+        try:
+            while item := todo.take(device):
+                index, job = item
+                # A failed job can end the process. The next job then starts a new one.
+                if server and not server.alive():
+                    server.close()
+                    server = None
+                if not server:
+                    server = BenchServer(args, device)
+                job.device, job.server = device, server
+                reports[index] = run(index, job)
+        finally:
+            if server:
+                server.close()
+
+    devices = devices[:len(jobs)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(devices)) as pool:
-        reports = list(pool.map(run, range(len(jobs)), jobs))
+        for worker in [pool.submit(work, d) for d in devices]:
+            worker.result()
 
     if args.output:
         with open(args.output, "w") as f:

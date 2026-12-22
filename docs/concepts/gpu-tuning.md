@@ -150,6 +150,12 @@ the same JSON lines followed by a line `@end`. An optional third field of the `@
 selects the timed pass (`x`, `y` or `z`) or whole transforms (`all`) for this batch, and a fourth
 one takes the values of `--drop` or `none`. The process ends at the end of its input.
 
+The same process can time other problems. A line `@job <options>` sets the benchmark options of the
+batches that follow, for example `@job -d 360,64,64 -P float -D forward`. Options that it leaves out
+have their value from the command line. The benchmark keeps the input data if the grid, sparsity
+pattern, precision and transform type stay the same. An invalid line ends the process with an error
+message.
+
 ## Search automatically
 
 `benchmark/tune_sweep.py` runs these experiments for one pass and prints the result as table
@@ -192,8 +198,8 @@ The entries match the measured length, axis, precision, direction and transform 
 The script reports the number of lines it measured with. Add a line range if the gain
 depends on it, and check adjacent sizes before adopting an entry. Use `--dry-run` to list
 the candidates without timing them, `--phases` to select phases, `--candidates` to time
-your own tuning strings as well, and `--output` to keep all timings as JSON. All phases of a
-pass run in one benchmark process with `--tune-serve`, so the example above takes about three
+your own tuning strings as well, and `--output` to keep all timings as JSON. All phases run
+in one benchmark process with `--tune-serve`, so the example above takes about three
 seconds on a GH200. Multi-block passes only get the algorithm phase, because a parameter
 override applies to every stage. Packed real x passes skip the algorithm phase, because an
 algorithm override disables the packing.
@@ -219,11 +225,17 @@ benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \
   --job '--axis z --direction backward -d 64,64,250'
 ```
 
+One benchmark process per GPU runs all jobs of that GPU, so list many passes in one call instead of
+calling the script for each. A GPU prefers jobs with the same benchmark options as its last one,
+which reuse the input data. If a job fails, the others still run.
+
 Every benchmark process sees only its GPU, through `CUDA_VISIBLE_DEVICES` and
 `HIP_VISIBLE_DEVICES`. Use the GPU ids as reported by `nvidia-smi` or `rocm-smi`. Without
 `--gpus`, the script uses the first visible GPU. On a node with four GH200 GPUs, the four jobs
-above take 6 s on four GPUs and 8 s on one. Much of the remaining time is GPU context
-creation, which the driver performs for one process at a time when persistence mode is off.
+above take 6 s on four GPUs and on one, because most of that time on four GPUs is GPU context
+creation, which the driver performs for one process at a time when persistence mode is off. More
+GPUs pay off for longer lists: the forward x, y and z passes of 97 grids with lengths 32-128
+take 77 s on four GPUs.
 
 ### Combine many passes
 

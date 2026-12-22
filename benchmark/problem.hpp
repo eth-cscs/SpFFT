@@ -41,6 +41,8 @@ struct ProblemConfig {
   unsigned seed = 42;
   bool r2c = false;
   std::string case_name;
+
+  bool operator==(const ProblemConfig&) const = default;
 };
 
 struct Problem {

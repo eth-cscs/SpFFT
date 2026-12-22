@@ -258,7 +258,9 @@ inline void print_usage(const char* prog) {
       << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n"
       << "  --tune-serve         (v2 GPU only) Like --tune-list, for batches read from stdin:\n"
       << "                       '@batch <rounds> <count> [<axis> [<drop>]]' and count\n"
-      << "                       strings; each batch answers with count JSON lines and '@end'\n"
+      << "                       strings; each batch answers with count JSON lines and '@end'.\n"
+      << "                       '@job <options>' changes the options of the following batches,\n"
+      << "                       starting from those of the command line\n"
       << "  --tune-axis <x|y|z>  Time only the pass of this axis with --tune-list or\n"
       << "                       --tune-serve (default: whole transforms)\n"
       << "  --drop <first,later> Drop a string if it is slower than the fastest one by more than\n"
@@ -289,8 +291,9 @@ inline DropRule parse_drop(const std::string& s) {
   return rule;
 }
 
-inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false) {
-  BenchConfig cfg;
+// cfg: the defaults of options that argv does not set.
+inline BenchConfig parse_args(int argc, const char* const* argv, bool allow_product = false,
+                              BenchConfig cfg = {}) {
   auto need_val = [&](int& i, std::string_view opt) -> std::string_view {
     if (i + 1 >= argc) {
       throw std::runtime_error("Missing value for option " + std::string(opt));

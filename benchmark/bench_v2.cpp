@@ -376,7 +376,45 @@ void parallel_for(int num_threads, std::size_t count,
   }
 }
 
-// Time every SPFFT_BENCH_TUNE string of cfg.tune_list in this process, so that the GPU context is
+// The input and output buffers of a tuning sweep, reused by all batches for the same problem.
+template <typename T, bool R2C>
+struct SweepBuffers {
+  using Complex = std::complex<T>;
+  using Space = typename V2PlanRunner<T, R2C>::Space;
+
+  explicit SweepBuffers(const spfft_bench::Problem& p)
+      : freq(static_cast<std::size_t>(p.num_values())),
+        freq_out(freq.size()),
+        d_freq(freq.size()),
+        d_freq_out(freq.size()),
+        d_space(num_points(p)),
+        d_space_out(num_points(p)) {
+    using spfft_bench::det_unit_val;
+    for (std::size_t i = 0; i < freq.size(); ++i) freq[i] = static_cast<Complex>(p.values[i]);
+    spfft_bench::AlignedBuffer<Space> space(num_points(p));
+    for (std::size_t i = 0; i < space.size(); ++i) {
+      if constexpr (R2C) {
+        space[i] = static_cast<T>(det_unit_val(i));
+      } else {
+        space[i] =
+            Complex(static_cast<T>(det_unit_val(2 * i)), static_cast<T>(det_unit_val(2 * i + 1)));
+      }
+    }
+    d_freq.upload(freq.data());
+    d_space.upload(space.data());
+  }
+
+  spfft_bench::AlignedBuffer<Complex> freq, freq_out;
+  spfft_bench::BenchDeviceBuffer<Complex> d_freq, d_freq_out;
+  spfft_bench::BenchDeviceBuffer<Space> d_space, d_space_out;
+
+private:
+  static std::size_t num_points(const spfft_bench::Problem& p) {
+    return static_cast<std::size_t>(p.dim_x) * p.dim_y * p.num_local_xy_planes;
+  }
+};
+
+// Time every SPFFT_BENCH_TUNE string of specs in this process, so that the GPU context is
 // initialized once. Each round creates the plans in a new random order and times them on stream
 // zero with GPU events. One plan exists at a time. The first plan compiles the runtime kernels of
 // all strings in parallel, before anything is timed; later plans find them in the cache. After
@@ -386,32 +424,11 @@ void parallel_for(int num_threads, std::size_t count,
 // are those of one pass instead of the whole transform.
 template <typename T, bool R2C>
 void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p,
-               const std::vector<std::string>& specs) {
+               SweepBuffers<T, R2C>& buffers, const std::vector<std::string>& specs) {
   using namespace spfft_bench;
   using Clock = std::chrono::steady_clock;
   using Runner = V2PlanRunner<T, R2C>;
-  using Complex = std::complex<T>;
-  using Space = typename Runner::Space;
-  if (p.num_ranks > 1) throw std::runtime_error("--tune-list supports a single rank");
-
-  const auto n = static_cast<std::size_t>(p.num_values());
-  const std::size_t plane = static_cast<std::size_t>(p.dim_x) * p.dim_y;
-  const std::size_t points = plane * p.num_local_xy_planes;
-  AlignedBuffer<Complex> freq(n), freq_out(n);
-  AlignedBuffer<Space> space(points);
-  for (std::size_t i = 0; i < n; ++i) freq[i] = static_cast<Complex>(p.values[i]);
-  for (std::size_t i = 0; i < points; ++i) {
-    if constexpr (R2C) {
-      space[i] = static_cast<T>(det_unit_val(i));
-    } else {
-      space[i] =
-          Complex(static_cast<T>(det_unit_val(2 * i)), static_cast<T>(det_unit_val(2 * i + 1)));
-    }
-  }
-  BenchDeviceBuffer<Complex> d_freq(n), d_freq_out(n);
-  BenchDeviceBuffer<Space> d_space(points), d_space_out(points);
-  d_freq.upload(freq.data());
-  d_space.upload(space.data());
+  auto& [freq, freq_out, d_freq, d_freq_out, d_space, d_space_out] = buffers;
 
   struct Candidate {
     std::string error, trace;
@@ -552,21 +569,76 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
   }
 }
 
-// --tune-serve: answer batches of tuning strings from stdin in one process, so that a caller
-// that chooses the next candidates from earlier results initializes the GPU only once. A batch
-// is a line "@batch <rounds> <count> [<axis> [<drop>]]" followed by count strings. An axis (x, y
-// or z) times only that pass, "all" whole transforms. drop takes the values of --drop. The defaults
-// are those of cfg. The reply is the output of run_sweep followed by "@end". The process ends at
-// the end of the input.
+// The problem of a tuning sweep with its buffers.
+class SweepSession {
+public:
+  virtual ~SweepSession() = default;
+  // Answers one batch, see run_sweep.
+  virtual void run(const spfft_bench::BenchConfig& cfg, const std::vector<std::string>& specs) = 0;
+};
+
 template <typename T, bool R2C>
-void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
+class TypedSweepSession final : public SweepSession {
+public:
+  explicit TypedSweepSession(const spfft_bench::ProblemConfig& config)
+      : problem_(spfft_bench::distribute(spfft_bench::make_problem(config), 0, 1)),
+        buffers_(problem_) {}
+
+  void run(const spfft_bench::BenchConfig& cfg, const std::vector<std::string>& specs) override {
+    run_sweep<T, R2C>(cfg, problem_, buffers_, specs);
+  }
+
+private:
+  spfft_bench::Problem problem_;
+  SweepBuffers<T, R2C> buffers_;
+};
+
+std::unique_ptr<SweepSession> make_session(const spfft_bench::BenchConfig& cfg) {
+  const auto& problem = cfg.problem;
+  if (cfg.precision == spfft_bench::Precision::Double) {
+    if (problem.r2c) return std::make_unique<TypedSweepSession<double, true>>(problem);
+    return std::make_unique<TypedSweepSession<double, false>>(problem);
+  }
+  if (problem.r2c) return std::make_unique<TypedSweepSession<float, true>>(problem);
+  return std::make_unique<TypedSweepSession<float, false>>(problem);
+}
+
+// --tune-serve: answer batches of tuning strings from stdin in one process, so that a caller
+// that chooses the next candidates from earlier results initializes the GPU only once.
+//
+// A batch is a line "@batch <rounds> <count> [<axis> [<drop>]]" followed by count strings. An axis
+// (x, y or z) times only that pass, "all" whole transforms. drop takes the values of --drop. The
+// defaults are those of the job. The reply is the output of run_sweep followed by "@end".
+//
+// A line "@job <options>" has no reply. It sets the options of the following batches: those of the
+// command line, changed by the given ones. The problem is kept if the options leave it unchanged.
+// The process ends at the end of the input, or with an error message for an invalid job or batch.
+void serve(const spfft_bench::BenchConfig& defaults) {
+  auto cfg = defaults;
+  std::unique_ptr<SweepSession> session;  // created by the first batch that needs it
   for (std::string line; std::getline(std::cin, line);) {
     std::istringstream header(line);
     std::string tag;
+    header >> tag;
+    if (tag == "@job") {
+      std::vector<std::string> words{tag};
+      for (std::string word; header >> word;) words.push_back(word);
+      std::vector<const char*> argv;
+      for (const auto& word : words) argv.push_back(word.c_str());
+      auto job = spfft_bench::parse_args(static_cast<int>(argv.size()), argv.data(),
+                                         /*allow_product=*/true, defaults);
+      if (job.help || !job.tune_serve)
+        throw std::runtime_error("Invalid options in '" + line + "'");
+      // Free the old buffers before the next problem allocates its own.
+      if (job.problem != cfg.problem || job.precision != cfg.precision) session.reset();
+      cfg = std::move(job);
+      continue;
+    }
     int rounds = 0, count = 0;
-    if (!(header >> tag >> rounds >> count) || tag != "@batch" || rounds < 1 || count < 1)
-      throw std::runtime_error("Expected '@batch <rounds> <count> [<axis> [<drop>]]', got '" +
-                               line + "'");
+    if (tag != "@batch" || !(header >> rounds >> count) || rounds < 1 || count < 1)
+      throw std::runtime_error(
+          "Expected '@batch <rounds> <count> [<axis> [<drop>]]' or '@job <options>', got '" + line +
+          "'");
     std::vector<std::string> specs(static_cast<std::size_t>(count));
     for (auto& spec : specs) {
       if (!std::getline(std::cin, spec)) throw std::runtime_error("Incomplete batch");
@@ -576,7 +648,8 @@ void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
     if (std::string axis; header >> axis)
       batch.tune_axis = axis == "all" ? -1 : spfft_bench::parse_axis(axis);
     if (std::string drop; header >> drop) batch.drop = spfft_bench::parse_drop(drop);
-    run_sweep<T, R2C>(batch, p, specs);
+    if (!session) session = make_session(cfg);
+    session->run(batch, specs);
     std::cout << "@end" << std::endl;
   }
 }
@@ -616,30 +689,21 @@ int main(int argc, char** argv) {
     if (cfg.help) {
       return 0;
     }
-    const auto global_prob = spfft_bench::make_problem(cfg.problem);
-    const auto prob = spfft_bench::distribute(global_prob, mpi.rank(), mpi.size());
-
 #ifdef SPFFT_BENCH_GPU
-    if (cfg.tune_serve) {
-      if (cfg.precision == spfft_bench::Precision::Double) {
-        cfg.problem.r2c ? serve<double, true>(cfg, prob) : serve<double, false>(cfg, prob);
+    if (cfg.tune_serve || !cfg.tune_list.empty()) {
+      if (mpi.size() > 1)
+        throw std::runtime_error("--tune-list and --tune-serve support a single rank");
+      if (cfg.tune_serve) {
+        serve(cfg);
       } else {
-        cfg.problem.r2c ? serve<float, true>(cfg, prob) : serve<float, false>(cfg, prob);
-      }
-      return 0;
-    }
-    if (!cfg.tune_list.empty()) {
-      const auto specs = read_tune_list(cfg.tune_list);
-      if (cfg.precision == spfft_bench::Precision::Double) {
-        cfg.problem.r2c ? run_sweep<double, true>(cfg, prob, specs)
-                        : run_sweep<double, false>(cfg, prob, specs);
-      } else {
-        cfg.problem.r2c ? run_sweep<float, true>(cfg, prob, specs)
-                        : run_sweep<float, false>(cfg, prob, specs);
+        make_session(cfg)->run(cfg, read_tune_list(cfg.tune_list));
       }
       return 0;
     }
 #endif
+
+    const auto global_prob = spfft_bench::make_problem(cfg.problem);
+    const auto prob = spfft_bench::distribute(global_prob, mpi.rank(), mpi.size());
 
     spfft_bench::BenchResult res;
     if (cfg.precision == spfft_bench::Precision::Double) {

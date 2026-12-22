@@ -3,7 +3,6 @@
 
 #include <charconv>
 #include <cstdlib>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -21,14 +20,12 @@ namespace spfft_bench {
 // Example: axis=x,forward,rader,batch=4 pins a decomposition and a launch parameter.
 // The default scope is x in both directions. The rtc and profile switches apply to the entire plan.
 // See docs/concepts/gpu-tuning.md for the full syntax, constraints and JSON fields.
-// Install the overrides of one SPFFT_BENCH_TUNE string. Plan creation writes one JSON trace
-// record per stage to trace, which must outlive it. launch optionally wraps the pass launches of
-// every transform (see Tuning::launch).
-inline void tune(spfft::Options& options, const std::string& input, std::ostream& trace,
-                 std::function<void(const spfft::detail::gpu_fft::PassLaunch&)> launch = {}) {
+// Parse the overrides of one SPFFT_BENCH_TUNE string. Plan creation writes one JSON trace
+// record per stage to trace, which must outlive it.
+inline std::shared_ptr<spfft::detail::gpu_fft::Tuning> make_tuning(const std::string& input,
+                                                                   std::ostream& trace) {
   using namespace spfft::detail::gpu_fft;
   auto tuning = std::make_shared<Tuning>();
-  tuning->launch = std::move(launch);
   ParameterRule params;
   AlgorithmRule algo;
   int axis = 0, direction = -1;
@@ -156,10 +153,17 @@ inline void tune(spfft::Options& options, const std::string& input, std::ostream
       *out << record.str();
     }
   };
+  return tuning;
+}
+
+inline void set_tuning(spfft::Options& options,
+                       std::shared_ptr<const spfft::detail::gpu_fft::Tuning> tuning) {
   spfft::detail::Access::impl(options).gpu.tuning = std::move(tuning);
 }
 
-inline void tune(spfft::Options& options) {
-  if (const char* input = std::getenv("SPFFT_BENCH_TUNE")) tune(options, input, std::cerr);
+// Apply SPFFT_BENCH_TUNE, if set.
+inline void set_tuning(spfft::Options& options) {
+  if (const char* input = std::getenv("SPFFT_BENCH_TUNE"))
+    set_tuning(options, make_tuning(input, std::cerr));
 }
 }  // namespace spfft_bench

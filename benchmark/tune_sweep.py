@@ -28,7 +28,9 @@ Several passes, tuned in parallel on four GPUs, one pass per GPU at a time:
   benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \\
       --job '-d 270,64,64' --job '-d 360,64,64' --job '--axis z -d 64,64,250'
 
-Each benchmark process sees only its GPU, which also shortens GPU initialization.
+Each benchmark process sees only its GPU, which also shortens GPU initialization. It compiles the
+kernels of a phase in parallel before timing (--compile-threads) and drops slow candidates after
+the first rounds (--drop).
 """
 
 import argparse
@@ -67,9 +69,9 @@ class Run:
         key = "fwd" if args.direction == "forward" else "bwd"
         key += "_pass_median_ms" if timing == "pass" else "_median_ms"
         if self.ok and key not in record:
-            raise JobError(f"The benchmark reported no {key}. Rebuild bench_spfft_v2, or use "
-                           "--time transform with an older build.")
+            raise JobError(f"The benchmark reported no {key}. Rebuild bench_spfft_v2.")
         self.times = record.get(key, [])
+        self.dropped = bool(record.get("dropped", False))
         forward = args.direction == "forward"
         self.stages = [r for r in record.get("stages", [])
                        if r["axis"] == AXES.index(args.axis) and bool(r["forward"]) == forward]
@@ -86,7 +88,8 @@ class BenchServer:
 
     def __init__(self, args):
         cmd = [args.binary, "--gpu", "-D", args.direction, "-w", str(args.warmup),
-               "-n", str(args.iters), "--tune-serve"] + args.bench_args
+               "-n", str(args.iters), "--tune-serve",
+               "--compile-threads", str(args.compile_threads)] + args.bench_args
         # Show the process only its GPU: initializing every visible GPU costs time, and the
         # candidates of a job must all run on the same device.
         env = dict(os.environ, CUDA_VISIBLE_DEVICES=args.device, HIP_VISIBLE_DEVICES=args.device)
@@ -94,10 +97,11 @@ class BenchServer:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self.stderr, text=True, env=env)
 
-    def run(self, specs, rounds, axis=""):
-        """Time specs: the pass of one axis, or whole transforms if axis is empty."""
+    def run(self, specs, rounds, axis="all", drop="none"):
+        """Time specs: the pass of one axis, or whole transforms if axis is "all". drop: see
+        --drop. The first spec is never dropped."""
         try:
-            self.proc.stdin.write(f"@batch {rounds} {len(specs)} {axis}".rstrip() + "\n")
+            self.proc.stdin.write(f"@batch {rounds} {len(specs)} {axis} {drop}\n")
             self.proc.stdin.write("".join(s + "\n" for s in specs))
             self.proc.stdin.flush()
         except BrokenPipeError:
@@ -121,11 +125,11 @@ class BenchServer:
         self.stderr.close()
 
 
-def run_list(args, tunes, rounds, timing):
+def run_list(args, tunes, rounds, timing, drop="none"):
     """Time all candidates in the job's benchmark process, interleaved over rounds.
     timing: "pass" for the tuned pass alone, "transform" for the whole transform."""
     records = args.server.run([spec(args, t) for t in tunes], rounds,
-                              args.axis if timing == "pass" else "")
+                              args.axis if timing == "pass" else "all", drop)
     if len(records) != len(tunes):
         raise JobError(f"Expected {len(tunes)} results, got {len(records)}")
     return [Run(r, args, timing) for r in records]
@@ -143,13 +147,14 @@ def accuracy_limit(summary, baseline_err):
     return max(10 * baseline_err, 100 * eps)
 
 
-def sweep(args, name, candidates, baseline_err, rounds, timing):
-    """Time candidates (tuning strings) interleaved over rounds. Returns ranked results."""
+def sweep(args, name, candidates, baseline_err, rounds, timing, drop="none"):
+    """Time candidates (tuning strings) interleaved over rounds. Returns ranked results, with the
+    candidates that were dropped early last."""
     candidates = list(dict.fromkeys(candidates))
     args.say(f"\n== {name}: {len(candidates)} candidates x {rounds} rounds, "
              f"{args.axis + ' pass' if timing == 'pass' else 'whole transform'}")
     start = time.perf_counter()
-    runs = run_list(args, candidates, rounds, timing)
+    runs = run_list(args, candidates, rounds, timing, drop)
     failed = {}
     results = []
     for c, run in zip(candidates, runs):
@@ -160,14 +165,18 @@ def sweep(args, name, candidates, baseline_err, rounds, timing):
         else:
             t = run.times
             results.append({"tune": c, "median_ms": statistics.median(t), "min_ms": min(t),
-                            "max_ms": max(t), "rounds_ms": t, "stages": run.stages})
-    args.say(f"   {time.perf_counter() - start:.1f} s")
-    results.sort(key=lambda x: x["median_ms"])
+                            "max_ms": max(t), "rounds_ms": t, "dropped": run.dropped,
+                            "stages": run.stages})
+    dropped = sum(x["dropped"] for x in results)
+    args.say(f"   {time.perf_counter() - start:.1f} s" +
+             (f", {dropped} dropped early" if dropped else ""))
+    results.sort(key=lambda x: (x["dropped"], x["median_ms"]))
     base = next((x["median_ms"] for x in results if x["tune"] == candidates[0]), None)
     for x in results[: args.show]:
         rel = f"{x['median_ms'] / base - 1:+7.1%}" if base else ""
         args.say(f"   {x['median_ms']:.5f} ms {rel}  [{x['min_ms']:.5f}, {x['max_ms']:.5f}]"
-                 f"  {x['tune'] or '(start)'}")
+                 f"  {x['tune'] or '(start)'}"
+                 + (f"  (dropped after round {len(x['rounds_ms'])})" if x["dropped"] else ""))
     if failed:
         args.say(f"   {len(failed)} rejected, e.g. {next(iter(failed))!r}: "
                  f"{next(iter(failed.values()))}")
@@ -368,7 +377,7 @@ def sweep_pass(args):
                 args.say(f"   {c}")
             return start
         results, failed = sweep(args, name, [start] + candidates, baseline_err, args.rounds,
-                                args.time)
+                                args.time, args.drop)
         if not results:
             raise JobError(f"Every candidate of the {name} phase failed, including "
                            f"{start or 'the baseline'!r}")
@@ -498,6 +507,13 @@ def main():
                         help="what the phases time: the tuned pass or the whole transform. The "
                              "confirmation always times the whole transform (default: pass)")
     parser.add_argument("--rounds", type=int, default=5, help="interleaved rounds per phase")
+    parser.add_argument("--drop", default="0.05,0.03", metavar="FIRST,LATER",
+                        help="drop a candidate from its phase if it is slower than the fastest one "
+                             "by more than the fraction FIRST after round 1 or LATER after another "
+                             "round, or none (default: %(default)s). The phase's start is kept")
+    parser.add_argument("--compile-threads", type=int, metavar="N",
+                        help="threads per benchmark process that compile the kernels of a phase "
+                             "(default: the CPUs divided among the GPUs in use, at most 16)")
     parser.add_argument("-w", "--warmup", type=int, default=10, help="benchmark warmup iterations")
     parser.add_argument("-n", "--iters", type=int, default=100, help="benchmark timed iterations")
     parser.add_argument("--max-orders", type=int, default=32, help="radix order candidates")
@@ -527,6 +543,11 @@ def main():
     devices = [d.strip() for d in args.gpus.split(",") if d.strip()]
     if not devices:
         sys.exit("--gpus lists no device")
+    if args.compile_threads is None:
+        cpus = len(os.sched_getaffinity(0)) // min(len(devices), len(jobs))
+        args.compile_threads = max(1, min(16, cpus))
+    for job in jobs:
+        job.compile_threads = args.compile_threads
 
     # A single job reports as it goes. Parallel jobs collect their report and print it whole.
     live = len(jobs) == 1

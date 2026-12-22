@@ -125,7 +125,13 @@ Stdout then contains one JSON line per configuration, in the order of the file: 
 `ok` and, for a failed configuration, `error`. Otherwise it reports `setup_ms` and
 `roundtrip_err` from the first round, the median time of every round in `fwd_median_ms` and
 `bwd_median_ms`, and the trace records of the plan in `stages`. Only one plan exists at a
-time. A runtime-compiled kernel is compiled in the first round and reused afterwards.
+time. The first plan compiles the kernels of all configurations in parallel, before anything is
+timed, on up to 16 threads (`--compile-threads`). `setup_ms` leaves out this time.
+
+With `--drop 0.05,0.03`, a configuration that is more than 5% slower than the fastest one after
+the first round, or more than 3% slower after a later round, is not timed any further. Its
+line then holds `"dropped":1` and fewer times. The first configuration of the list is never
+dropped, so put the reference there.
 
 Add `--tune-axis x` (or `y`, `z`) to time only the pass of that axis. Each transform then runs
 the other passes once, which gives the selected pass its regular input, and repeats the
@@ -141,8 +147,8 @@ A program that chooses the next configurations from earlier results can keep one
 process with `--tune-serve` instead. It reads batches from stdin, each a line
 `@batch <rounds> <count>` followed by `count` tuning strings, and answers each batch with
 the same JSON lines followed by a line `@end`. An optional third field of the `@batch` line
-selects the timed pass (`x`, `y` or `z`) or whole transforms (`all`) for this batch. The process
-ends at the end of its input.
+selects the timed pass (`x`, `y` or `z`) or whole transforms (`all`) for this batch, and a fourth
+one takes the values of `--drop` or `none`. The process ends at the end of its input.
 
 ## Search automatically
 
@@ -168,14 +174,14 @@ transform instead. Candidates that the planner rejects or that lose accuracy are
 out. A final run compares the whole transform of the best configuration with the baseline over
 twice as many rounds. If the transform is faster by more than `--min-gain` (3% by default), the
 script prints entries. For the
-example above on a GH200, the order phase found `9x5x6`, 6.8% faster than the baseline
-`6x3x3x5` in the confirmation, and the script printed:
+example above on a GH200, the sweep found the order `9x5x6` with 54 threads per line and one line
+per block, 7.6% faster than the baseline `3x5x6x3` in the confirmation, and the script printed:
 
 ```cpp
 // parameters table
 {{.n = 270, .axis = 0, .bytes = 16, .forward = 1, .real = 0},
  {.length = 270, .split = 1, .stage = 270, .multi = 0},
- {.order = {9, 5, 6}}},
+ {.threads = 54, .batch = 1, .order = {9, 5, 6}}},
 ```
 
 The script also notes when the baseline used a precompiled kernel and the new configuration
@@ -194,7 +200,10 @@ algorithm override disables the packing.
 
 A phase keeps its starting configuration unless the winner is faster by more than
 `--min-step` (1.5% by default). Without this threshold, later phases would add changes within
-the measurement noise to the suggested entries. `--min-step` refers to the time of the pass
+the measurement noise to the suggested entries. Within a phase, candidates that are clearly slower
+than the fastest one are dropped after the first rounds (`--drop`, 5% after the first and 3% after
+later rounds by default, `none` to time all candidates in every round). The start of the phase
+is always kept, and the confirmation drops nothing. `--min-step` refers to the time of the pass
 (or of the transform with `--time transform`), `--min-gain` always to the whole transform.
 
 To tune several passes, give one `--job` per pass, or list them in a file passed with
@@ -213,7 +222,7 @@ benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \
 Every benchmark process sees only its GPU, through `CUDA_VISIBLE_DEVICES` and
 `HIP_VISIBLE_DEVICES`. Use the GPU ids as reported by `nvidia-smi` or `rocm-smi`. Without
 `--gpus`, the script uses the first visible GPU. On a node with four GH200 GPUs, the four jobs
-above take 6 s on four GPUs and 10 s on one. Much of the remaining time is GPU context
+above take 6 s on four GPUs and 8 s on one. Much of the remaining time is GPU context
 creation, which the driver performs for one process at a time when persistence mode is off.
 
 ### Combine many passes

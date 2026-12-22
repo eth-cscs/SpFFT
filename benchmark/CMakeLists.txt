@@ -13,6 +13,8 @@ if(SPFFT_MPI)
   target_link_libraries(bench_spfft_v2 PRIVATE SpFFT::mpi)
 endif()
 if(SPFFT_GPU)
+  find_package(Threads REQUIRED)
+  target_link_libraries(bench_spfft_v2 PRIVATE Threads::Threads)
   target_sources(bench_spfft_v2 PRIVATE multiply.cu)
   target_include_directories(bench_spfft_v2
     PRIVATE

@@ -29,8 +29,10 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -227,6 +229,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
     uploads.synchronize();
     host_maps.clear();
+    requests.clear();
   }
 
   // Sticks of this rank and their (x, y) columns.
@@ -484,15 +487,13 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       }
     }
 
-    const bool fp64 = sizeof(T) == 8;
-    const std::string precision = fp64 ? "double2" : "float2";
-    const std::string direction = forward ? "true" : "false";
     const int lines[] = {dim_y * planes, nx, static_cast<int>(ns)};
     const auto& profile = gpu_fft::active_profile(limits, ctx.tuning.get());
     for (int a = 0; a < 3; ++a) {
       const int band = a == 0 ? x_band : 0;
       const gpu_fft::PassRequest request{a,   dims[a], int(complex_bytes), lines[a], planes, band,
                                          R2C, forward};
+      requests.push_back(request);
       selections.push_back(gpu_fft::select_pass(limits, request, profile, ctx.tuning.get()));
       const auto& selection = selections.back();
       const auto& plan = selection.algorithm;
@@ -501,7 +502,6 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       const int length = plan.length;
       const int radix = plan.radix;
       const bool rader = plan.generator != 0;
-      const bool real_axis = R2C && (a == 0 || (a == 2 && !forward));
       const bool real_packed = selection.packed;
       const bool convolved = length != n;
 
@@ -526,23 +526,16 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
       if (a == 2) {
         std::copy(std::begin(conj_lines), std::end(conj_lines), pass.shape.self_conjugate);
       }
-      const std::string args = precision + "," + std::to_string(a) + "," + std::to_string(n) + ",";
-      const std::string suffix = "," + direction + (real_axis ? ",true" : ",false");
       const int prev = static_cast<int>(std::find(selections.begin(), selections.end(), selection) -
                                         selections.begin());
       const bool reuse = prev < a;
       if (multi) {
         pass.length = length;
-        int prefix = 1;
         for (const auto& stage : selection.stages) {
           KernelPart part;
           const int r = stage.length;
           const int group = stage.params.batch;
-          const auto expression = "&spfft::detail::gpu_fft::multi<" +
-                                  gpu_fft::config_expression(stage.params) + args +
-                                  std::to_string(length) + "," + std::to_string(prefix) + "," +
-                                  std::to_string(r) + suffix;
-          part.expression = expression + ">";
+          part.expression = gpu_fft::kernel_expression(request, selection, pass.parts.size());
           part.blocks = 1 + (length / r - 1) / group;
           part.threads = group * stage.params.threads;
           part.shared = stage.shared;
@@ -553,12 +546,11 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
             append_twiddles<T>(stage.params.order, roots_host);
           }
           // Only the first stage reads the original space-domain samples.
-          if (forward && a == 0 && prefix == 1) {
+          if (forward && a == 0 && pass.parts.empty()) {
             multiply_x.shared = part.shared;
-            multiply_x.expression = expression + ",true>";
+            multiply_x.expression = gpu_fft::kernel_expression(request, selection, 0, true);
           }
           pass.parts.push_back(part);
-          prefix *= r;
         }
         pass.batch = selection.scratch_batch;
         scratch_size = std::max(scratch_size, selection.scratch_elements);
@@ -568,34 +560,14 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
         if (plane_grid) pass.planes = planes;
         pass.threads = geometry.threads * geometry.batch;
         pass.shared = stage.shared;
-        const bool pair_rows = convolved && selection.paired;
         pass.blocks = static_cast<int>(
             (std::int64_t{pass.transforms(num_lines)} + geometry.batch - 1) / geometry.batch);
-        const auto config = gpu_fft::config_expression(geometry);
         auto select_kernel = [&](KernelPart& part, bool multiply) {
-          // The catalog holds the configurations of the targeted architecture profiles. Other
-          // passes (convolved, unpacked even real x, or batch-reduced) use RTC.
-          if (!(ctx.tuning && ctx.tuning->force_rtc)) {
-            if (const void* fn =
-                    gpu_fft::precompiled(profile.id, ctx.device_id, request, selection, multiply)) {
-              part.kernel = Kernel{fn, false};
-              return;
-            }
-          }
-          if (real_packed) {
-            part.expression = "&spfft::detail::gpu_fft::real_x<" + config + precision + "," +
-                              std::to_string(n) + "," + direction;
+          if (const void* fn =
+                  precompiled_kernel(profile, ctx.tuning.get(), request, selection, multiply)) {
+            part.kernel = Kernel{fn, false};
           } else {
-            part.expression = std::string("&spfft::detail::gpu_fft::") +
-                              (convolved ? "convolution<" : "stockham<") + config + args +
-                              (convolved ? std::to_string(length) + "," + std::to_string(radix)
-                                         : std::to_string(band)) +
-                              suffix;
-          }
-          if (pair_rows) {
-            part.expression += multiply ? ",true,true>" : ",false,true>";
-          } else {
-            part.expression += multiply ? ",true>" : ">";
+            part.expression = gpu_fft::kernel_expression(request, selection, 0, multiply);
           }
         };
         select_kernel(pass, false);
@@ -643,8 +615,63 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
     }
   }
 
+  // The precompiled kernel of a pass or nullptr. The catalog holds the configurations of the
+  // targeted architecture profiles. Other passes (multi-block, convolved, unpacked even real x, or
+  // batch-reduced) use RTC.
+  const void* precompiled_kernel(const gpu_fft::Profile& profile, const gpu_fft::Tuning* tuning,
+                                 const gpu_fft::PassRequest& request,
+                                 const gpu_fft::Selection& selection, bool multiply) const {
+    if (tuning && tuning->force_rtc) {
+      return nullptr;
+    }
+    return gpu_fft::precompiled(profile.id, ctx.device_id, request, selection, multiply);
+  }
+
+  // Fill the kernel cache for this plan and the other candidates of a tuning sweep.
+  void compile_candidates() const {
+    std::set<std::string> unique;
+    const auto add = [&](const gpu_fft::Tuning* tuning) {
+      std::vector<std::string> kernels;
+      const auto& profile = gpu_fft::active_profile(limits, tuning);
+      for (const auto& request : requests) {
+        const auto selection = gpu_fft::select_pass(limits, request, profile, tuning);
+        for (std::size_t stage = 0; stage < selection.stages.size(); ++stage) {
+          for (bool multiply : {false, true}) {
+            if (multiply && !(request.forward && request.axis == 0 && stage == 0)) {
+              continue;
+            }
+            if (!precompiled_kernel(profile, tuning, request, selection, multiply)) {
+              kernels.push_back(gpu_fft::kernel_expression(request, selection, stage, multiply));
+            }
+          }
+        }
+      }
+      unique.insert(kernels.begin(), kernels.end());
+    };
+    add(ctx.tuning.get());
+    for (const auto& candidate : ctx.tuning->candidates) {
+      try {
+        add(candidate.get());
+      } catch (const GenericError&) {
+        // Rejected by the planner.
+      }
+    }
+    const std::vector<std::string> expressions(unique.begin(), unique.end());
+    ctx.tuning->parallel_for(expressions.size(), [&](std::size_t i) {
+      try {
+        static_cast<void>(
+            gpu_fft::compile_kernels({&expressions[i], 1}, ctx.device_id, limits.target));
+      } catch (const std::exception&) {
+        // The plan that needs this kernel compiles it again and reports the error.
+      }
+    });
+  }
+
   // Compile the kernels without precompiled versions, all in one program.
   void compile() {
+    if (ctx.tuning && ctx.tuning->parallel_for) {
+      compile_candidates();
+    }
     std::vector<std::string> expressions;
     std::vector<KernelPart*> targets;
     std::vector<KernelPart*> all;
@@ -787,6 +814,7 @@ struct GpuFft<T, R2C>::Impl : private PlanLayout {
   std::vector<IntType> self_conjugate;
 
   std::vector<std::pair<std::vector<int>, MapBuffer>> host_maps;  // during construction
+  std::vector<gpu_fft::PassRequest> requests;                     // during construction
   Direction bwd;
   Direction fwd;
   // Alternative input kernel for forward x. Shares launch geometry and twiddles with fwd.

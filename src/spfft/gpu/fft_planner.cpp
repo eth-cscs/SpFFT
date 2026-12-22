@@ -273,6 +273,36 @@ std::string config_expression(const Parameters& p) {
          order_expression(p.order) + "," + order_expression(p.outer) + ">,";
 }
 
+std::string kernel_expression(const PassRequest& q, const Selection& s, std::size_t stage,
+                              bool multiply) {
+  const auto& algorithm = s.algorithm;
+  const bool convolved = algorithm.length != s.n;
+  const bool real_axis = q.real && (q.axis == 0 || (q.axis == 2 && !q.forward));
+  const auto config = config_expression(s.stages[stage].params);
+  const std::string precision = q.bytes == 16 ? "double2" : "float2";
+  const std::string direction = q.forward ? "true" : "false";
+  const auto args = precision + "," + std::to_string(q.axis) + "," + std::to_string(s.n) + ",";
+  const auto suffix = "," + direction + (real_axis ? ",true" : ",false");
+  std::string out = "&spfft::detail::gpu_fft::";
+  if (s.multi) {
+    int prefix = 1;
+    for (std::size_t i = 0; i < stage; ++i) prefix *= s.stages[i].length;
+    out += "multi<" + config + args + std::to_string(algorithm.length) + "," +
+           std::to_string(prefix) + "," + std::to_string(s.stages[stage].length) + suffix;
+    return out + (multiply ? ",true>" : ">");
+  }
+  if (s.packed) {
+    out += "real_x<" + config + precision + "," + std::to_string(s.n) + "," + direction;
+  } else {
+    out += (convolved ? "convolution<" : "stockham<") + config + args +
+           (convolved ? std::to_string(algorithm.length) + "," + std::to_string(algorithm.radix)
+                      : std::to_string(q.band)) +
+           suffix;
+  }
+  if (convolved && s.paired) return out + (multiply ? ",true,true>" : ",false,true>");
+  return out + (multiply ? ",true>" : ">");
+}
+
 Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profile& profile,
                       const Tuning* tuning) {
   require(q.n > 0 && q.axis >= 0 && q.axis < 3 && (q.bytes == 8 || q.bytes == 16) && q.lines >= 0 &&

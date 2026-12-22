@@ -1591,6 +1591,56 @@ TEST(GpuTuning, EqualLengthsDifferentStageOrders) {
   }
 }
 
+// The first plan of a sweep compiles the kernels of all candidates. Candidates that the planner
+// rejects are skipped, and the plans must not depend on who compiled their kernels.
+TEST(GpuTuning, CompilesCandidatesInParallel) {
+  using namespace spfft::detail::gpu_fft;
+  using C = std::complex<double>;
+  const std::vector<spfft::IntType> idx{0, 0, 0, 1, 2, 3, 4, 5, 6};
+  const std::vector<C> input{{1, 2}, {3, 4}, {-1, 2}};
+  const auto make = [](Radices order) {
+    auto tuning = std::make_shared<Tuning>();
+    tuning->force_rtc = true;
+    tuning->parameters = [order](auto&, const PassRequest& q, auto&, int) {
+      ParameterRule rule;
+      if (q.axis == 0) rule.order = order;
+      return rule;
+    };
+    return tuning;
+  };
+  // 44 = 11 x 4 in all orders and an invalid one.
+  const std::vector<Radices> orders{{11, 4}, {4, 11}, {2, 11, 2}, {7, 7}};
+  auto first = make(orders[0]);
+  for (const auto& order : orders) first->candidates.push_back(make(order));
+  std::size_t kernels = 0;
+  first->parallel_for = [&](std::size_t count, const std::function<void(std::size_t)>& task) {
+    kernels += count;
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < count; ++i) threads.emplace_back([&task, i] { task(i); });
+    for (auto& thread : threads) thread.join();
+  };
+
+  std::vector<C> expected;
+  for (std::size_t i = 0; i < orders.size(); ++i) {
+    spfft::Options opts;
+    opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+    spfft::detail::Access::impl(opts).gpu.tuning = i == 0 ? first : make(orders[i]);
+    if (i == 3) {
+      EXPECT_THROW(spfft::Plan3DSparseC2C<double>(1, 44, 8, 8, idx, opts), spfft::GenericError);
+      break;
+    }
+    spfft::Plan3DSparseC2C<double> plan(1, 44, 8, 8, idx, opts);
+    // Backward and forward: y and z once, x in three orders, and forward x with a multiplier.
+    EXPECT_EQ(kernels, 4u + 3u * 3u);
+    std::vector<C> space(plan.dense_buffer_size()), back(input.size());
+    plan.backward(input.data(), space.data());
+    if (i == 0) expected = space;
+    EXPECT_LT(test_util::rel_l2_error_complex(space.data(), expected.data(), space.size()), 1e-13);
+    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    EXPECT_LT(test_util::rel_l2_error_complex(back.data(), input.data(), back.size()), 1e-13);
+  }
+}
+
 // Tuning::launch wraps every pass in execution order. Repeating an out-of-place pass must not
 // change the result, which the benchmark relies on to time a single pass.
 TEST(GpuTuning, LaunchHookRepeatsPasses) {

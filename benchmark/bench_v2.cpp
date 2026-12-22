@@ -13,6 +13,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -29,6 +31,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -103,18 +106,16 @@ public:
   using Space = std::conditional_t<R2C, T, Complex>;
   using PlanT = std::conditional_t<R2C, spfft::Plan3DSparseR2C<T>, spfft::Plan3DSparseC2C<T>>;
 
-  // tune: SPFFT_BENCH_TUNE string with its trace stream, instead of the environment.
-  struct Tune {
-    const std::string& spec;
-    std::ostream& trace;
 #ifdef SPFFT_BENCH_GPU
-    std::function<void(const spfft::detail::gpu_fft::PassLaunch&)> launch;
+  using Tuning = spfft::detail::gpu_fft::Tuning;
+#else
+  struct Tuning;
 #endif
-  };
 
+  // tuning: replaces SPFFT_BENCH_TUNE of the environment.
   V2PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
-               const Tune* tune = nullptr)
-      : plan_(create_plan(p, cfg, tune)) {}
+               const std::shared_ptr<const Tuning>& tuning = nullptr)
+      : plan_(create_plan(p, cfg, tuning)) {}
 
   // The harness (shared with the v1 benchmark) calls frequency -> space "backward" and
   // space -> frequency "forward".
@@ -128,19 +129,19 @@ public:
 
 private:
   static PlanT create_plan(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
-                           [[maybe_unused]] const Tune* tune) {
+                           [[maybe_unused]] const std::shared_ptr<const Tuning>& tuning) {
     spfft::Options opts;
     if (cfg.use_gpu) {
 #ifdef SPFFT_BENCH_GPU
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
       spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
-      if (tune) {
-        spfft_bench::tune(opts, tune->spec, tune->trace, tune->launch);
+      if (tuning) {
+        spfft_bench::set_tuning(opts, tuning);
       } else {
-        spfft_bench::tune(opts);
+        spfft_bench::set_tuning(opts);
       }
       // Order both transforms and the separate multiply on stream 0, with one final wait.
-      if (cfg.compare_product || cfg.gpu_events || tune) spfft::gpu::set_stream(opts, nullptr);
+      if (cfg.compare_product || cfg.gpu_events || tuning) spfft::gpu::set_stream(opts, nullptr);
 #else
       throw std::runtime_error("GPU benchmark requires GPU build");
 #endif
@@ -361,12 +362,28 @@ private:
   spfft_bench::BenchEvent start_, stop_;
 };
 
+// Calls task(i) for every i < count on up to num_threads threads. task must not throw.
+void parallel_for(int num_threads, std::size_t count,
+                  const std::function<void(std::size_t)>& task) {
+  std::atomic<std::size_t> next{0};
+  std::vector<std::jthread> threads;
+  const auto size = std::min(static_cast<std::size_t>(num_threads), count);
+  threads.reserve(size);
+  for (std::size_t t = 0; t < size; ++t) {
+    threads.emplace_back([&] {
+      for (std::size_t i = next++; i < count; i = next++) task(i);
+    });
+  }
+}
+
 // Time every SPFFT_BENCH_TUNE string of cfg.tune_list in this process, so that the GPU context is
 // initialized once. Each round creates the plans in a new random order and times them on stream
-// zero with GPU events. One plan exists at a time; the first creation of a runtime-compiled
-// kernel is cached for later rounds. Prints one JSON line per string, with the median time of
-// every round and the trace records of the plan. With cfg.tune_axis, the times are those of one
-// pass instead of the whole transform.
+// zero with GPU events. One plan exists at a time. The first plan compiles the runtime kernels of
+// all strings in parallel, before anything is timed; later plans find them in the cache. After
+// every round but the last, cfg.drop removes strings that are clearly slower than the fastest one,
+// except for the first string, the reference of the caller. Prints one JSON line per string, with
+// the median time of every round and the trace records of the plan. With cfg.tune_axis, the times
+// are those of one pass instead of the whole transform.
 template <typename T, bool R2C>
 void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p,
                const std::vector<std::string>& specs) {
@@ -400,6 +417,11 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
     std::string error, trace;
     double setup_ms = 0, roundtrip_err = 0;
     std::vector<double> bwd, fwd;
+    bool dropped = false;
+    // Median over the rounds so far, summed over the timed directions.
+    [[nodiscard]] double time() const {
+      return (bwd.empty() ? 0 : median_ms(bwd)) + (fwd.empty() ? 0 : median_ms(fwd));
+    }
   };
   std::vector<Candidate> results(specs.size());
   const bool time_bwd = cfg.direction != Direction::Forward;
@@ -426,19 +448,45 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
   std::mt19937 rng(0);
   std::vector<std::size_t> order(specs.size());
   std::iota(order.begin(), order.end(), std::size_t(0));
+
+  const int cpus = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+  const int compile_threads = cfg.compile_threads > 0 ? cfg.compile_threads : std::min(cpus, 16);
+  std::ostringstream unused_trace;
+  std::vector<std::shared_ptr<const typename Runner::Tuning>> candidates;
+  for (const auto& spec : specs) {
+    try {
+      candidates.push_back(make_tuning(spec, unused_trace));
+    } catch (const std::exception&) {
+      // Reported below.
+    }
+  }
+  double compile_ms = 0;
+  bool compiled = false;
+
   for (int round = 0; round < cfg.rounds; ++round) {
     std::shuffle(order.begin(), order.end(), rng);
     for (std::size_t i : order) {
       auto& c = results[i];
-      if (!c.error.empty()) continue;
+      if (!c.error.empty() || c.dropped) continue;
       try {
         std::ostringstream trace;
-        typename Runner::Tune tune{specs[i], trace, {}};
-        if (pass_only) tune.launch = [&timer](const auto& pass) { timer.launch(pass); };
+        const auto tuning = make_tuning(specs[i], trace);
+        if (pass_only) tuning->launch = [&timer](const auto& pass) { timer.launch(pass); };
+        if (!compiled) {
+          tuning->candidates = candidates;
+          tuning->parallel_for = [&](std::size_t count, const auto& task) {
+            const auto start = Clock::now();
+            parallel_for(compile_threads, count, task);
+            compile_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            compiled = true;
+          };
+        }
+        compile_ms = 0;
         const auto t0 = Clock::now();
-        Runner plan(p, cfg, &tune);
+        Runner plan(p, cfg, tuning);
         if (round == 0) {
-          c.setup_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+          c.setup_ms =
+              std::chrono::duration<double, std::milli>(Clock::now() - t0).count() - compile_ms;
           c.trace = trace.str();
           plan.backward(d_freq.data(), d_space_out.data());
           plan.forward(d_space_out.data(), d_freq_out.data());
@@ -455,6 +503,16 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
       } catch (const std::exception& e) {
         c.error = e.what();
       }
+    }
+    if (!cfg.drop.active() || round + 1 == cfg.rounds) continue;
+    const auto active = [](const Candidate& c) { return c.error.empty() && !c.dropped; };
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& c : results) {
+      if (active(c)) best = std::min(best, c.time());
+    }
+    const double limit = best * (1 + (round == 0 ? cfg.drop.first : cfg.drop.later));
+    for (std::size_t i = 1; i < results.size(); ++i) {
+      if (active(results[i]) && results[i].time() > limit) results[i].dropped = true;
     }
   }
 
@@ -477,6 +535,7 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
       line << ",\"error\":" << json_string(c.error);
     } else {
       line << ",\"setup_ms\":" << c.setup_ms << ",\"roundtrip_err\":" << c.roundtrip_err;
+      if (cfg.drop.active()) line << ",\"dropped\":" << c.dropped;
       if (pass_only) line << ",\"timed_axis\":\"" << "xyz"[cfg.tune_axis] << "\"";
       list(pass_only ? "bwd_pass_median_ms" : "bwd_median_ms", c.bwd);
       list(pass_only ? "fwd_pass_median_ms" : "fwd_median_ms", c.fwd);
@@ -495,9 +554,10 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
 
 // --tune-serve: answer batches of tuning strings from stdin in one process, so that a caller
 // that chooses the next candidates from earlier results initializes the GPU only once. A batch
-// is a line "@batch <rounds> <count> [<axis>]" followed by count strings. An axis (x, y or z)
-// times only that pass, "all" whole transforms; the default is cfg.tune_axis. The reply is the
-// output of run_sweep followed by "@end". The process ends at the end of the input.
+// is a line "@batch <rounds> <count> [<axis> [<drop>]]" followed by count strings. An axis (x, y
+// or z) times only that pass, "all" whole transforms. drop takes the values of --drop. The defaults
+// are those of cfg. The reply is the output of run_sweep followed by "@end". The process ends at
+// the end of the input.
 template <typename T, bool R2C>
 void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
   for (std::string line; std::getline(std::cin, line);) {
@@ -505,7 +565,8 @@ void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
     std::string tag;
     int rounds = 0, count = 0;
     if (!(header >> tag >> rounds >> count) || tag != "@batch" || rounds < 1 || count < 1)
-      throw std::runtime_error("Expected '@batch <rounds> <count> [<axis>]', got '" + line + "'");
+      throw std::runtime_error("Expected '@batch <rounds> <count> [<axis> [<drop>]]', got '" +
+                               line + "'");
     std::vector<std::string> specs(static_cast<std::size_t>(count));
     for (auto& spec : specs) {
       if (!std::getline(std::cin, spec)) throw std::runtime_error("Incomplete batch");
@@ -514,6 +575,7 @@ void serve(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& p) {
     batch.rounds = rounds;
     if (std::string axis; header >> axis)
       batch.tune_axis = axis == "all" ? -1 : spfft_bench::parse_axis(axis);
+    if (std::string drop; header >> drop) batch.drop = spfft_bench::parse_drop(drop);
     run_sweep<T, R2C>(batch, p, specs);
     std::cout << "@end" << std::endl;
   }

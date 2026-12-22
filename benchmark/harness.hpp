@@ -176,6 +176,14 @@ private:
 enum class Precision { Double, Float };
 enum class Direction { Both, Backward, Forward };
 
+// Early dropping of slow configurations in a tuning sweep, as fractions by which a configuration
+// may be slower than the fastest one after the first and after later rounds. 0 disables it.
+struct DropRule {
+  double first = 0;
+  double later = 0;
+  [[nodiscard]] bool active() const noexcept { return first > 0; }
+};
+
 struct BenchConfig {
   ProblemConfig problem;
   Precision precision = Precision::Double;
@@ -197,6 +205,8 @@ struct BenchConfig {
   int rounds = 1;
   bool tune_serve = false;  // read batches of tuning strings from stdin, see bench_v2.cpp
   int tune_axis = -1;       // time only the pass of this axis (0 = x), -1 for whole transforms
+  DropRule drop;
+  int compile_threads = 0;  // for the runtime kernels of a sweep, 0 for the default
 };
 
 inline std::vector<std::string> split_csv(std::string_view s) {
@@ -247,10 +257,15 @@ inline void print_usage(const char* prog) {
       << "                       print one JSON line per string\n"
       << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n"
       << "  --tune-serve         (v2 GPU only) Like --tune-list, for batches read from stdin:\n"
-      << "                       '@batch <rounds> <count> [<axis>]' and count strings; each\n"
-      << "                       batch answers with count JSON lines and '@end'\n"
+      << "                       '@batch <rounds> <count> [<axis> [<drop>]]' and count\n"
+      << "                       strings; each batch answers with count JSON lines and '@end'\n"
       << "  --tune-axis <x|y|z>  Time only the pass of this axis with --tune-list or\n"
-      << "                       --tune-serve (default: whole transforms)\n";
+      << "                       --tune-serve (default: whole transforms)\n"
+      << "  --drop <first,later> Drop a string if it is slower than the fastest one by more than\n"
+      << "                       the fraction first after round 1 or later after another round.\n"
+      << "                       Always keeps the first string (default: none)\n"
+      << "  --compile-threads <n> Threads for the runtime kernels of a sweep (default: the CPUs,\n"
+      << "                       at most 16)\n";
 }
 
 inline int parse_axis(std::string_view s) {
@@ -258,6 +273,20 @@ inline int parse_axis(std::string_view s) {
     throw std::runtime_error("Expected axis x, y or z, got '" + std::string(s) + "'");
   }
   return s[0] - 'x';
+}
+
+// "none" or "<first>,<later>", e.g. 0.1,0.05.
+inline DropRule parse_drop(const std::string& s) {
+  if (s == "none") return {};
+  std::istringstream in(s);
+  DropRule rule;
+  char comma = 0;
+  if (!(in >> rule.first >> comma >> rule.later) || comma != ',' || !in.eof() || rule.first <= 0 ||
+      rule.later <= 0) {
+    throw std::runtime_error("Expected 'none' or two positive numbers '<first>,<later>', got '" +
+                             s + "'");
+  }
+  return rule;
 }
 
 inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false) {
@@ -394,6 +423,13 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
       cfg.tune_serve = true;
     } else if (arg == "--tune-axis" && allow_product) {
       cfg.tune_axis = parse_axis(need_val(i, arg));
+    } else if (arg == "--drop" && allow_product) {
+      cfg.drop = parse_drop(std::string(need_val(i, arg)));
+    } else if (arg == "--compile-threads" && allow_product) {
+      cfg.compile_threads = std::stoi(std::string(need_val(i, arg)));
+      if (cfg.compile_threads < 1) {
+        throw std::runtime_error("--compile-threads must be at least 1");
+      }
     } else if (arg == "--rounds") {
       cfg.rounds = std::stoi(std::string(need_val(i, arg)));
     } else {
@@ -416,8 +452,10 @@ inline BenchConfig parse_args(int argc, char** argv, bool allow_product = false)
   if (!cfg.tune_list.empty() && cfg.tune_serve) {
     throw std::runtime_error("--tune-list and --tune-serve exclude each other");
   }
-  if (cfg.tune_axis >= 0 && cfg.tune_list.empty() && !cfg.tune_serve) {
-    throw std::runtime_error("--tune-axis requires --tune-list or --tune-serve");
+  if ((cfg.tune_axis >= 0 || cfg.drop.active() || cfg.compile_threads > 0) &&
+      cfg.tune_list.empty() && !cfg.tune_serve) {
+    throw std::runtime_error(
+        "--tune-axis, --drop and --compile-threads require --tune-list or --tune-serve");
   }
   if (cfg.warmup < 0) {
     throw std::runtime_error("-w must not be negative");

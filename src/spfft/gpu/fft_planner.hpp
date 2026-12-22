@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -52,11 +53,23 @@ struct Tuning {
   // Replaces the launch of every nonempty pass and must call run at least once. Repeated calls
   // time a pass on valid input, but an in-place pass then transforms its own output.
   std::function<void(const PassLaunch&)> launch;
+  // Other tunings that will be planned for the same problem. The plan compiles the runtime
+  // kernels of all of them before its own setup continues, one program per kernel, so that later
+  // plans take them from the cache. Tunings that fail to plan or compile are skipped here and
+  // report their error when they are planned. Requires parallel_for, which calls task(i) for
+  // every i < count, possibly concurrently, and returns when all calls have returned.
+  std::vector<std::shared_ptr<const Tuning>> candidates;
+  std::function<void(std::size_t count, const std::function<void(std::size_t)>& task)> parallel_for;
 };
 
 Selection select_pass(const DeviceLimits&, const PassRequest&, const Profile&,
                       const Tuning* = nullptr);
 Selection select_pass(const DeviceLimits&, const PassRequest&, const Tuning* = nullptr);
 std::string config_expression(const Parameters&);
+
+// C++ name expression of the kernel for one stage of a selection, for runtime compilation.
+// multiply selects the variant of forward x that multiplies its input, first stage only.
+std::string kernel_expression(const PassRequest&, const Selection&, std::size_t stage,
+                              bool multiply = false);
 
 }  // namespace spfft::detail::gpu_fft

@@ -86,7 +86,11 @@ TEST(GpuPlanner, WarpWidth) {
 // y pass with very few lines, within a fixed budget, and powers of two are included.
 TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
   const PassRequest q{2, 96, 16, 897, 64, 0, true, false};
-  auto device = cuda;
+  // The sm_90 profile has measured entries for these lengths. Without a profile of its own, a
+  // device uses the same policy and no entries.
+  auto generic = cuda;
+  generic.target = "sm_80";
+  auto device = generic;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 48);
   device.multiprocessors = 33;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 16);
@@ -100,11 +104,11 @@ TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 12);
 
   const PassRequest z32{2, 32, 16, 197, 64, 0, false, false};
-  EXPECT_EQ(select_pass(cuda, z32).stages.front().params.threads, 4);
+  EXPECT_EQ(select_pass(generic, z32).stages.front().params.threads, 4);
   EXPECT_EQ(select_pass(amd, z32).stages.front().params.threads, 8);
 
   PassRequest y{1, 32, 16, 17, 64, 0, false, false};
-  EXPECT_EQ(select_pass(cuda, y).stages.front().params.threads, 4);
+  EXPECT_EQ(select_pass(generic, y).stages.front().params.threads, 4);
   EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 8);
   y.lines = 41;
   EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 4);

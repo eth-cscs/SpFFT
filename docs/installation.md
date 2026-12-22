@@ -9,6 +9,7 @@
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
+  - A Fortran 2008 compiler, for the Fortran interface
   - CUDA 12.8 or newer, or ROCm (HIP and hipRTC), for GPU execution. GPU builds need the NVRTC
     (or hipRTC) library at runtime.
 
@@ -37,6 +38,7 @@ $ ctest --preset cuda
 | `SPFFT_GPU_AOT_LENGTHS` | `32;64;...;1024` | Semicolon-separated direct Stockham FFT lengths (prime factors up to 31) compiled ahead of time for GPU builds. Set to an empty string or `OFF` to compile all GPU kernels at runtime. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
+| `SPFFT_FORTRAN` | `OFF` | Build the [Fortran interface](api/fortran.md). |
 | `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |
 | `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`Highway`, `GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
@@ -74,9 +76,9 @@ target_link_libraries(my_app PRIVATE SpFFT::spfft)
 target_link_libraries(my_app PRIVATE SpFFT::mpi)
 ```
 
-The package sets `SpFFT_MPI`, `SpFFT_OMP`, `SpFFT_GPU`, `SpFFT_CUDA`, `SpFFT_ROCM` and
-`SpFFT_GPU_DIRECT` to describe the installed build. Use components (`MPI`, `OMP`, `GPU`, `CUDA`,
-`ROCM`) to require a feature:
+The package sets `SpFFT_MPI`, `SpFFT_OMP`, `SpFFT_GPU`, `SpFFT_CUDA`, `SpFFT_ROCM`, `SpFFT_FORTRAN`
+and `SpFFT_GPU_DIRECT` to describe the installed build. Use components (`MPI`, `OMP`, `GPU`, `CUDA`,
+`ROCM`, `FORTRAN`) to require a feature:
 
 ```cmake
 find_package(SpFFT 2 REQUIRED COMPONENTS MPI)
@@ -87,6 +89,30 @@ SpFFT can also be added with `add_subdirectory()` or
 same targets.
 
 A `pkg-config` file (`spfft.pc`) is installed as well.
+
+## Using SpFFT from Fortran
+
+Builds with `SPFFT_FORTRAN=ON` provide the target `SpFFT::fortran`, with the modules `spfft`,
+`spfft_mpi` (builds with MPI) and `spfft_gpu` (builds with GPU support):
+
+```cmake
+find_package(SpFFT 2 REQUIRED COMPONENTS FORTRAN)
+target_link_libraries(my_app PRIVATE SpFFT::fortran)
+```
+
+Linking a static SpFFT also requires the C++ runtime, so the project must enable `CXX` as well. For
+`pkg-config`, use `spfft_fortran.pc`.
+
+Fortran module files work only with the compiler that created them, and sometimes only with the same
+version. Build SpFFT with the Fortran compiler of the application, or compile the module sources
+installed in `share/spfft/fortran` as part of the application and link `SpFFT::spfft`.
+
+```{note}
+The modules are valid Fortran 2008. However, with `-std=f2008`, gfortran warns in procedures with
+local variables of the SpFFT types that "the structure constructor has been finalized". The warning
+is harmless, as only an empty object is finalized, but it is an error with `-Werror`. Use
+`-std=f2018` or the default `-std=gnu` to avoid it.
+```
 
 ## Headers
 

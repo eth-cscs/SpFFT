@@ -366,6 +366,18 @@ if(SPFFT_INSTALL)
     @ONLY
   )
 
+  if(SPFFT_FORTRAN)
+    configure_file(
+      "${PROJECT_SOURCE_DIR}/cmake/spfft_fortran.pc.in"
+      "${PROJECT_BINARY_DIR}/spfft_fortran.pc"
+      @ONLY
+    )
+    install(FILES "${PROJECT_BINARY_DIR}/spfft_fortran.pc"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+      COMPONENT SpFFT_Development
+    )
+  endif()
+
   set(_spfft_install_targets spfft)
   if(SPFFT_MPI)
     list(APPEND _spfft_install_targets spfft_mpi)

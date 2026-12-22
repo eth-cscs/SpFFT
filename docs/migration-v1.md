@@ -43,6 +43,19 @@ plan.backward(freq, space);
 plan.forward(space, freq, spfft::ScalingType::Full);
 ```
 
+## Fortran
+
+The Fortran module is still called `spfft`, but has derived types instead of C pointers. It is built
+with `SPFFT_FORTRAN=ON`; see the [Fortran API](api/fortran.md).
+
+| SpFFT 1.x | SpFFT 2 |
+| --- | --- |
+| `type(c_ptr)` transform handle | `type(spfft_plan_c2c_double)` and the other plan types |
+| `errorCode = spfft_transform_create_independent(...)` | `call plan%create(..., ierr=ierr)` |
+| `errorCode = spfft_transform_backward_ptr(transform, input, output)` | `call plan%backward(input, output)` |
+| space domain pointer from `spfft_transform_get_space_domain()` | an array that you allocate |
+| `spfft_grid_create_distributed(..., comm, ...)` | `spfft_mpi_comm_create()` from the module `spfft_mpi` |
+
 ## Other changes
 
 - **Batches.** One plan can execute several transforms per call (`batch_size`); see

@@ -33,6 +33,7 @@ jobs:
             shared: ON
             mpi: ON
             omp: ON
+            fortran: ON
           - name: GCC Release static
             os: ubuntu-24.04
             compiler: gcc
@@ -40,6 +41,7 @@ jobs:
             shared: OFF
             mpi: ON
             omp: ON
+            fortran: ON
           - name: GCC Release without MPI and OpenMP
             os: ubuntu-24.04
             compiler: gcc
@@ -47,6 +49,7 @@ jobs:
             shared: ON
             mpi: OFF
             omp: OFF
+            fortran: ON
           - name: GCC Release single architecture (x86-64-v3)
             os: ubuntu-24.04
             compiler: gcc
@@ -69,6 +72,7 @@ jobs:
             shared: ON
             mpi: ON
             omp: ON
+            fortran: ON
           - name: AppleClang Release macOS arm64
             os: macos-latest
             compiler: appleclang
@@ -96,6 +100,7 @@ jobs:
             packages="$packages clang"
             if [ "${{ matrix.omp }}" = ON ]; then packages="$packages libomp-dev"; fi
           fi
+          if [ "${{ matrix.fortran }}" = ON ]; then packages="$packages gfortran"; fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $packages
 
@@ -129,6 +134,7 @@ jobs:
           -DBUILD_SHARED_LIBS=${{ matrix.shared }}
           -DSPFFT_MPI=${{ matrix.mpi }}
           -DSPFFT_OMP=${{ matrix.omp }}
+          -DSPFFT_FORTRAN=${{ matrix.fortran || 'OFF' }}
           -DSPFFT_BUILD_TESTS=ON
           -DSPFFT_BUILD_EXAMPLES=ON
           -DSPFFT_BUILD_BENCHMARKS=ON
@@ -151,6 +157,17 @@ jobs:
           cmake --build build-consumer --parallel "$NPROC"
           ./build-consumer/c2c_local
           ./build-consumer/c_api
+
+      - name: Build and run Fortran examples against the installed package
+        if: matrix.fortran == 'ON'
+        run: |
+          # Linking a static SpFFT needs the C++ runtime.
+          cmake -S .github/ci/consumer_fortran -B build-consumer-fortran -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DENABLE_CXX=${{ matrix.shared == 'OFF' && 'ON' || 'OFF' }} \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer-fortran --parallel "$NPROC"
+          ./build-consumer-fortran/fortran_c2c_local
 
   ##################################################
   # CUDA: build only (hosted runners have no GPU)
@@ -176,7 +193,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates cmake g++ ninja-build libopenmpi-dev openmpi-bin
+            ca-certificates cmake g++ gfortran ninja-build libopenmpi-dev openmpi-bin
 
       # The container has no GPU driver. libspfft links the driver stub (file libcuda.so, SONAME
       # libcuda.so.1), so linking executables against libspfft needs a libcuda.so.1 for the linker
@@ -195,6 +212,7 @@ jobs:
           -DCMAKE_EXE_LINKER_FLAGS="$STUB_LINKER_FLAGS"
           -DSPFFT_GPU_BACKEND=CUDA
           -DCMAKE_CUDA_ARCHITECTURES="80;90"
+          -DSPFFT_FORTRAN=ON
           -DSPFFT_BUILD_TESTS=ON
           -DSPFFT_BUILD_EXAMPLES=ON
           -DSPFFT_BUILD_BENCHMARKS=ON

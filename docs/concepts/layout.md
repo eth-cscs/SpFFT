@@ -51,6 +51,15 @@ the number of elements, not of reals:
 :dedent: 2
 ```
 
+## Fortran API
+
+Fortran arrays are column-major, so the same layouts are arrays with the dimensions in natural order:
+
+```fortran
+complex(c_double) :: dense(dim_x, dim_y, dim_z_local, batch_size)  ! real(c_double) for R2C plans
+complex(c_double) :: sparse(num_local_elements, batch_size)
+```
+
 ## Memory location
 
 On the host, all buffers are ordinary host memory. On a GPU, each buffer can be in host or device

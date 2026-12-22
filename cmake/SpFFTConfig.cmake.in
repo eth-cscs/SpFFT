@@ -9,6 +9,7 @@ set(SpFFT_CUDA @SPFFT_CUDA@)
 set(SpFFT_ROCM @SPFFT_ROCM@)
 set(SpFFT_GPU_DIRECT @SPFFT_GPU_DIRECT@)
 set(SpFFT_MULTI_ARCH @SPFFT_MULTI_ARCH@)
+set(SpFFT_FORTRAN @SPFFT_FORTRAN@)
 set(SpFFT_STATIC @SPFFT_IS_STATIC@)
 
 # Component availability for find_package(SpFFT COMPONENTS ...)
@@ -17,26 +18,30 @@ set(SpFFT_OMP_FOUND @SPFFT_OMP@)
 set(SpFFT_GPU_FOUND @SPFFT_GPU@)
 set(SpFFT_CUDA_FOUND @SPFFT_CUDA@)
 set(SpFFT_ROCM_FOUND @SPFFT_ROCM@)
+set(SpFFT_FORTRAN_FOUND @SPFFT_FORTRAN@)
 
 include(CMakeFindDependencyMacro)
 
 # The targets refer to MPI::MPI_CXX and OpenMP::OpenMP_CXX. SpFFT uses only the C API of MPI, so
 # a consumer that enables C but not C++ gets them as aliases of MPI::MPI_C and OpenMP::OpenMP_C
-# (the C++ components need a C++ compiler).
+# (the C++ components need a C++ compiler), and a Fortran-only consumer as aliases of the Fortran
+# components.
 get_property(_spfft_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
 if("CXX" IN_LIST _spfft_languages)
   set(_spfft_language CXX)
-else()
+elseif("C" IN_LIST _spfft_languages OR NOT "Fortran" IN_LIST _spfft_languages)
   set(_spfft_language C)
+else()
+  set(_spfft_language Fortran)
 endif()
 unset(_spfft_languages)
 
 macro(_spfft_cxx_alias package component)
-  if(_spfft_language STREQUAL "C" AND NOT TARGET ${package}::${component}_CXX
-     AND TARGET ${package}::${component}_C)
+  if(NOT _spfft_language STREQUAL "CXX" AND NOT TARGET ${package}::${component}_CXX
+     AND TARGET ${package}::${component}_${_spfft_language})
     add_library(${package}::${component}_CXX INTERFACE IMPORTED)
     set_target_properties(${package}::${component}_CXX PROPERTIES
-      INTERFACE_LINK_LIBRARIES ${package}::${component}_C)
+      INTERFACE_LINK_LIBRARIES ${package}::${component}_${_spfft_language})
   endif()
 endmacro()
 

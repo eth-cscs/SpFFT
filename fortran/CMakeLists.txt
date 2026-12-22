@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+# The Fortran modules form a separate library, so libspfft does not depend on a Fortran runtime.
+
+set(_spfft_fortran_sources spfft_errors.f90 spfft.f90)
+if(SPFFT_MPI)
+  list(APPEND _spfft_fortran_sources spfft_mpi.f90)
+endif()
+if(SPFFT_GPU)
+  list(APPEND _spfft_fortran_sources spfft_gpu.f90)
+endif()
+
+add_library(spfft_fortran ${_spfft_fortran_sources})
+add_library(SpFFT::fortran ALIAS spfft_fortran)
+
+set(_spfft_fortran_module_dir "${CMAKE_CURRENT_BINARY_DIR}/modules")
+set_target_properties(spfft_fortran PROPERTIES
+  EXPORT_NAME fortran
+  VERSION ${PROJECT_VERSION}
+  SOVERSION ${PROJECT_VERSION_MAJOR}
+  Fortran_MODULE_DIRECTORY "${_spfft_fortran_module_dir}"
+  WINDOWS_EXPORT_ALL_SYMBOLS ON
+)
+target_link_libraries(spfft_fortran PUBLIC spfft)
+target_include_directories(spfft_fortran
+  INTERFACE
+    "$<BUILD_INTERFACE:${_spfft_fortran_module_dir}>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/spfft/fortran>"
+)
+# The modules must stay valid Fortran 2008. The tests and examples use the default f2018, as gfortran
+# warns about local variables of finalizable types with -std=f2008.
+spfft_apply_warnings(spfft_fortran f2008)
+if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+  # The C type MPI_Fint is defined as a default integer, which gfortran reports as possibly not
+  # interoperable.
+  set_source_files_properties(spfft_mpi.f90 PROPERTIES COMPILE_OPTIONS "-Wno-c-binding-type")
+endif()
+
+if(SPFFT_INSTALL)
+  install(TARGETS spfft_fortran
+    EXPORT SpFFTTargets
+    RUNTIME COMPONENT SpFFT_Runtime
+    LIBRARY COMPONENT SpFFT_Runtime NAMELINK_COMPONENT SpFFT_Development
+    ARCHIVE COMPONENT SpFFT_Development
+  )
+  # Module files work only with the compiler that wrote them. The sources are installed as well, so
+  # that applications using another compiler can build the modules themselves.
+  install(DIRECTORY "${_spfft_fortran_module_dir}/"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/spfft/fortran"
+    COMPONENT SpFFT_Development
+  )
+  install(FILES ${_spfft_fortran_sources}
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/spfft/fortran"
+    COMPONENT SpFFT_Development
+  )
+endif()

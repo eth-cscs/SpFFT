@@ -118,6 +118,67 @@ if(SPFFT_MPI)
   endif()
 endif()
 
+if(SPFFT_FORTRAN)
+  add_executable(test_fortran test_fortran.F90)
+  target_link_libraries(test_fortran PRIVATE SpFFT::fortran)
+  if(SPFFT_MPI)
+    target_compile_definitions(test_fortran PRIVATE TEST_MPI)
+  endif()
+  spfft_apply_warnings(test_fortran)
+  add_test(NAME test_fortran COMMAND test_fortran)
+  # Cases that must stop the program with an error message.
+  add_test(NAME test_fortran_copy COMMAND test_fortran copy)
+  set_tests_properties(test_fortran_copy PROPERTIES
+    PASS_REGULAR_EXPRESSION "spfft_options cannot be copied"
+    FAIL_REGULAR_EXPRESSION "not reached"
+  )
+  add_test(NAME test_fortran_error COMMAND test_fortran error)
+  set_tests_properties(test_fortran_error PROPERTIES
+    PASS_REGULAR_EXPRESSION "spfft_plan_c2c_double%create .indices must have the shape .3, n.. failed"
+    FAIL_REGULAR_EXPRESSION "not reached"
+  )
+  if(_spfft_gpu_test_properties)
+    set_tests_properties(test_fortran test_fortran_copy test_fortran_error
+      PROPERTIES ${_spfft_gpu_test_properties})
+  endif()
+
+  if(SPFFT_GPU)
+    add_executable(test_fortran_gpu test_fortran_gpu.f90)
+    target_link_libraries(test_fortran_gpu PRIVATE SpFFT::fortran)
+    spfft_apply_warnings(test_fortran_gpu)
+    add_test(NAME test_fortran_gpu COMMAND test_fortran_gpu)
+    set_tests_properties(test_fortran_gpu PROPERTIES ${_spfft_gpu_test_properties})
+  endif()
+
+  if(SPFFT_MPI)
+    find_package(MPI COMPONENTS Fortran REQUIRED)
+    add_executable(test_fortran_mpi test_fortran_mpi.f90)
+    target_link_libraries(test_fortran_mpi PRIVATE SpFFT::fortran MPI::MPI_Fortran)
+    spfft_apply_warnings(test_fortran_mpi)
+    if(MPIEXEC_EXECUTABLE)
+      foreach(np IN ITEMS 1 3)
+        add_test(
+          NAME test_fortran_mpi_np${np}
+          COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                  ${MPIEXEC_PREFLAGS} ${SPFFT_MPIEXEC_EXTRA_FLAGS}
+                  $<TARGET_FILE:test_fortran_mpi> ${MPIEXEC_POSTFLAGS}
+        )
+        set_tests_properties(test_fortran_mpi_np${np} PROPERTIES
+          PROCESSORS ${np}
+          ${_spfft_gpu_test_properties}
+        )
+      endforeach()
+    endif()
+  endif()
+endif()
+
+# Compares the Fortran sources with the C headers, so it needs no Fortran compiler.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+  add_test(NAME check_fortran_bindings
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/check_fortran_bindings.py")
+endif()
+
 # The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
 # In static GPU builds, fft_planner.cpp is already archived inside libspfft.a.
 get_target_property(_spfft_lib_type spfft TYPE)

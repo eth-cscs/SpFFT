@@ -30,19 +30,38 @@ if(SPFFT_EXAMPLES_LIBM)
   target_link_libraries(example_c_api PRIVATE ${SPFFT_EXAMPLES_LIBM})
 endif()
 
-if(SPFFT_MPI)
-  add_executable(example_c2c_mpi c2c_mpi.cpp)
-  target_link_libraries(example_c2c_mpi PRIVATE SpFFT::mpi)
-  spfft_apply_warnings(example_c2c_mpi)
+# Runs on two MPI ranks as a test.
+function(spfft_add_mpi_example name source)
+  add_executable(example_${name} ${source})
+  target_link_libraries(example_${name} PRIVATE ${ARGN})
+  spfft_apply_warnings(example_${name})
   if(SPFFT_BUILD_TESTS AND MPIEXEC_EXECUTABLE)
     add_test(
-      NAME example_c2c_mpi
+      NAME example_${name}
       COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
-              ${SPFFT_MPIEXEC_EXTRA_FLAGS} $<TARGET_FILE:example_c2c_mpi> ${MPIEXEC_POSTFLAGS}
+              ${SPFFT_MPIEXEC_EXTRA_FLAGS} $<TARGET_FILE:example_${name}> ${MPIEXEC_POSTFLAGS}
     )
-    set_tests_properties(example_c2c_mpi PROPERTIES PROCESSORS 2)
+    set_tests_properties(example_${name} PROPERTIES PROCESSORS 2)
     if(SPFFT_GPU)
-      set_tests_properties(example_c2c_mpi PROPERTIES RESOURCE_LOCK gpu)
+      set_tests_properties(example_${name} PROPERTIES RESOURCE_LOCK gpu)
+    endif()
+  endif()
+endfunction()
+
+if(SPFFT_MPI)
+  spfft_add_mpi_example(c2c_mpi c2c_mpi.cpp SpFFT::mpi)
+endif()
+
+if(SPFFT_FORTRAN)
+  spfft_add_example(fortran_c2c_local fortran_c2c_local.f90)
+  target_link_libraries(example_fortran_c2c_local PRIVATE SpFFT::fortran)
+
+  if(SPFFT_MPI)
+    find_package(MPI COMPONENTS Fortran REQUIRED)
+    if(MPI_Fortran_HAVE_F08_MODULE)
+      spfft_add_mpi_example(fortran_c2c_mpi fortran_c2c_mpi.f90 SpFFT::fortran MPI::MPI_Fortran)
+    else()
+      message(STATUS "Example fortran_c2c_mpi is not built: MPI has no mpi_f08 module")
     endif()
   endif()
 endif()

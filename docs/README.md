@@ -27,7 +27,7 @@ From CMake, configure with `-DSPFFT_BUILD_DOCS=ON` (and `-DSPHINX_BUILD_EXECUTAB
 | `index.md`, `installation.md`, `migration-v1.md` | Overview, build instructions, migration guide |
 | `concepts/` | Explanations: transforms, indexing, layout, MPI, GPU, memory, errors |
 | `examples/` | Pages that include the programs in `../examples/` |
-| `api/` | C++ and C API reference (Breathe directives) |
+| `api/` | C++ and C API reference (Breathe directives), Fortran API reference |
 | `Doxyfile` | Doxygen configuration (XML output only) |
 | `_static/` | CSS and images |
 

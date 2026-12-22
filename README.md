@@ -5,7 +5,7 @@
 SpFFT is a library for 3D Fast Fourier Transforms between a **sparse set of frequencies** and a
 **dense grid** in space. Only the frequencies you list are stored and transformed; all others are
 implicitly zero. It runs on CPUs and GPUs (CUDA and ROCm), on a single process or distributed
-with MPI, and has a C++20 and a C API.
+with MPI, and has C++20, C and Fortran APIs.
 
 SpFFT was written for computational materials science codes, where wave functions and densities
 are expanded in plane waves inside a cutoff sphere. Such a sphere fills only a fraction of the
@@ -33,7 +33,8 @@ FFT grid, and a sparse transform skips the work on the columns that are all zero
   happens at plan creation. Transforms read from and write to buffers you own.
 - **Custom allocators** for host, pinned and device memory, e.g. to draw scratch memory from a pool
   shared between plans.
-- **C++20 API** with exceptions and RAII, and a **C API** with the same features and error codes.
+- **C++20 API** with exceptions and RAII, and a **C API** and a **Fortran API** with the same features
+  and error codes.
 - MPI and GPU support are optional at build time; `ProcessingUnit::Auto` lets the same code run
   with any build.
 
@@ -234,6 +235,7 @@ passes transform the grid in place. See [GPU execution](docs/concepts/gpu.md).
 find_package(SpFFT 2 REQUIRED)            # or: COMPONENTS MPI
 target_link_libraries(my_app PRIVATE SpFFT::spfft)
 target_link_libraries(my_app PRIVATE SpFFT::mpi)  # for distributed plans
+target_link_libraries(my_app PRIVATE SpFFT::fortran)  # Fortran modules (SPFFT_FORTRAN=ON)
 ```
 
 SpFFT can also be included with `add_subdirectory()` or `FetchContent`, which provide the same
@@ -248,6 +250,8 @@ targets. A `pkg-config` file (`spfft.pc`) is installed as well.
 | `<spfft/gpu.hpp>` | GPU options: device, stream, GPU-aware MPI (GPU builds only). |
 | `<spfft/spfft.h>`, `<spfft/spfft_mpi.h>`, `<spfft/spfft_gpu.h>` | The C API equivalents. |
 
+The Fortran modules are `spfft`, `spfft_mpi` and `spfft_gpu`.
+
 ## Examples
 
 The programs in [`examples/`](examples/) are compiled and run as tests:
@@ -259,12 +263,14 @@ The programs in [`examples/`](examples/) are compiled and run as tests:
 | [`c2c_mpi.cpp`](examples/c2c_mpi.cpp) | Distributed transform with z-slabs and z-columns. |
 | [`allocator.cpp`](examples/allocator.cpp) | A custom allocator. |
 | [`c_api.c`](examples/c_api.c) | The C API with error handling. |
+| [`fortran_c2c_local.f90`](examples/fortran_c2c_local.f90) | Local transform with the Fortran API. |
+| [`fortran_c2c_mpi.f90`](examples/fortran_c2c_mpi.f90) | Distributed transform with the Fortran API. |
 
 ## Documentation
 
 The documentation in [`docs/`](docs/) covers the transform definitions, index formats, data
 layout, real-to-complex transforms, MPI distribution, GPU streams, memory and errors, and has the
-full C++ and C API reference. See [`docs/README.md`](docs/README.md) to build it.
+full C++, C and Fortran API reference. See [`docs/README.md`](docs/README.md) to build it.
 
 ## Migrating from SpFFT 1.x
 

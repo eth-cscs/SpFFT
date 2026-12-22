@@ -37,6 +37,7 @@ include(CMakeDependentOption)
 
 option(SPFFT_OMP "Compile with OpenMP support" ON)
 option(SPFFT_MPI "Compile with MPI support" ON)
+option(SPFFT_FORTRAN "Build the Fortran interface" OFF)
 option(SPFFT_GPU_DIRECT "Enable GPU-aware MPI (GPUDirect) by default for distributed GPU plans" ON)
 option(SPFFT_BUILD_TESTS "Build tests" OFF)
 option(SPFFT_BUILD_BENCHMARKS "Build benchmarks" OFF)
@@ -208,6 +209,7 @@ unset(_spfft_aot_enabled)
 
 include(GNUInstallDirs)
 
+# An optional second argument sets the Fortran standard to check against (default: f2018).
 function(spfft_apply_warnings target)
   if(NOT SPFFT_WARNINGS)
     return()
@@ -226,6 +228,17 @@ function(spfft_apply_warnings target)
       target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Wpedantic>)
     elseif(MSVC)
       target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C>:/W4>)
+    endif()
+  endif()
+
+  if(CMAKE_Fortran_COMPILER_LOADED)
+    set(_fortran_std f2018)
+    if(ARGC GREATER 1)
+      set(_fortran_std "${ARGV1}")
+    endif()
+    if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+      target_compile_options(${target} PRIVATE
+        $<$<COMPILE_LANGUAGE:Fortran>:-std=${_fortran_std} -Wall -Wextra -Wpedantic>)
     endif()
   endif()
 
@@ -337,6 +350,11 @@ configure_file(
 )
 
 add_subdirectory(src)
+
+if(SPFFT_FORTRAN)
+  enable_language(Fortran)
+  add_subdirectory(fortran)
+endif()
 
 if(SPFFT_BUILD_TESTS)
   enable_language(C)

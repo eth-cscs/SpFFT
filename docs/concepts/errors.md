@@ -46,6 +46,18 @@ the detailed message of the last failed call on the calling thread:
 
 C functions never throw; exceptions are converted to error codes at the API boundary.
 
+## Fortran: optional error codes
+
+Procedures of the Fortran API have an optional last argument `ierr` for the error code. Without it,
+an error is printed and stops the program:
+
+```{literalinclude} ../../examples/fortran_c2c_local.f90
+:language: fortran
+:start-after: "! [create-plan]"
+:end-before: "! [create-plan]"
+:dedent: 2
+```
+
 ## Distributed plans
 
 If creating a distributed plan or executing one of its transforms fails on one rank, it fails on

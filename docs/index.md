@@ -10,7 +10,7 @@ electronic-structure codes.
 - Runs on CPUs (built-in SIMD FFT kernels via Google Highway, OpenMP) and GPUs (CUDA and ROCm,
   with FFT kernels that work on the sparse data directly).
 - Distributed over MPI: the frequencies are split into z-columns and the space grid into z-slabs.
-- C++20 API and a C API, with the same features.
+- C++20, C and Fortran APIs, with the same features.
 
 ```cpp
 #include <spfft/spfft.hpp>
@@ -63,6 +63,7 @@ concepts/errors
 examples/c2c_local
 examples/r2c_local
 examples/c_api
+examples/fortran
 examples/mpi
 examples/allocator
 ```
@@ -73,5 +74,6 @@ examples/allocator
 
 api/cpp
 api/c
+api/fortran
 migration-v1
 ```

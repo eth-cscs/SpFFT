@@ -1,0 +1,11 @@
+prefix=@SPFFT_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@SPFFT_PC_LIBDIR@
+includedir=@SPFFT_PC_INCLUDEDIR@
+
+Name: SpFFT Fortran
+Description: Fortran interface of SpFFT
+Version: @PROJECT_VERSION@
+Requires: spfft = @PROJECT_VERSION@
+Libs: -L${libdir} -lspfft_fortran
+Cflags: -I${includedir}/spfft/fortran

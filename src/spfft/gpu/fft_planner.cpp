@@ -102,7 +102,28 @@ int padded_length(int p, int radix, Orders orders) {
   return best;
 }
 
-Algorithm plan_length(int n, bool multi, int padded, Orders orders) {
+// Policy::convolution: Rader if the policy covers the prime factor, unsplit Bluestein otherwise.
+Algorithm plan_convolution(int n, int padded, const Profile& profile) {
+  const int p = Factors(n).remainder;
+  const Factors inner(p - 1);
+  const int widest = std::max(inner.radix[0], 7);
+  if (inner.remainder == 1 && widest <= profile.policy.convolution.max_rader_prime) {
+    if (const int g = primitive_root(p)) return {n - n / p, n / p, g};
+  }
+  if (!profile.paddings.empty() && padded >= profile.paddings.front()) {
+    for (int m : profile.paddings) {
+      if (m >= 2 * n - 1) return {m};
+    }
+  }
+  return {padded};
+}
+
+Algorithm plan_length(int n, bool multi, int padded, const Profile& profile) {
+  const Orders orders = profile.orders;
+  if (padded != n && !multi && padded <= gpu_fft::max_convolution_tile &&
+      profile.policy.convolution.max_rader_prime) {
+    return plan_convolution(n, padded, profile);
+  }
   // Keep the original padding for short lines and for the multi-block kernels.
   if (padded == n || multi || n < 64) return {padded};
   if (padded > gpu_fft::max_convolution_tile) {
@@ -323,7 +344,7 @@ Selection select_pass(const DeviceLimits& dev, const PassRequest& q, const Profi
   const int n = packed ? half : q.n;
   const int padded = fft_length(n);
   bool multi = !fits(padded, padded == n) || rule.method == Method::Multi;
-  auto a = plan_length(n, multi, padded, profile.orders);
+  auto a = plan_length(n, multi, padded, profile);
   if (rule.method == Method::Bluestein) {
     const int d = rule.split;
     require(d > 0 && d <= max_outer_butterfly && n % d == 0);

@@ -176,6 +176,32 @@ struct WideLastPolicy {
   int max_length = 0;
 };
 
+// Direct FFTs, Rader and Bluestein tiles of a single block: as few stages as possible with nearly
+// equal radices, and one thread per butterfly of the smallest radix, so that every stage runs at
+// once. The widest radices go in the middle. See balanced_geometry() for the details.
+struct BalancedPolicy {
+  int max_radix = 0;  // 0 disables
+  // Bound for lengths that need two radices of 2 or 3 otherwise, and next to a radix of 11 or 13.
+  int max_merged_radix = 0;
+  int min_length = 0;
+  int max_length = 0;     // of the tile
+  int max_x_threads = 0;  // threads per line in x passes
+  // Direct x passes up to this length get one thread per butterfly of the second smallest radix.
+  int max_short_x_length = 0;
+  // Row width of a block in y and z, less if the device does not fit it.
+  int row_bytes = 128;
+  // Upper bound of the rows in Bluestein tiles and in backward z passes with two radices, the wider
+  // one 17 or more. More rows were slower in FP32.
+  int narrow_rows = 8;
+};
+
+// Choice between Rader and Bluestein for lengths with a prime factor P above 31.
+struct ConvolutionPolicy {
+  // Use Rader if P - 1 has no prime factor above this one, and unsplit Bluestein otherwise.
+  // 0 selects the planner's work estimates.
+  int max_rader_prime = 0;
+};
+
 // Hardware and heuristic policy for one architecture profile. Every knob is explicit data so
 // profiles can specialize behavior without affecting other architectures.
 struct Policy {
@@ -188,6 +214,8 @@ struct Policy {
   CompactWidePolicy compact_wide{};
   TwoStagePolicy two_stage{};
   WideLastPolicy wide_last{};
+  BalancedPolicy balanced{};
+  ConvolutionPolicy convolution{};
   // Direct FFTs with a radix of 11 or more: round the lines per block down to whole warps. A
   // partial last warp takes the registers and shared memory of a full one.
   bool whole_warps = false;
@@ -362,6 +390,9 @@ struct Profile {
   // Orders measured on direct FFTs only. They do not apply to convolution tiles or to the
   // planner's cost estimates, and take precedence over orders.
   std::span<const RadixOrder> direct_orders{};
+  // Bluestein lengths for Policy::convolution in ascending order. The shortest sufficient one is
+  // used, or the shortest 7-smooth length below the first entry and above the last one.
+  std::span<const int> paddings{};
 };
 
 enum class Vendor { Cuda, Rocm };

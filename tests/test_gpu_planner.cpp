@@ -58,7 +58,7 @@ TEST(GpuPlanner, ArchitectureAndBackendFallback) {
   EXPECT_NE(select_pass(unknown, q).algorithm.length, 729);
   q.forward = false;
   EXPECT_EQ(select_pass(cuda, q), select_pass(unknown, q));
-  // The MI300A radix orders belong to the gfx942 profile.
+  // The balanced radices belong to the gfx942 profile.
   q.n = 270;
   auto mi250 = amd;
   mi250.target = "gfx90a";
@@ -99,7 +99,11 @@ TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 16);
   device.multiprocessors = 8;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 12);
-  device = amd;
+  // The balanced policy of the gfx942 profile already starts with many threads.
+  EXPECT_EQ(select_pass(amd, q).stages.front().params.threads, 24);
+  auto generic_amd = amd;
+  generic_amd.target = "gfx90a";
+  device = generic_amd;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 48);
   device.multiprocessors = 57;
   EXPECT_EQ(select_pass(device, q).stages.front().params.threads, 16);
@@ -108,13 +112,13 @@ TEST(GpuPlanner, FewLineThreadsScaleWithDevice) {
 
   const PassRequest z32{2, 32, 16, 197, 64, 0, false, false};
   EXPECT_EQ(select_pass(generic, z32).stages.front().params.threads, 4);
-  EXPECT_EQ(select_pass(amd, z32).stages.front().params.threads, 8);
+  EXPECT_EQ(select_pass(generic_amd, z32).stages.front().params.threads, 8);
 
   PassRequest y{1, 32, 16, 17, 64, 0, false, false};
   EXPECT_EQ(select_pass(generic, y).stages.front().params.threads, 4);
-  EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 8);
+  EXPECT_EQ(select_pass(generic_amd, y).stages.front().params.threads, 8);
   y.lines = 41;
-  EXPECT_EQ(select_pass(amd, y).stages.front().params.threads, 4);
+  EXPECT_EQ(select_pass(generic_amd, y).stages.front().params.threads, 4);
 
   // AMD y-pass few-line options exceeding the fixed thread budget (320) are omitted from the
   // catalog and never selected.
@@ -347,6 +351,57 @@ TEST(GpuPlanner, DirectPolicies) {
   EXPECT_GT(params(0, 13, false, true, generic).batch, 16);
 }
 
+// The gfx942 policies: balanced radices, and the choice between Rader and Bluestein.
+TEST(GpuPlanner, BalancedPolicies) {
+  using Order = std::vector<int>;
+  const auto list = [](const Radices& r) { return Order(r.begin(), r.end()); };
+  EXPECT_EQ(list(balanced_radices(512, 8)), (Order{8, 8, 8}));
+  EXPECT_EQ(list(balanced_radices(120, 8)), (Order{4, 5, 6}));
+  EXPECT_EQ(list(balanced_radices(810, 10)), (Order{9, 9, 10}));
+  EXPECT_EQ(list(balanced_radices(494, 10)), (Order{2, 13, 19}));
+  for (int n = 2; n <= 2048; ++n) {
+    if (Factors(n).remainder != 1) continue;
+    int product = 1;
+    for (int r : balanced_radices(n, 8)) product *= r;
+    ASSERT_EQ(product, n);
+  }
+
+  const auto params = [](int axis, int n, int bytes, bool forward) {
+    return select_pass(amd, PassRequest{axis, n, bytes, 100000, 1, 0, false, forward})
+        .stages.front()
+        .params;
+  };
+  const auto order = [](const Parameters& p) {
+    return Order(p.order.radix, p.order.radix + p.order.count);
+  };
+  // The wider of two radices comes first in forward y and z, and last in forward complex x.
+  EXPECT_EQ(order(params(1, 48, 16, true)), (Order{8, 6}));
+  EXPECT_EQ(order(params(1, 48, 16, false)), (Order{6, 8}));
+  EXPECT_EQ(order(params(0, 48, 16, true)), (Order{6, 8}));
+  EXPECT_EQ(order(params(0, 48, 16, false)), (Order{8, 6}));
+  // Rows of 128 bytes in y and z, with one thread per butterfly of the smallest radix.
+  const auto y = params(1, 120, 16, true);
+  EXPECT_EQ(order(y), (Order{4, 6, 5}));
+  EXPECT_EQ(y.threads, 30);
+  EXPECT_EQ(y.batch, 8);
+  EXPECT_EQ(params(1, 120, 8, true).batch, 16);
+
+  // Few lines raise the thread count, and the rows per block follow from it.
+  const auto few = select_pass(amd, PassRequest{2, 62, 16, 99, 64, 0, false, true});
+  EXPECT_EQ(few.stages.front().params.threads, 31);
+  EXPECT_EQ(few.stages.front().params.batch, 8);
+
+  // Rader if the prime factors of P - 1 are small enough, Bluestein with a listed length otherwise.
+  const auto algorithm = [](const DeviceLimits& dev, int n) {
+    return select_pass(dev, PassRequest{1, n, 16, 100000, 1, 0, false, true}).algorithm;
+  };
+  EXPECT_EQ(algorithm(amd, 157).length, 156);  // 156 = 12 x 13
+  EXPECT_NE(algorithm(amd, 157).generator, 0);
+  EXPECT_EQ(algorithm(amd, 167), (Algorithm{336}));  // 166 = 2 x 83
+  EXPECT_EQ(algorithm(amd, 47), (Algorithm{96}));    // below the first listed length
+  for (int m : resolve_profile(amd).paddings) EXPECT_EQ(Factors(m).remainder, 1) << m;
+}
+
 // The parameter entry from docs/concepts/gpu-tuning.md.
 TEST(GpuPlanner, ParameterEntry) {
   const ParameterEntry table[] = {{{.n = 270, .axis = 0, .bytes = 16, .forward = 1, .real = 0},
@@ -404,8 +459,8 @@ TEST(GpuPlanner, ResourceLimits) {
             const PassRequest q{axis, n, bytes, 257, 1, 0, false, forward};
             auto s = select_pass(dev, q);
             EXPECT_EQ(s.multi, s.stages.size() > 1);
-            // The planner's own choice, where no profile rule overrides it.
-            if (n == 94 && algorithm_rule(dev, q).method == Method::Automatic) {
+            // The planner's own choice, where no profile rule or policy overrides it.
+            if (n == 94 && !dev.amd && algorithm_rule(dev, q).method == Method::Automatic) {
               EXPECT_EQ(s.algorithm.length, 216);
             }
             if (n == 262 && bytes == 16 && !dev.amd) {

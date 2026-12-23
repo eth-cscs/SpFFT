@@ -361,7 +361,8 @@ The planner separates generic formulas from self-contained architecture profiles
     budgets (about 90,000 threads on the 132 SMs of a GH200 for CUDA; about 64,000 threads on the
     228 CUs of an MI300A for ROCm z passes, plus a 320-thread fixed budget for ROCm y passes).
     The knobs for direct FFTs (`compact_wide`, `two_stage`, `wide_last`, `whole_warps` and
-    `max_single_radix_x_batch`) are off by default.
+    `max_single_radix_x_batch`), the `balanced` geometry of single-block tiles and the
+    `convolution` choice between Rader and Bluestein are off by default.
   - Architecture profiles (`sm_90.hpp`, `gfx942.hpp`) inherit their backend default `Policy` (and
     may override any policy knob without affecting other architectures) and add measured algorithm
     rules, parameter rules and radix orders.
@@ -425,13 +426,10 @@ radix orders instead. A profile has two tables:
   favor a different order. Lengths in this table do not use the `two_stage` policy. The `sm_90`
   profile lists three that are faster in three stages.
 - `orders` apply everywhere, including convolution tiles and the planner's cost estimates
-  for padding. The `gfx942` profile uses this table for three lengths:
+  for padding.
 
-```{literalinclude} ../../src/spfft/gpu/tuning/profiles/gfx942.hpp
-:language: cpp
-:start-at: inline constexpr RadixOrder kGfx942Orders
-:end-before: inline constexpr Profile gfx942
-```
+A third table, `paddings`, lists the Bluestein lengths for the `convolution` policy. The planner
+takes the shortest one that is long enough.
 
 ### Replace entries with a policy
 
@@ -445,6 +443,21 @@ lengths that nobody tuned. In the `sm_90` profile, four knobs and 32 remaining e
 :end-before: inline constexpr Profile sm_90
 ```
 
+In the `gfx942` profile, two knobs and six remaining entries replaced about 2,300 entries for
+lengths 16-1024:
+
+```{literalinclude} ../../src/spfft/gpu/tuning/profiles/gfx942.hpp
+:language: cpp
+:start-at: inline constexpr int kGfx942Paddings
+:end-before: inline constexpr Profile gfx942
+```
+
+- `balanced` factors a length into as few and as equal radices as possible. A line gets one thread
+  per butterfly of the smallest radix, or of the second smallest if a block would not fit
+  otherwise. Blocks hold a 128-byte row in y and z.
+- `convolution` uses Rader if `P - 1` has no prime factor above `max_rader_prime`, for the prime
+  factor `P` of the length. Otherwise it uses Bluestein with a length from `paddings`.
+
 To add or change a knob:
 
 1. Time the rule on every pass it would change, not only on the passes with entries. The winners
@@ -452,7 +465,7 @@ To add or change a knob:
 2. Split the results by axis, direction and transform kind before you average them. The two-stage
    rule was faster overall, but up to 30% slower in backward z passes of real transforms.
 3. Time lengths that did not take part in choosing the rule, and limit the rule to the range where
-   it holds.
+   it holds. Include passes with few lines, which may use another thread count.
 4. Build the profile with the rule and without the entries, then run `tune_select.py` on that
    build. Keep only the entries that still gain clearly.
 5. Compare the result with the old profile using `tune_ab.py`. Repeat the run if transforms with

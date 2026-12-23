@@ -228,6 +228,134 @@ constexpr bool apply_two_stage(Parameters& p, const PassRequest& q, int n, const
   return true;
 }
 
+// Extend `radices` by factors of n in [2, max_radix], in descending order. Keeps the best complete
+// list in `best`: the fewest factors, then the largest smallest one, then the smallest sum.
+constexpr void search_balanced(int n, int max_radix, Radices& radices, Radices& best) {
+  if (n == 1) {
+    const auto sum = [](const Radices& r) {
+      int total = 0;
+      for (int v : r) total += v;
+      return total;
+    };
+    const auto last = [](const Radices& r) { return r.values[r.count - 1]; };
+    if (best.empty() || radices.count < best.count ||
+        (radices.count == best.count &&
+         (last(radices) > last(best) ||
+          (last(radices) == last(best) && sum(radices) < sum(best))))) {
+      best = radices;
+    }
+    return;
+  }
+  if (!best.empty() && radices.count >= best.count) return;
+  for (int r = std::min(n, max_radix); r >= 2; --r) {
+    if (n % r) continue;
+    radices.push_back(r);
+    search_balanced(n / r, r, radices, best);
+    --radices.count;
+  }
+}
+
+// Radices of an FFT of length n in ascending order: every prime factor of 11 or more, and the rest
+// split into as few radices of at most max_radix as possible, as equal as possible.
+constexpr Radices balanced_radices(int n, int max_radix) {
+  Radices wide, narrow, current;
+  for (int r : {31, 29, 23, 19, 17, 13, 11}) {
+    for (; n % r == 0; n /= r) wide.push_back(r);
+  }
+  if (n > 1) search_balanced(n, max_radix, current, narrow);
+  Radices result;
+  for (int i = narrow.count; i-- > 0;) result.push_back(narrow.values[i]);
+  for (int i = wide.count; i-- > 0;) result.push_back(wide.values[i]);
+  return result;
+}
+
+// Radix order, threads per line and lines per block of Policy::balanced.
+struct BalancedGeometry {
+  Radices order;
+  int threads = 0, batch = 0;
+};
+
+// Parameters of a single-block tile of n values that holds `split` interleaved FFTs. length: of the
+// transform, equal to n for direct FFTs, longer for Rader and shorter for Bluestein. threads: per
+// line for a pass with few lines, or 0. Returns no threads if the policy does not cover the tile.
+constexpr BalancedGeometry balanced_geometry(const PassRequest& q, int n, int split, int length,
+                                             const Policy& policy, int threads = 0) {
+  const auto& rule = policy.balanced;
+  if (!rule.max_radix || n < rule.min_length || n > rule.max_length) return {};
+  const int inner = n / split;
+  const bool x = q.axis == 0, direct = n == length, rader = n < length;
+  // Passes that start with the widest radix. It needs no twiddles there, but backward y and z
+  // passes, real x aside, and forward complex x passes are faster if they end with it.
+  const bool wide_first = x ? q.real || !q.forward : q.forward;
+
+  Radices m = balanced_radices(inner, rule.max_radix);
+  if (m.count < 2) return {};
+  const int widest = m.values[m.count - 1];
+  if (widest >= 11 || (direct && n > policy.warp && m.values[1] < 4)) {
+    m = balanced_radices(inner, rule.max_merged_radix);
+  }
+
+  BalancedGeometry g;
+  int rows = std::max(1, rule.row_bytes / q.bytes);
+  if (n > length) rows = std::min(rows, rule.narrow_rows);
+  int x_threads = 128;  // per block
+  if (direct && widest >= 17) {
+    const int cofactor = n / widest;
+    x_threads = policy.warp;
+    if (cofactor <= 16) {
+      // Two stages, even if the cofactor is wider than the other radices.
+      g.order = wide_first ? Radices{widest, cofactor} : Radices{cofactor, widest};
+      g.threads = !x && !q.forward ? std::max(widest, cofactor)
+                                   : std::max(cofactor, n / std::max(cofactor, 8));
+      if (threads) g.threads = threads;
+      if (q.axis == 2 && !q.forward) {
+        rows = std::min(rows, rule.narrow_rows);
+      } else if (q.forward) {
+        // Few threads leave room for more rows.
+        rows = std::max(rows, std::min(256 / g.threads, 32 * 1024 / (n * q.bytes)));
+      }
+    } else {
+      // The butterflies of a wide radix set the register count of all threads. Few lines of many
+      // threads were slower in real forward x and, from radix 23, in FP32 z passes.
+      if (m.count != 3 || (x && q.real && q.forward)) return {};
+      if (widest >= 23 && q.axis == 2 && q.bytes == 8) return {};
+      const int a = m.values[0], b = m.values[1];
+      g.order = widest >= 23 ? Radices{b, a, widest} : Radices{b, widest, a};
+      g.threads = n / b;
+    }
+  } else if (m.count == 2) {
+    g.order = wide_first ? Radices{m.values[1], m.values[0]} : m;
+    g.threads = n / m.values[0];
+  } else {
+    // One thread per butterfly of the smallest radix, unless a block then holds less than a cache
+    // line per row. The next radix takes its place in that case, and for Rader and short x passes.
+    const int tile = rader ? n + 2 * split : n;
+    const int full = std::max(1, std::min(rows, 64 * 1024 / (tile * q.bytes)));
+    const auto fits = [&](int count) {
+      return x ? count <= rule.max_x_threads : count * full <= 1024;
+    };
+    const bool second =
+        !fits(n / m.values[0]) || rader || (direct && x && n <= rule.max_short_x_length);
+    if (second) {
+      g.order = {m.values[1], m.values[0]};
+      for (int i = m.count; i-- > (m.count > 3 ? 3 : 2);) g.order.push_back(m.values[i]);
+      if (m.count > 3) g.order.push_back(m.values[2]);
+    } else {
+      g.order = {m.values[0]};
+      for (int i = m.count; i-- > 2;) g.order.push_back(m.values[i]);
+      g.order.push_back(m.values[1]);
+    }
+    g.threads = n / m.values[second ? 1 : 0];
+  }
+  if (threads) g.threads = threads;
+  if (g.threads > 1024) return {};
+  const int tile = rader ? n + 2 * split : n;
+  g.batch = std::min({x ? std::max(1, x_threads / g.threads) : rows, 1024 / g.threads,
+                      64 * 1024 / (tile * q.bytes)});
+  if (g.batch < 1) return {};
+  return g;
+}
+
 // Baseline parameters of a single-block stage: tile length n, split radix, and logical transform
 // length. packed: see Geometry. threads: threads per line for a pass with few lines, or 0.
 constexpr Parameters defaults(const PassRequest& q, int n, int radix, int length,
@@ -239,6 +367,15 @@ constexpr Parameters defaults(const PassRequest& q, int n, int radix, int length
       radix == 1 && n == length ? profile.direct_orders : std::span<const RadixOrder>{};
   Parameters p{g.threads, g.batch, line_stride(n, bytes, profile.policy, profile.orders, direct),
                Factors(n / radix, profile.orders, direct), Factors(radix, profile.orders)};
+  if (const auto balanced = balanced_geometry(q, n, radix, length, profile.policy, threads);
+      balanced.threads) {
+    const RadixOrder order[] = {{n / radix, balanced.order}};
+    p.threads = balanced.threads;
+    p.batch = balanced.batch;
+    p.order = Factors(n / radix, order);
+    p.stride = line_stride(n, bytes, profile.policy, order);
+    return p;
+  }
   if (radix != 1 || n != length) return p;
   const bool real_x = q.real && axis == 0;
   if (!threads && apply_two_stage(p, q, n, profile)) return p;

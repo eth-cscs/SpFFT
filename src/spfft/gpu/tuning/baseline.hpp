@@ -326,6 +326,10 @@ constexpr BalancedGeometry balanced_geometry(const PassRequest& q, int n, int sp
   } else if (m.count == 2) {
     g.order = wide_first ? Radices{m.values[1], m.values[0]} : m;
     g.threads = n / m.values[0];
+    if (rader && widest < 11 && n <= rule.max_short_rader_length) {
+      // More threads than butterflies spread the loads, stores and spectrum products.
+      g.threads *= n <= policy.warp ? 3 : x ? 1 : 2;
+    }
   } else {
     // One thread per butterfly of the smallest radix, unless a block then holds less than a cache
     // line per row. The next radix takes its place in that case, and for Rader and short x passes.
@@ -336,6 +340,13 @@ constexpr BalancedGeometry balanced_geometry(const PassRequest& q, int n, int sp
     };
     const bool second =
         !fits(n / m.values[0]) || rader || (direct && x && n <= rule.max_short_x_length);
+    // Rader tiles keep the order of the second smallest radix, but short ones and those of a prime
+    // length run faster with the threads of the smallest, unless that is a large step.
+    const bool small_step = 2 * m.values[1] <= 3 * m.values[0];
+    const bool more_threads =
+        rader && widest < 11 && m.count == 3 && fits(n / m.values[0]) &&
+        rule.max_short_rader_length > 0 &&
+        (n <= rule.max_short_rader_length ? !x || small_step : split == 1 && small_step);
     if (second) {
       g.order = {m.values[1], m.values[0]};
       for (int i = m.count; i-- > (m.count > 3 ? 3 : 2);) g.order.push_back(m.values[i]);
@@ -345,13 +356,17 @@ constexpr BalancedGeometry balanced_geometry(const PassRequest& q, int n, int sp
       for (int i = m.count; i-- > 2;) g.order.push_back(m.values[i]);
       g.order.push_back(m.values[1]);
     }
-    g.threads = n / m.values[second ? 1 : 0];
+    g.threads = n / m.values[second && !more_threads ? 1 : 0];
   }
   if (threads) g.threads = threads;
   if (g.threads > 1024) return {};
   const int tile = rader ? n + 2 * split : n;
-  g.batch = std::min({x ? std::max(1, x_threads / g.threads) : rows, 1024 / g.threads,
-                      64 * 1024 / (tile * q.bytes)});
+  int block_threads = 1024;
+  if (q.bytes == 16 && widest >= 23) {
+    block_threads = widest >= 29 ? rule.max_radix29_block_threads : rule.max_radix23_block_threads;
+  }
+  g.batch = std::min({x ? std::max(1, x_threads / g.threads) : rows,
+                      std::max(1, block_threads / g.threads), 64 * 1024 / (tile * q.bytes)});
   if (g.batch < 1) return {};
   return g;
 }

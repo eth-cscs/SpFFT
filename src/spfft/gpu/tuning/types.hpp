@@ -193,6 +193,14 @@ struct BalancedPolicy {
   // Upper bound of the rows in Bluestein tiles and in backward z passes with two radices, the wider
   // one 17 or more. More rows were slower in FP32.
   int narrow_rows = 8;
+  // Rader tiles without radices of 11 or more get more threads up to this length: a multiple of the
+  // butterflies with two stages, one per butterfly of the smallest radix with three. 0 disables.
+  int max_short_rader_length = 0;
+  // Upper bounds of the threads per block of FP64 tiles with a radix of 23, and of 29 or 31. The
+  // registers of a compute unit are shared by the wavefronts of a block: with more threads, these
+  // butterflies no longer fit into their share and spill to memory.
+  int max_radix23_block_threads = 1024;
+  int max_radix29_block_threads = 1024;
 };
 
 // Choice between Rader and Bluestein for lengths with a prime factor P above 31.

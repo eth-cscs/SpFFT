@@ -386,6 +386,34 @@ TEST(GpuPlanner, BalancedPolicies) {
   EXPECT_EQ(y.batch, 8);
   EXPECT_EQ(params(1, 120, 8, true).batch, 16);
 
+  // FP64 tiles with a radix of 23 or more limit the threads per block to avoid register spills.
+  for (const auto& [n, limit] : {std::pair{575, 768}, std::pair{580, 512}, std::pair{775, 512}}) {
+    for (int axis : {1, 2}) {
+      for (bool forward : {false, true}) {
+        const auto p = params(axis, n, 16, forward);
+        EXPECT_LE(p.threads * p.batch, limit) << n;
+        EXPECT_GT(p.threads * (p.batch + 1), limit) << n;
+        if (axis == 1) {  // no limit in FP32
+          const auto f = params(axis, n, 8, forward);
+          EXPECT_GT(f.threads * f.batch, limit) << n;
+        }
+      }
+    }
+  }
+
+  // Short Rader tiles use more threads than one per butterfly of their order.
+  EXPECT_EQ(params(2, 37, 16, true).threads, 18);  // 36 = 6 x 6
+  EXPECT_EQ(params(2, 37, 16, true).batch, 8);
+  EXPECT_EQ(params(0, 41, 16, false).threads, 24);  // 40 = 5 x 8
+  EXPECT_EQ(params(1, 74, 8, true).threads, 24);    // two subtransforms of 36, not in x
+  EXPECT_EQ(params(0, 74, 8, true).threads, 12);
+  EXPECT_EQ(params(0, 61, 16, true).threads, 20);  // 60 = 3 x 4 x 5
+  EXPECT_EQ(params(1, 71, 16, true).threads, 35);  // 70 = 2 x 5 x 7, not in x
+  EXPECT_EQ(params(0, 71, 16, true).threads, 14);
+  EXPECT_EQ(params(1, 193, 16, true).threads, 48);  // 192 = 4 x 6 x 8
+  EXPECT_EQ(params(1, 386, 16, true).threads, 64);  // two subtransforms of 192
+  EXPECT_EQ(params(1, 197, 16, true).threads, 28);  // 196 = 4 x 7 x 7, a larger step
+
   // Few lines raise the thread count, and the rows per block follow from it.
   const auto few = select_pass(amd, PassRequest{2, 62, 16, 99, 64, 0, false, true});
   EXPECT_EQ(few.stages.front().params.threads, 31);

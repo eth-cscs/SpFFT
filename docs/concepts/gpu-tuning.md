@@ -443,7 +443,7 @@ lengths that nobody tuned. In the `sm_90` profile, four knobs and 32 remaining e
 :end-before: inline constexpr Profile sm_90
 ```
 
-In the `gfx942` profile, two knobs and six remaining entries replaced about 2,300 entries for
+In the `gfx942` profile, two knobs and 28 remaining entries replaced about 2,300 entries for
 lengths 16-1024:
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles/gfx942.hpp
@@ -454,7 +454,10 @@ lengths 16-1024:
 
 - `balanced` factors a length into as few and as equal radices as possible. A line gets one thread
   per butterfly of the smallest radix, or of the second smallest if a block would not fit
-  otherwise. Blocks hold a 128-byte row in y and z.
+  otherwise. Blocks hold a 128-byte row in y and z. Short Rader tiles get more threads
+  (`max_short_rader_length`). FP64 blocks with a radix of 23 or more hold fewer rows if their
+  threads would spill registers otherwise (`max_radix23_block_threads` and
+  `max_radix29_block_threads`).
 - `convolution` uses Rader if `P - 1` has no prime factor above `max_rader_prime`, for the prime
   factor `P` of the length. Otherwise it uses Bluestein with a length from `paddings`.
 

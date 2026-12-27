@@ -109,7 +109,7 @@ html_title = f"SpFFT {release}"
 html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 html_theme_options = {
-    "source_repository": "https://github.com/AdhocMan/spfftv3",
+    "source_repository": "https://github.com/eth-cscs/SpFFT",
     "source_branch": "main",
     "source_directory": "docs/",
 }

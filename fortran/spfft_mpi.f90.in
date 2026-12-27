@@ -15,21 +15,23 @@ module spfft_mpi
   public :: spfft_mpi_comm_create
   public :: spfft_mpi_comm_native_handle
 
-  ! MPI_Fint is the C type of a default integer.
+  ! Interoperable C kind matching sizeof(MPI_Fint) detected at configure time.
+  integer, parameter :: c_mpi_fint = @SPFFT_MPI_FINT_KIND@
+
   interface
     function c_comm_create(comm, mpi_comm) bind(C, name='spfft_mpi_comm_create_fortran') &
       result(err)
-      import :: c_int, c_ptr
+      import :: c_int, c_mpi_fint, c_ptr
       type(c_ptr), intent(out) :: comm
-      integer, value :: mpi_comm
+      integer(c_mpi_fint), value :: mpi_comm
       integer(c_int) :: err
     end function
 
     function c_comm_native_handle(comm, mpi_comm) &
       bind(C, name='spfft_mpi_comm_native_handle_fortran') result(err)
-      import :: c_int, c_ptr
+      import :: c_int, c_mpi_fint, c_ptr
       type(c_ptr), value :: comm
-      integer, intent(inout) :: mpi_comm
+      integer(c_mpi_fint), intent(inout) :: mpi_comm
       integer(c_int) :: err
     end function
   end interface
@@ -49,7 +51,7 @@ contains
     integer(c_int) :: status
 
     call comm%destroy()
-    status = c_comm_create(handle, mpi_comm)
+    status = c_comm_create(handle, int(mpi_comm, c_mpi_fint))
     if (c_associated(handle)) call comm%adopt_c_handle(handle)
     call spfft_check_status(status, 'spfft_mpi_comm_create', ierr)
   end subroutine
@@ -59,10 +61,13 @@ contains
     type(spfft_comm), intent(in) :: comm
     integer, intent(out) :: mpi_comm
     integer(c_int), intent(out), optional :: ierr
+    integer(c_mpi_fint) :: raw_comm
+    integer(c_int) :: status
 
-    mpi_comm = 0
-    call spfft_check_status(c_comm_native_handle(comm%c_handle(), mpi_comm), &
-                            'spfft_mpi_comm_native_handle', ierr)
+    raw_comm = 0_c_mpi_fint
+    status = c_comm_native_handle(comm%c_handle(), raw_comm)
+    mpi_comm = int(raw_comm)
+    call spfft_check_status(status, 'spfft_mpi_comm_native_handle', ierr)
   end subroutine
 
 end module

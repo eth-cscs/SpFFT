@@ -50,7 +50,9 @@ def main():
 
     bindings = {}  # interface by C function name
     constants = {}
-    for path in sorted((ROOT / "fortran").glob("*.f90")):
+    for path in sorted(
+        p for p in (ROOT / "fortran").iterdir() if p.name.endswith((".f90", ".f90.in"))
+    ):
         text = re.sub(r"&\s*\n\s*", "", path.read_text())  # join continued lines
         for interface, name in re.findall(
             r"^\s*(procedure\(\w+\)|function|subroutine)[^\n!]*bind\(C, name='(\w+)'\)",

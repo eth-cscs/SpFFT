@@ -4,7 +4,28 @@
 
 set(_spfft_fortran_sources spfft_errors.f90 spfft.f90)
 if(SPFFT_MPI)
-  list(APPEND _spfft_fortran_sources spfft_mpi.f90)
+  include(CMakePushCheckState)
+  include(CheckTypeSize)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_LIBRARIES MPI::MPI_CXX)
+  set(CMAKE_EXTRA_INCLUDE_FILES "mpi.h")
+  check_type_size("MPI_Fint" SPFFT_SIZEOF_MPI_FINT LANGUAGE CXX)
+  cmake_pop_check_state()
+  if(SPFFT_SIZEOF_MPI_FINT EQUAL 4)
+    set(SPFFT_MPI_FINT_KIND "c_int32_t")
+  elseif(SPFFT_SIZEOF_MPI_FINT EQUAL 8)
+    set(SPFFT_MPI_FINT_KIND "c_int64_t")
+  elseif(SPFFT_SIZEOF_MPI_FINT EQUAL 2)
+    set(SPFFT_MPI_FINT_KIND "c_int16_t")
+  else()
+    message(FATAL_ERROR "Unsupported sizeof(MPI_Fint) = '${SPFFT_SIZEOF_MPI_FINT}'")
+  endif()
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/spfft_mpi.f90.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/spfft_mpi.f90"
+    @ONLY
+  )
+  list(APPEND _spfft_fortran_sources "${CMAKE_CURRENT_BINARY_DIR}/spfft_mpi.f90")
 endif()
 if(SPFFT_GPU)
   list(APPEND _spfft_fortran_sources spfft_gpu.f90)
@@ -39,11 +60,6 @@ target_include_directories(spfft_fortran
 # The modules must stay valid Fortran 2008. The tests and examples use the default f2018, as gfortran
 # warns about local variables of finalizable types with -std=f2008.
 spfft_apply_warnings(spfft_fortran f2008)
-if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-  # The C type MPI_Fint is defined as a default integer, which gfortran reports as possibly not
-  # interoperable.
-  set_source_files_properties(spfft_mpi.f90 PROPERTIES COMPILE_OPTIONS "-Wno-c-binding-type")
-endif()
 
 if(SPFFT_INSTALL)
   install(TARGETS spfft_fortran

@@ -1496,6 +1496,12 @@ TEST(GpuThreadSafety, PlanUsedOnFreshThreads) {
     // Warm up the plan's scratch on this thread.
     plan->backward(d_sparse.data(), d_space.data());
     ASSERT_EQ(TEST_GPU_PREFIX(DeviceSynchronize)(), TEST_GPU_PREFIX(Success));
+    // Clear the destination buffer so a skipped transform on the fresh thread cannot pass.
+    if (pu_dense) {
+      d_sparse.upload(std::vector<std::complex<double>>(sparse.size()));
+    } else {
+      d_space.upload(std::vector<std::complex<double>>(plan->dense_buffer_size()));
+    }
 
     std::string error;
     std::thread([&] {
@@ -1513,9 +1519,15 @@ TEST(GpuThreadSafety, PlanUsedOnFreshThreads) {
       }
     }).join();
     EXPECT_EQ(error, "");
-    EXPECT_LT(
-        test_util::rel_l2_error_complex(d_sparse.download().data(), sparse.data(), sparse.size()),
-        1e-11);
+    if (pu_dense) {
+      EXPECT_LT(
+          test_util::rel_l2_error_complex(d_sparse.download().data(), sparse.data(), sparse.size()),
+          1e-11);
+    } else {
+      const auto ref = test_util::ref_backward_c2c<double>(16, 16, 16, idx, sparse.data());
+      EXPECT_LT(test_util::rel_l2_error_complex(d_space.download().data(), ref.data(), ref.size()),
+                1e-11);
+    }
 
     std::thread([&] { plan.reset(); }).join();
     EXPECT_EQ(TEST_GPU_PREFIX(GetLastError)(), TEST_GPU_PREFIX(Success));

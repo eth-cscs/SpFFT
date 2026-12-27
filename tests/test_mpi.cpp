@@ -357,6 +357,9 @@ TYPED_TEST(MpiTransformTest, C2CDistributed) {
   verify_mpi_c2c<TypeParam>(comm, 2, 13, 11, 9, 0.7, 3, 3, 3);   // random sticks, skewed z
   verify_mpi_c2c<TypeParam>(comm, 1, 10, 9, 12, 1.5, 3, 2, 2);   // random sticks, z on last rank
   verify_mpi_c2c<TypeParam>(comm, 2, 7, 6, 5, 0.9, 1, 2, 1);     // sticks on 0, z on last rank
+  // Pure and split Bluestein lengths across all three axes.
+  verify_mpi_c2c<TypeParam>(comm, 2, 46, 23, 29, 0.35, 0, 0, 2);
+  verify_mpi_c2c<TypeParam>(comm, 1, 29, 46, 23, 0.35, 3, 3, 2);
 }
 
 TYPED_TEST(MpiTransformTest, R2CDistributed) {
@@ -372,6 +375,9 @@ TYPED_TEST(MpiTransformTest, R2CDistributed) {
   verify_mpi_r2c<TypeParam>(comm, 2, 13, 11, 9, 0.7, true, 3, 3, 3);    // random sticks, skewed z
   verify_mpi_r2c<TypeParam>(comm, 1, 10, 9, 12, 1.5, false, 3, 2, 2);   // z on last rank
   verify_mpi_r2c<TypeParam>(comm, 2, 7, 6, 5, 0.9, true, 1, 2, 1);      // sticks on 0, z on last
+  // Pure and split Bluestein lengths across all three axes (even and odd dim_x).
+  verify_mpi_r2c<TypeParam>(comm, 2, 46, 23, 29, 0.35, true, 0, 0, 2);
+  verify_mpi_r2c<TypeParam>(comm, 1, 29, 46, 23, 0.35, true, 3, 3, 2);
 }
 
 // RAII wrapper of an MPI communicator created with MPI_Comm_split.

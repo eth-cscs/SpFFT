@@ -462,6 +462,22 @@ TYPED_TEST(LocalTransformTest, C2CSpheresAndUnalignedBuffers) {
                              test_util::make_c2c_sphere_indices(64, 64, 64, 0.5, true, true), 4);
 }
 
+TYPED_TEST(LocalTransformTest, C2CBluesteinAndLargeRadices) {
+  // Pure Bluestein (primes > 19) on all three axes.
+  verify_c2c_case<TypeParam>(
+      2, 23, 29, 31, test_util::make_c2c_sphere_indices(23, 29, 31, 0.35, true, true), 4, 1);
+  // Split Bluestein (smooth factor * prime > 19) on all three axes (even and odd dim_x).
+  verify_c2c_case<TypeParam>(
+      2, 46, 69, 58, test_util::make_c2c_sphere_indices(46, 69, 58, 0.25, true, true), 4, 1);
+  verify_c2c_case<TypeParam>(
+      2, 69, 46, 37, test_util::make_c2c_sphere_indices(69, 46, 37, 0.25, false, true), 3, 3);
+  // Multi-stage Stockham with large prime butterflies (11, 13, 17, 19).
+  verify_c2c_case<TypeParam>(
+      2, 22, 26, 34, test_util::make_c2c_sphere_indices(22, 26, 34, 0.35, true, true), 4, 1);
+  verify_c2c_case<TypeParam>(
+      2, 38, 33, 39, test_util::make_c2c_sphere_indices(38, 33, 39, 0.3, false, true), 4, 2);
+}
+
 TYPED_TEST(LocalTransformTest, C2CMixedCenteredAndStandardAxes) {
   std::vector<spfft::IntType> mixed = {0, -2, 5, 1, 2, 0, 3, -1, 6};
   verify_c2c_case<TypeParam>(2, 8, 8, 8, mixed, 2);
@@ -487,6 +503,153 @@ TYPED_TEST(LocalTransformTest, R2CSpheresAndSymmetryModes) {
   verify_r2c_case<TypeParam>(1, 32, 32, 32, 0.5, true, true, false, true, 8);
   verify_r2c_case<TypeParam>(2, 45, 36, 48, 0.4, true, true, false, true, 4);
   verify_r2c_case<TypeParam>(1, 64, 64, 64, 0.5, true, true, false, true, 4);
+}
+
+TYPED_TEST(LocalTransformTest, R2CBluesteinAndLargeRadices) {
+  // Pure Bluestein (primes > 19) on all three axes.
+  verify_r2c_case<TypeParam>(2, 23, 29, 31, 0.35, true, true, false, true, 4, 1);
+  // Split Bluestein (smooth factor * prime > 19) on all three axes (even and odd dim_x).
+  verify_r2c_case<TypeParam>(2, 46, 69, 58, 0.25, true, true, false, true, 4, 1);
+  verify_r2c_case<TypeParam>(2, 69, 46, 37, 0.25, false, true, true, true, 3, 3);
+  // Multi-stage Stockham with large prime butterflies (11, 13, 17, 19).
+  verify_r2c_case<TypeParam>(2, 22, 26, 34, 0.35, true, true, false, true, 4, 1);
+  verify_r2c_case<TypeParam>(2, 38, 33, 39, 0.3, false, false, false, true, 4, 2);
+}
+
+// Exercises the large-buffer host paths: work-plane prefetching (>= 512 KiB), streaming stores to
+// sticks_t / sparse output (>= 16 MiB), and streaming stores to the dense grid (>= 64 MiB) with
+// unaligned buffers so peel loops and stream fences are covered.
+TYPED_TEST(LocalTransformTest, LargeStreamingAndPrefetchPaths) {
+  using T = TypeParam;
+  using C = std::complex<T>;
+  const double tol = std::is_same_v<T, float> ? 1e-4 : 1e-11;
+  const auto rel_l2 = [](const C* actual, const C* ref, std::size_t n) {
+    double err2 = 0.0;
+    double ref2 = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double dr = static_cast<double>(actual[i].real()) - static_cast<double>(ref[i].real());
+      const double di = static_cast<double>(actual[i].imag()) - static_cast<double>(ref[i].imag());
+      err2 += dr * dr + di * di;
+      const double rr = static_cast<double>(ref[i].real());
+      const double ri = static_cast<double>(ref[i].imag());
+      ref2 += rr * rr + ri * ri;
+    }
+    return std::sqrt(err2 / ref2);
+  };
+  auto alloc = std::make_shared<TrackingAllocator>();
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(4).set_allocator(alloc);
+
+  // C2C: 256 x 256 x 64, dense = 64 MiB, work >= 512 KiB, sticks_t >= 16 MiB, sparse >= 16 MiB.
+  {
+    constexpr spfft::IntType dx = 256, dy = 256, dz = 64;
+    constexpr spfft::IntType batch = std::is_same_v<T, double> ? 1 : 2;
+    constexpr spfft::IntType num_y = std::is_same_v<T, double> ? 64 : 128;
+    std::vector<spfft::IntType> idx;
+    idx.reserve(static_cast<std::size_t>(dx) * num_y * dz * 3);
+    for (spfft::IntType y = 0; y < num_y; ++y) {
+      for (spfft::IntType x = 0; x < dx; ++x) {
+        for (spfft::IntType z = 0; z < dz; ++z) {
+          idx.insert(idx.end(), {x, y, z});
+        }
+      }
+    }
+    spfft::Plan3DSparseC2C<T> plan(batch, dx, dy, dz, idx, opts);
+    const C sentinel{T{99}, T{-99}};
+    GuardedBuffer<C> sparse_in(plan.sparse_buffer_size(), 1, sentinel);
+    GuardedBuffer<C> space(plan.dense_buffer_size(), 1, sentinel);
+    GuardedBuffer<C> sparse_out(plan.sparse_buffer_size(), 1, sentinel);
+    for (std::size_t i = 0; i < sparse_in.size(); ++i) {
+      const auto k = static_cast<double>((i * 1315423911ULL) & 0xFFU) / 256.0 - 0.5;
+      const auto m = static_cast<double>(((i + 17) * 2654435761ULL) & 0xFFU) / 256.0 - 0.5;
+      sparse_in[i] = {static_cast<T>(k), static_cast<T>(m)};
+    }
+    plan.backward(sparse_in.data(), space.data());
+    EXPECT_TRUE(space.guards_intact());
+    EXPECT_TRUE(sparse_in.guards_intact());
+
+    // Parseval's identity validates the entire 64 MiB dense buffer.
+    const std::size_t grid_n = static_cast<std::size_t>(dx) * dy * dz;
+    const std::size_t sparse_n = static_cast<std::size_t>(plan.num_local_elements());
+    for (spfft::IntType b = 0; b < batch; ++b) {
+      double freq_e = 0.0;
+      const C* f = sparse_in.data() + static_cast<std::size_t>(b) * sparse_n;
+      for (std::size_t i = 0; i < sparse_n; ++i) {
+        const double re = f[i].real(), im = f[i].imag();
+        freq_e += re * re + im * im;
+      }
+      double space_e = 0.0;
+      const C* s = space.data() + static_cast<std::size_t>(b) * grid_n;
+      for (std::size_t i = 0; i < grid_n; ++i) {
+        const double re = s[i].real(), im = s[i].imag();
+        space_e += re * re + im * im;
+      }
+      const double expected_e = static_cast<double>(grid_n) * freq_e;
+      EXPECT_LT(std::abs(space_e - expected_e) / expected_e, tol);
+    }
+
+    plan.forward(space.data(), sparse_out.data(), spfft::ScalingType::Full);
+    EXPECT_TRUE(sparse_out.guards_intact());
+    EXPECT_LT(rel_l2(sparse_out.data(), sparse_in.data(), sparse_in.size()), tol);
+  }
+
+  // R2C (even and odd dim_x): dense >= 64 MiB, work >= 512 KiB; even dim_x also triggers
+  // sticks_t >= 16 MiB and sparse >= 16 MiB.
+  for (const spfft::IntType dx : {spfft::IntType{256}, spfft::IntType{273}}) {
+    constexpr spfft::IntType dy = 512, dz = 32;
+    constexpr spfft::IntType batch = std::is_same_v<T, double> ? 2 : 4;
+    const spfft::IntType max_x = (dx == 256) ? 127 : 32;
+    const spfft::IntType num_y = (dx == 256) ? (std::is_same_v<T, double> ? 260 : 512) : 64;
+    std::vector<spfft::IntType> idx;
+    idx.reserve(static_cast<std::size_t>(max_x) * num_y * dz * 3);
+    for (spfft::IntType y = 0; y < num_y; ++y) {
+      for (spfft::IntType x = 1; x <= max_x; ++x) {
+        for (spfft::IntType z = 0; z < dz; ++z) {
+          idx.insert(idx.end(), {x, y, z});
+        }
+      }
+    }
+    spfft::Plan3DSparseR2C<T> plan(batch, dx, dy, dz, idx, opts);
+    const C complex_sentinel{T{99}, T{-99}};
+    const T real_sentinel{-99};
+    GuardedBuffer<C> sparse_in(plan.sparse_buffer_size(), 1, complex_sentinel);
+    GuardedBuffer<T> space(plan.dense_buffer_size(), 1, real_sentinel);
+    GuardedBuffer<C> sparse_out(plan.sparse_buffer_size(), 1, complex_sentinel);
+    for (std::size_t i = 0; i < sparse_in.size(); ++i) {
+      const auto k = static_cast<double>((i * 1315423911ULL) & 0xFFU) / 256.0 - 0.5;
+      const auto m = static_cast<double>(((i + 23) * 2654435761ULL) & 0xFFU) / 256.0 - 0.5;
+      sparse_in[i] = {static_cast<T>(k), static_cast<T>(m)};
+    }
+    plan.backward(sparse_in.data(), space.data());
+    EXPECT_TRUE(space.guards_intact());
+    EXPECT_TRUE(sparse_in.guards_intact());
+
+    // Every stored frequency has 1 <= x < dx/2, so each contributes with its omitted conjugate.
+    const std::size_t grid_n = static_cast<std::size_t>(dx) * dy * dz;
+    const std::size_t sparse_n = static_cast<std::size_t>(plan.num_local_elements());
+    for (spfft::IntType b = 0; b < batch; ++b) {
+      double freq_e = 0.0;
+      const C* f = sparse_in.data() + static_cast<std::size_t>(b) * sparse_n;
+      for (std::size_t i = 0; i < sparse_n; ++i) {
+        const double re = f[i].real(), im = f[i].imag();
+        freq_e += re * re + im * im;
+      }
+      double space_e = 0.0;
+      const T* s = space.data() + static_cast<std::size_t>(b) * grid_n;
+      for (std::size_t i = 0; i < grid_n; ++i) {
+        const double v = s[i];
+        space_e += v * v;
+      }
+      const double expected_e = 2.0 * static_cast<double>(grid_n) * freq_e;
+      EXPECT_LT(std::abs(space_e - expected_e) / expected_e, tol) << "dx = " << dx;
+    }
+
+    plan.forward(space.data(), sparse_out.data(), spfft::ScalingType::Full);
+    EXPECT_TRUE(sparse_out.guards_intact());
+    EXPECT_LT(rel_l2(sparse_out.data(), sparse_in.data(), sparse_in.size()), tol) << "dx = " << dx;
+  }
+
+  EXPECT_TRUE(alloc->ok());
 }
 
 // Random index sets (not spheres) cover irregular x-columns and zero gaps between sticks, single

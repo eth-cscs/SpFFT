@@ -509,6 +509,9 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
           plan.forward(d_space_out.data(), d_freq_out.data());
           d_freq_out.download(freq_out.data());
           c.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq.data(), p);
+          if (!std::isfinite(c.roundtrip_err)) {
+            throw std::runtime_error("non-finite roundtrip error");
+          }
         }
         auto time = [&](bool forward, auto&& run) {
           return pass_only ? timer.median(forward, cfg.warmup, cfg.iters, run) : median(run);
@@ -540,19 +543,33 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
     const auto& c = results[i];
     std::ostringstream line;
     line.precision(9);
+    auto number = [&](double v) {
+      if (std::isfinite(v)) {
+        line << v;
+      } else {
+        line << "null";
+      }
+    };
     auto list = [&](const char* key, const std::vector<double>& values) {
       line << ",\"" << key << "\":[";
-      for (std::size_t k = 0; k < values.size(); ++k) line << (k ? "," : "") << values[k];
+      for (std::size_t k = 0; k < values.size(); ++k) {
+        if (k) line << ",";
+        number(values[k]);
+      }
       line << "]";
     };
     line << "{\"tune\":" << json_string(specs[i]) << ",\"grid\":\"" << grid << "\",\"type\":\""
          << (header.r2c ? "r2c" : "c2c") << "\",\"precision\":\""
-         << (std::is_same_v<T, double> ? "double" : "float") << "\",\"ok\":" << c.error.empty();
+         << (std::is_same_v<T, double> ? "double" : "float")
+         << "\",\"ok\":" << (c.error.empty() ? "true" : "false");
     if (!c.error.empty()) {
       line << ",\"error\":" << json_string(c.error);
     } else {
-      line << ",\"setup_ms\":" << c.setup_ms << ",\"roundtrip_err\":" << c.roundtrip_err;
-      if (cfg.drop.active()) line << ",\"dropped\":" << c.dropped;
+      line << ",\"setup_ms\":";
+      number(c.setup_ms);
+      line << ",\"roundtrip_err\":";
+      number(c.roundtrip_err);
+      if (cfg.drop.active()) line << ",\"dropped\":" << (c.dropped ? "true" : "false");
       if (pass_only) line << ",\"timed_axis\":\"" << "xyz"[cfg.tune_axis] << "\"";
       list(pass_only ? "bwd_pass_median_ms" : "bwd_median_ms", c.bwd);
       list(pass_only ? "fwd_pass_median_ms" : "fwd_median_ms", c.fwd);

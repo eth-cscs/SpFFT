@@ -284,3 +284,29 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install;/opt/rocm"
           cmake --build build-consumer --parallel "$(nproc)"
+
+  ##################################################
+  # Documentation: warnings are errors
+  ##################################################
+  docs:
+    name: Documentation
+    runs-on: ubuntu-24.04
+    # Same OS as in .readthedocs.yaml, for the same Doxygen version.
+    container: ubuntu:26.04
+    timeout-minutes: 15
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates doxygen python3 python3-venv
+          python3 -m venv .venv
+          .venv/bin/pip install -r docs/requirements.txt
+
+      - name: Build
+        run: .venv/bin/sphinx-build -b html -W --keep-going docs docs/_build/html

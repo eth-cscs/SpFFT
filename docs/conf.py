@@ -110,7 +110,7 @@ html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 html_theme_options = {
     "source_repository": "https://github.com/eth-cscs/SpFFT",
-    "source_branch": "main",
+    "source_branch": "develop",
     "source_directory": "docs/",
 }
 

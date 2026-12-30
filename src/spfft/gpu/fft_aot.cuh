@@ -149,11 +149,13 @@ template <class C, int Axis, int N, bool Forward, bool IsReal, bool Multiply, st
 const void* select_kernel_impl(int band, const Parameters& params, std::index_sequence<I...>) {
   using Table = CatalogTable<C, Axis, N, Forward, IsReal>;
   const void* fn = nullptr;
-  ((Table::list.items[I] == params &&
-    (fn = kernel<typename Table::template spec_t<int(I)>, C, Axis, N, Forward, IsReal, Multiply>(
-         band),
-     true)) ||
-   ...);
+  // The cast avoids an unused value warning if there is only one configuration.
+  static_cast<void>((
+      (Table::list.items[I] == params &&
+       (fn = kernel<typename Table::template spec_t<int(I)>, C, Axis, N, Forward, IsReal, Multiply>(
+            band),
+        true)) ||
+      ...));
   return fn;
 }
 

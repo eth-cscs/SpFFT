@@ -17,9 +17,9 @@ kind: R2C plans run the y and z kernels on about half the lines. The script ther
 
 Example, for all lengths from 16 to 128 on four GPUs:
 
-  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 --lengths 16-128 \\
+  benchmark/tune_sweep.py build/bin/bench_spfft --gpus 0,1,2,3 --lengths 16-128 \\
       --output sweep.json
-  benchmark/tune_select.py build/bin/bench_spfft_v2 sweep.json --gpus 0,1,2,3 \\
+  benchmark/tune_select.py build/bin/bench_spfft sweep.json --gpus 0,1,2,3 \\
       --profile src/spfft/gpu/tuning/profiles/sm_90.hpp --output select.json
 
 --output keeps the timings. With --timings select.json, the script selects again from them, for
@@ -330,7 +330,7 @@ def hidden_entries(source, algorithms, parameters):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("binary", nargs="?", help="path to bench_spfft_v2, as for the sweep")
+    parser.add_argument("binary", nargs="?", help="path to bench_spfft, as for the sweep")
     parser.add_argument("sweeps", nargs="*", help="--output files of tune_sweep.py")
     parser.add_argument("--timings", nargs="+", metavar="FILE",
                         help="select from --output files of this script instead of timing. Several "

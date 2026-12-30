@@ -3,7 +3,7 @@
 SpFFT chooses an algorithm and kernel parameters for each axis and direction when it creates
 a [GPU plan](gpu.md#gpu-fft). The algorithm determines which FFTs to compute. Kernel parameters
 determine their radix order, how threads share the work and how the block uses shared memory.
-You can experiment with either choice in `bench_spfft_v2` without recompiling SpFFT.
+You can experiment with either choice in `bench_spfft` without recompiling SpFFT.
 
 Only the benchmark reads `SPFFT_BENCH_TUNE`. Applications use the profiles compiled into the
 library. Plan creation does not run a timing search.
@@ -15,14 +15,14 @@ For AMD GPUs, replace `CUDA` with `ROCM`.
 
 ```sh
 cmake -S . -B build -DSPFFT_GPU_BACKEND=CUDA -DSPFFT_BUILD_BENCHMARKS=ON -DSPFFT_MPI=OFF
-cmake --build build --target bench_spfft_v2 -j
+cmake --build build --target bench_spfft -j
 ```
 
 For a 314 × 64 × 64 double-precision C2C transform, compare the default plan with two ways
 to compute the forward x pass. Then change only the number of lines per block for Rader.
 
 ```sh
-bench=build/bin/bench_spfft_v2
+bench=build/bin/bench_spfft
 for tune in '' 'axis=x,forward,bluestein=729' 'axis=x,forward,rader' 'axis=x,forward,rader,batch=4'
 do
   SPFFT_BENCH_TUNE="$tune" "$bench" --gpu --json -d 314,64,64 -w 10 -n 100
@@ -173,7 +173,7 @@ then sweeps in up to three phases, each starting from the winner of the previous
 3. **geometry**: thread counts from the stage radices, combined with lines per block.
 
 ```sh
-benchmark/tune_sweep.py build/bin/bench_spfft_v2 --axis x --direction forward \
+benchmark/tune_sweep.py build/bin/bench_spfft --axis x --direction forward \
   -- -d 270,64,64 -P double
 ```
 
@@ -224,7 +224,7 @@ ranking. The script prints each job's report when the job finishes, then a summa
 suggested entries.
 
 ```sh
-benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \
+benchmark/tune_sweep.py build/bin/bench_spfft --gpus 0,1,2,3 \
   --job '-d 270,64,64' --job '-d 360,64,64' --job '-d 400,64,64 -P float' \
   --job '--axis z --direction backward -d 64,64,250'
 ```
@@ -250,9 +250,9 @@ plans. `benchmark/tune_select.py` therefore times the best candidates of a sweep
 these conditions and prints only entries that hold everywhere:
 
 ```sh
-benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 --lengths 16-128 \
+benchmark/tune_sweep.py build/bin/bench_spfft --gpus 0,1,2,3 --lengths 16-128 \
   --output sweep.json
-benchmark/tune_select.py build/bin/bench_spfft_v2 sweep.json --gpus 0,1,2,3 \
+benchmark/tune_select.py build/bin/bench_spfft sweep.json --gpus 0,1,2,3 \
   --profile src/spfft/gpu/tuning/profiles/sm_90.hpp --output select.json
 ```
 
@@ -288,7 +288,7 @@ Pass times do not show the whole effect of a profile change. `benchmark/tune_ab.
 transforms of two builds with their default policies:
 
 ```sh
-benchmark/tune_ab.py build_base/bin/bench_spfft_v2 build/bin/bench_spfft_v2 \
+benchmark/tune_ab.py build_base/bin/bench_spfft build/bin/bench_spfft \
   --gpus 0,1,2,3 --lengths 16-128 --radius 0.914 --output ab.json
 ```
 

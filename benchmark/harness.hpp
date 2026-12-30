@@ -198,12 +198,11 @@ struct BenchConfig {
   bool use_gpu = false;
   bool gpu_events = false;
   bool gpu_direct = true;
-  std::string exchange = "default";
   bool json_output = false;
   // GPU tuning sweep: SPFFT_BENCH_TUNE strings, one per line, timed in one process.
   std::string tune_list;
   int rounds = 1;
-  bool tune_serve = false;  // read batches of tuning strings from stdin, see bench_v2.cpp
+  bool tune_serve = false;  // read batches of tuning strings from stdin, see bench.cpp
   int tune_axis = -1;       // time only the pass of this axis (0 = x), -1 for whole transforms
   DropRule drop;
   int compile_threads = 0;  // for the runtime kernels of a sweep, 0 for the default
@@ -245,18 +244,16 @@ inline void print_usage(const char* prog) {
       << "  -w <warmup>          Warmup iterations (default: 2)\n"
       << "  -n <iters>           Timed iterations (default: 10)\n"
       << "  --flush              Flush L3 cache before every timed iteration\n"
-      << "  --compare-product   (v2 only) Compare backward/multiply/forward with the combined "
-         "call\n"
-      << "  --pool               (v2 only) Use pooling spfft::Allocator\n"
+      << "  --compare-product    Compare backward/multiply/forward with the combined call\n"
+      << "  --pool               Use pooling spfft::Allocator\n"
       << "  --gpu                (GPU builds) Execute on GPU with device buffers\n"
       << "  --no-gpu-direct      (GPU+MPI builds) Stage MPI exchanges through host memory\n"
-      << "  --exchange <type>    (v1 MPI only) default | buffered | compact | unbuffered\n"
       << "  --json               Emit compact JSON output line\n"
-      << "  --tune-list <file>   (v2 GPU only) Time each SPFFT_BENCH_TUNE string in the file\n"
+      << "  --tune-list <file>   (GPU only) Time each SPFFT_BENCH_TUNE string in the file\n"
       << "                       (one per line, empty for the default; - for stdin) and\n"
       << "                       print one JSON line per string\n"
       << "  --rounds <n>         Interleaved rounds for --tune-list (default: 1)\n"
-      << "  --tune-serve         (v2 GPU only) Like --tune-list, for batches read from stdin:\n"
+      << "  --tune-serve         (GPU only) Like --tune-list, for batches read from stdin:\n"
       << "                       '@batch <rounds> <count> [<axis> [<drop>]]' and count\n"
       << "                       strings; each batch answers with count JSON lines and '@end'.\n"
       << "                       '@job <options>' changes the options of the following batches,\n"
@@ -292,8 +289,7 @@ inline DropRule parse_drop(const std::string& s) {
 }
 
 // cfg: the defaults of options that argv does not set.
-inline BenchConfig parse_args(int argc, const char* const* argv, bool allow_product = false,
-                              BenchConfig cfg = {}) {
+inline BenchConfig parse_args(int argc, const char* const* argv, BenchConfig cfg = {}) {
   auto need_val = [&](int& i, std::string_view opt) -> std::string_view {
     if (i + 1 >= argc) {
       throw std::runtime_error("Missing value for option " + std::string(opt));
@@ -408,7 +404,7 @@ inline BenchConfig parse_args(int argc, const char* const* argv, bool allow_prod
       cfg.iters = std::stoi(std::string(need_val(i, arg)));
     } else if (arg == "--flush") {
       cfg.flush_cache = true;
-    } else if (arg == "--compare-product" && allow_product) {
+    } else if (arg == "--compare-product") {
       cfg.compare_product = true;
     } else if (arg == "--pool") {
       cfg.use_pool = true;
@@ -416,19 +412,17 @@ inline BenchConfig parse_args(int argc, const char* const* argv, bool allow_prod
       cfg.use_gpu = true;
     } else if (arg == "--no-gpu-direct") {
       cfg.gpu_direct = false;
-    } else if (arg == "--exchange") {
-      cfg.exchange = std::string(need_val(i, arg));
     } else if (arg == "--json") {
       cfg.json_output = true;
-    } else if (arg == "--tune-list" && allow_product) {
+    } else if (arg == "--tune-list") {
       cfg.tune_list = std::string(need_val(i, arg));
-    } else if (arg == "--tune-serve" && allow_product) {
+    } else if (arg == "--tune-serve") {
       cfg.tune_serve = true;
-    } else if (arg == "--tune-axis" && allow_product) {
+    } else if (arg == "--tune-axis") {
       cfg.tune_axis = parse_axis(need_val(i, arg));
-    } else if (arg == "--drop" && allow_product) {
+    } else if (arg == "--drop") {
       cfg.drop = parse_drop(std::string(need_val(i, arg)));
-    } else if (arg == "--compile-threads" && allow_product) {
+    } else if (arg == "--compile-threads") {
       cfg.compile_threads = std::stoi(std::string(need_val(i, arg)));
       if (cfg.compile_threads < 1) {
         throw std::runtime_error("--compile-threads must be at least 1");
@@ -478,7 +472,7 @@ inline BenchConfig parse_args(int argc, const char* const* argv, bool allow_prod
   z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
   z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
   z = z ^ (z >> 31);
-  // Top 24 bits -> float in [-1, 1), matching spfft_test's shared single-precision input values.
+  // Top 24 bits -> float in [-1, 1), identical across single- and double-precision runs.
   const float u = static_cast<float>(z >> 40) * (2.0f / 16777216.0f) - 1.0f;
   return static_cast<double>(u);
 }
@@ -519,88 +513,6 @@ inline void mpi_barrier_if_needed(int num_ranks) {
 #else
   (void)num_ranks;
 #endif
-}
-
-struct Checksum {
-  double l2_norm = 0.0;
-  double weighted_re = 0.0;
-  double weighted_im = 0.0;
-};
-
-template <typename T>
-Checksum space_checksum_c2c(const std::complex<T>* data, const Problem& p) {
-  const std::size_t plane = static_cast<std::size_t>(p.dim_x) * static_cast<std::size_t>(p.dim_y);
-  double norm_sq = 0.0;
-  double wre = 0.0;
-  double wim = 0.0;
-  for (int lz = 0; lz < p.num_local_xy_planes; ++lz) {
-    const std::uint64_t gz = static_cast<std::uint64_t>(p.xy_plane_offset + lz);
-    const std::uint64_t base = gz * plane;
-    const std::complex<T>* row = data + static_cast<std::size_t>(lz) * plane;
-    for (std::size_t i = 0; i < plane; ++i) {
-      const double re = static_cast<double>(row[i].real());
-      const double im = static_cast<double>(row[i].imag());
-      norm_sq += re * re + im * im;
-      const double w = det_unit_val((base + i) ^ 0x5555555555555555ull);
-      wre += w * re;
-      wim += w * im;
-    }
-  }
-  Checksum cs;
-  cs.l2_norm = std::sqrt(mpi_sum_double(norm_sq, p.num_ranks));
-  cs.weighted_re = mpi_sum_double(wre, p.num_ranks);
-  cs.weighted_im = mpi_sum_double(wim, p.num_ranks);
-  return cs;
-}
-
-template <typename T>
-Checksum space_checksum_r2c(const T* data, const Problem& p) {
-  const std::size_t plane = static_cast<std::size_t>(p.dim_x) * static_cast<std::size_t>(p.dim_y);
-  double norm_sq = 0.0;
-  double wre = 0.0;
-  for (int lz = 0; lz < p.num_local_xy_planes; ++lz) {
-    const std::uint64_t gz = static_cast<std::uint64_t>(p.xy_plane_offset + lz);
-    const std::uint64_t base = gz * plane;
-    const T* row = data + static_cast<std::size_t>(lz) * plane;
-    for (std::size_t i = 0; i < plane; ++i) {
-      const double re = static_cast<double>(row[i]);
-      norm_sq += re * re;
-      const double w = det_unit_val((base + i) ^ 0x5555555555555555ull);
-      wre += w * re;
-    }
-  }
-  Checksum cs;
-  cs.l2_norm = std::sqrt(mpi_sum_double(norm_sq, p.num_ranks));
-  cs.weighted_re = mpi_sum_double(wre, p.num_ranks);
-  cs.weighted_im = 0.0;
-  return cs;
-}
-
-template <typename T>
-Checksum freq_checksum(const std::complex<T>* data, const Problem& p) {
-  double norm_sq = 0.0;
-  double wre = 0.0;
-  double wim = 0.0;
-  const int n = p.num_values();
-  for (int i = 0; i < n; ++i) {
-    const double re = static_cast<double>(data[i].real());
-    const double im = static_cast<double>(data[i].imag());
-    norm_sq += re * re + im * im;
-    const int x = p.triplets[3 * i];
-    const int y = p.triplets[3 * i + 1];
-    const int z = p.triplets[3 * i + 2];
-    const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 42) ^
-                              (static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)) << 21) ^
-                              static_cast<std::uint64_t>(static_cast<std::uint32_t>(z));
-    const double w = det_unit_val(key ^ 0xaaaaaaaaaaaaaaaaull);
-    wre += w * re;
-    wim += w * im;
-  }
-  Checksum cs;
-  cs.l2_norm = std::sqrt(mpi_sum_double(norm_sq, p.num_ranks));
-  cs.weighted_re = mpi_sum_double(wre, p.num_ranks);
-  cs.weighted_im = mpi_sum_double(wim, p.num_ranks);
-  return cs;
 }
 
 template <typename T>
@@ -661,8 +573,6 @@ struct BenchResult {
   double fwd_median_ms = 0.0;
   double fwd_min_ms = 0.0;
   double roundtrip_err = 0.0;
-  Checksum bwd_cs;
-  Checksum fwd_cs;
 };
 
 #ifdef SPFFT_BENCH_GPU
@@ -780,7 +690,7 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
   AlignedBuffer<Complex> freq_in(num_freq);
   AlignedBuffer<Complex> freq_out(num_freq);
   AlignedBuffer<Space> space_in(num_space);
-  AlignedBuffer<Space> space_out(num_space);
+  AlignedBuffer<Space> space_out(cfg.use_gpu ? 0 : num_space);
 
   for (std::size_t i = 0; i < num_freq; ++i) {
     freq_in[i] = Complex(static_cast<T>(p.values[i].real()), static_cast<T>(p.values[i].imag()));
@@ -819,19 +729,9 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
     d_space_in.upload(space_in.data());
 
     plan.backward(d_freq_in.data(), d_space_out.data());
-    d_space_out.download(space_out.data());
-    if constexpr (R2C) {
-      res.bwd_cs = space_checksum_r2c(space_out.data(), p);
-    } else {
-      res.bwd_cs = space_checksum_c2c(space_out.data(), p);
-    }
     plan.forward(d_space_out.data(), d_freq_out.data());
     d_freq_out.download(freq_out.data());
     res.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq_in.data(), p);
-
-    plan.forward(d_space_in.data(), d_freq_out.data());
-    d_freq_out.download(freq_out.data());
-    res.fwd_cs = freq_checksum(freq_out.data(), p);
 
     std::optional<BenchEvent> start, stop;
     if (cfg.gpu_events) {
@@ -889,20 +789,10 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
   }
 #endif
 
-  // Correctness & roundtrip check: backward(freq_in -> space_out), then forward(space_out ->
-  // freq_out).
+  // Roundtrip check: backward(freq_in -> space_out), then forward(space_out -> freq_out).
   plan.backward(freq_in.data(), space_out.data());
-  if constexpr (R2C) {
-    res.bwd_cs = space_checksum_r2c(space_out.data(), p);
-  } else {
-    res.bwd_cs = space_checksum_c2c(space_out.data(), p);
-  }
   plan.forward(space_out.data(), freq_out.data());
   res.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq_in.data(), p);
-
-  // Check forward on deterministic dense input.
-  plan.forward(space_in.data(), freq_out.data());
-  res.fwd_cs = freq_checksum(freq_out.data(), p);
 
   CacheFlusher flusher(cfg.flush_cache);
 
@@ -978,13 +868,7 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
               << "\"bwd_min_ms\":" << r.bwd_min_ms << ","
               << "\"fwd_median_ms\":" << r.fwd_median_ms << ","
               << "\"fwd_min_ms\":" << r.fwd_min_ms << "," << std::setprecision(15)
-              << "\"roundtrip_err\":" << r.roundtrip_err << ","
-              << "\"bwd_norm\":" << r.bwd_cs.l2_norm << ","
-              << "\"bwd_wre\":" << r.bwd_cs.weighted_re << ","
-              << "\"bwd_wim\":" << r.bwd_cs.weighted_im << ","
-              << "\"fwd_norm\":" << r.fwd_cs.l2_norm << ","
-              << "\"fwd_wre\":" << r.fwd_cs.weighted_re << ","
-              << "\"fwd_wim\":" << r.fwd_cs.weighted_im << "}\n";
+              << "\"roundtrip_err\":" << r.roundtrip_err << "}\n";
     return;
   }
 
@@ -1005,8 +889,7 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
             << " ms | bwd median: " << r.bwd_median_ms << " ms (min " << r.bwd_min_ms
             << " ms) | fwd median: " << r.fwd_median_ms << " ms (min " << r.fwd_min_ms << " ms)\n";
   std::cout << std::scientific << std::setprecision(3) << "  roundtrip rel L2: " << r.roundtrip_err
-            << " | bwd norm: " << std::setprecision(10) << r.bwd_cs.l2_norm
-            << " | fwd norm: " << r.fwd_cs.l2_norm << "\n";
+            << "\n";
 }
 
 }  // namespace spfft_bench

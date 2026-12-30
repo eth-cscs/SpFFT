@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Compare whole transforms of two builds of bench_spfft_v2 with their default GPU policies.
+"""Compare whole transforms of two builds of bench_spfft with their default GPU policies.
 
 Use it after a change to a tuning profile to check the effect end to end:
 
-  benchmark/tune_ab.py build_base/bin/bench_spfft_v2 build/bin/bench_spfft_v2 \\
+  benchmark/tune_ab.py build_base/bin/bench_spfft build/bin/bench_spfft \\
       --gpus 0,1,2,3 --lengths 16-128 --radius 0.914
 
 Two processes that run the same code can differ by several percent, because each has its own
@@ -159,8 +159,8 @@ def report(results, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("base", help="bench_spfft_v2 of the reference build")
-    parser.add_argument("new", help="bench_spfft_v2 of the changed build")
+    parser.add_argument("base", help="bench_spfft of the reference build")
+    parser.add_argument("new", help="bench_spfft of the changed build")
     parser.add_argument("--lengths", type=tune_sweep.parse_lengths, required=True, metavar="LIST",
                         help="grid lengths, e.g. 16-128,135")
     parser.add_argument("--shapes", default="cube", metavar="LIST",
@@ -169,7 +169,7 @@ def main():
     parser.add_argument("--wide", type=int, default=160, metavar="N",
                         help="other sides of the shapes x, y and z (default: %(default)s)")
     parser.add_argument("--radius", type=float, default=0.5,
-                        help="sphere radius, as for bench_spfft_v2 -r (default: %(default)s)")
+                        help="sphere radius, as for bench_spfft -r (default: %(default)s)")
     parser.add_argument("--types", default="c2c,r2c", metavar="LIST")
     parser.add_argument("--precisions", default="double,float", metavar="LIST")
     parser.add_argument("--gpus", default=tune_sweep.default_device(),

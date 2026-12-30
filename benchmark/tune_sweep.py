@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Search GPU FFT tuning overrides for one pass of bench_spfft_v2 and print a profile entry.
+"""Search GPU FFT tuning overrides for one pass of bench_spfft and print a profile entry.
 
 The script times the benchmark with SPFFT_BENCH_TUNE overrides for one axis and direction
 (see docs/concepts/gpu-tuning.md). It reads the baseline configuration from the benchmark
@@ -20,17 +20,17 @@ table entries for the architecture profile under src/spfft/gpu/tuning/profiles/.
 
 Example, forward x pass of a 270 x 64 x 64 FP64 grid:
 
-  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --axis x --direction forward \\
+  benchmark/tune_sweep.py build/bin/bench_spfft --axis x --direction forward \\
       -- -d 270,64,64 -P double
 
 Several passes, tuned in parallel on four GPUs, one pass per GPU at a time:
 
-  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 \\
+  benchmark/tune_sweep.py build/bin/bench_spfft --gpus 0,1,2,3 \\
       --job '-d 270,64,64' --job '-d 360,64,64' --job '--axis z -d 64,64,250'
 
 All passes of a range of lengths, whose --output tune_select.py turns into profile entries:
 
-  benchmark/tune_sweep.py build/bin/bench_spfft_v2 --gpus 0,1,2,3 --lengths 16-128 \\
+  benchmark/tune_sweep.py build/bin/bench_spfft --gpus 0,1,2,3 --lengths 16-128 \\
       --output sweep.json
 
 Each benchmark process sees only its GPU, which also shortens GPU initialization. It compiles the
@@ -73,7 +73,7 @@ class Run:
         key = "fwd" if args.direction == "forward" else "bwd"
         key += "_pass_median_ms" if timing == "pass" else "_median_ms"
         if self.ok and key not in record:
-            raise JobError(f"The benchmark reported no {key}. Rebuild bench_spfft_v2.")
+            raise JobError(f"The benchmark reported no {key}. Rebuild bench_spfft.")
         self.times = record.get(key, [])
         self.dropped = bool(record.get("dropped", False))
         forward = args.direction == "forward"
@@ -576,7 +576,7 @@ def main():
     parser = argparse.ArgumentParser(
         usage="%(prog)s BINARY [options] [--job ARGS ...] [-- benchmark options]",
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("binary", help="path to bench_spfft_v2 built with a GPU backend")
+    parser.add_argument("binary", help="path to bench_spfft built with a GPU backend")
     parser.add_argument("--axis", choices=list(AXES), default="x")
     parser.add_argument("--direction", choices=["forward", "backward"], default="forward")
     parser.add_argument("--job", action="append", default=[], metavar="ARGS",

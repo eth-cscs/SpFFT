@@ -313,7 +313,7 @@ Problem make_problem(const ProblemConfig& cfg) {
   std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
   p.values.resize(n);
   for (auto& v : p.values) {
-    // Same single-precision random numbers in both float and double benchmarks (as in spfft_test).
+    // Same single-precision random numbers in both float and double benchmarks.
     v = {static_cast<double>(dist(rng)), static_cast<double>(dist(rng))};
   }
   if (cfg.r2c) {

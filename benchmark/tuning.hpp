@@ -15,7 +15,7 @@
 #include "spfft/options_impl.hpp"
 
 namespace spfft_bench {
-// SPFFT_BENCH_TUNE is read only by the v2 GPU benchmark. An empty value traces the
+// SPFFT_BENCH_TUNE is read only by the GPU benchmark. An empty value traces the
 // normal policies with GPU event timing. An unset variable preserves ordinary timing.
 // Example: axis=x,forward,rader,batch=4 pins a decomposition and a launch parameter.
 // The default scope is x in both directions. The rtc and profile switches apply to the entire plan.

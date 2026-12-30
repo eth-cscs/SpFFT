@@ -10,7 +10,7 @@
 
 namespace spfft_bench {
 
-// Index pattern of the sparse frequency-domain input (matching ../spfft_test).
+// Index pattern of the sparse frequency-domain input.
 enum class Pattern {
   Sphere,     // all (x, y, z) within sphere of radius `radius * dim / 2`
   Cylinder,   // full z-sticks for x < sparsity * dimXFreq
@@ -69,7 +69,7 @@ struct Problem {
   [[nodiscard]] bool distributed() const noexcept { return num_ranks > 1; }
 };
 
-// Apply a named preset from ../spfft_test/tools/bench_sirius.sh (throws on unknown name).
+// Apply a named SIRIUS preset (throws on unknown name).
 void apply_named_case(ProblemConfig& cfg, std::string_view name);
 
 // Generate the global problem.

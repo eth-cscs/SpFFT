@@ -100,7 +100,7 @@ private:
 };
 
 template <typename T, bool R2C>
-class V2PlanRunner {
+class PlanRunner {
 public:
   using Complex = std::complex<T>;
   using Space = std::conditional_t<R2C, T, Complex>;
@@ -113,12 +113,11 @@ public:
 #endif
 
   // tuning: replaces SPFFT_BENCH_TUNE of the environment.
-  V2PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
-               const std::shared_ptr<const Tuning>& tuning = nullptr)
+  PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
+             const std::shared_ptr<const Tuning>& tuning = nullptr)
       : plan_(create_plan(p, cfg, tuning)) {}
 
-  // The harness (shared with the v1 benchmark) calls frequency -> space "backward" and
-  // space -> frequency "forward".
+  // Frequency -> space is backward and space -> frequency is forward.
   void backward(const Complex* in, Space* out) { plan_.backward(in, out); }
 
   void forward(const Space* in, Complex* out) { plan_.forward(in, out, spfft::ScalingType::Full); }
@@ -155,20 +154,12 @@ private:
     if (p.distributed()) {
 #ifdef SPFFT_BENCH_MPI
       auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
-      if constexpr (R2C) {
-        return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
-      } else {
-        return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
-      }
+      return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
 #else
       throw std::runtime_error("Distributed benchmark requires MPI build");
 #endif
     }
-    if constexpr (R2C) {
-      return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, opts);
-    } else {
-      return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, opts);
-    }
+    return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, opts);
   }
 
   PlanT plan_;
@@ -181,8 +172,8 @@ spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
   using namespace spfft_bench;
   using Clock = std::chrono::steady_clock;
   using Complex = std::complex<T>;
-  using Space = typename V2PlanRunner<T, R2C>::Space;
-  V2PlanRunner<T, R2C> plan(p, cfg);
+  using Space = typename PlanRunner<T, R2C>::Space;
+  PlanRunner<T, R2C> plan(p, cfg);
   auto res = make_result(cfg, p, lib_name);
   const auto n = static_cast<std::size_t>(p.num_values());
   const auto plane = static_cast<std::size_t>(p.dim_x) * p.dim_y;
@@ -380,7 +371,7 @@ void parallel_for(int num_threads, std::size_t count,
 template <typename T, bool R2C>
 struct SweepBuffers {
   using Complex = std::complex<T>;
-  using Space = typename V2PlanRunner<T, R2C>::Space;
+  using Space = typename PlanRunner<T, R2C>::Space;
 
   explicit SweepBuffers(const spfft_bench::Problem& p)
       : freq(static_cast<std::size_t>(p.num_values())),
@@ -427,7 +418,7 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
                SweepBuffers<T, R2C>& buffers, const std::vector<std::string>& specs) {
   using namespace spfft_bench;
   using Clock = std::chrono::steady_clock;
-  using Runner = V2PlanRunner<T, R2C>;
+  using Runner = PlanRunner<T, R2C>;
   auto& [freq, freq_out, d_freq, d_freq_out, d_space, d_space_out] = buffers;
 
   struct Candidate {
@@ -536,7 +527,7 @@ void run_sweep(const spfft_bench::BenchConfig& cfg, const spfft_bench::Problem& 
     }
   }
 
-  const auto header = make_result(cfg, p, "spfft_v2_gpu");
+  const auto header = make_result(cfg, p, "spfft_gpu");
   const std::string grid =
       std::to_string(p.dim_x) + "x" + std::to_string(p.dim_y) + "x" + std::to_string(p.dim_z);
   for (std::size_t i = 0; i < specs.size(); ++i) {
@@ -642,8 +633,7 @@ void serve(const spfft_bench::BenchConfig& defaults) {
       for (std::string word; header >> word;) words.push_back(word);
       std::vector<const char*> argv;
       for (const auto& word : words) argv.push_back(word.c_str());
-      auto job = spfft_bench::parse_args(static_cast<int>(argv.size()), argv.data(),
-                                         /*allow_product=*/true, defaults);
+      auto job = spfft_bench::parse_args(static_cast<int>(argv.size()), argv.data(), defaults);
       if (job.help || !job.tune_serve)
         throw std::runtime_error("Invalid options in '" + line + "'");
       // Free the old buffers before the next problem allocates its own.
@@ -688,12 +678,11 @@ std::vector<std::string> read_tune_list(const std::string& path) {
 template <typename T, bool R2C>
 spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
                                    const spfft_bench::Problem& p) {
-  const std::string lib_name =
-      cfg.use_gpu ? "spfft_v2_gpu" : (cfg.use_pool ? "spfft_v2_pool" : "spfft_v2");
+  const std::string lib_name = cfg.use_gpu ? "spfft_gpu" : (cfg.use_pool ? "spfft_pool" : "spfft");
   if (cfg.compare_product) return compare_product<T, R2C>(cfg, p, lib_name);
   return spfft_bench::execute_benchmark<T, R2C>(
       cfg, p, lib_name,
-      [&](const spfft_bench::Problem& prob) { return V2PlanRunner<T, R2C>(prob, cfg); });
+      [&](const spfft_bench::Problem& prob) { return PlanRunner<T, R2C>(prob, cfg); });
 }
 
 }  // namespace
@@ -701,7 +690,7 @@ spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
 int main(int argc, char** argv) {
   try {
     spfft_bench::MpiGuard mpi(argc, argv);
-    auto cfg = spfft_bench::parse_args(argc, argv, /*allow_product=*/true);
+    auto cfg = spfft_bench::parse_args(argc, argv);
     cfg.gpu_events = cfg.use_gpu && std::getenv("SPFFT_BENCH_TUNE");
     if (cfg.help) {
       return 0;

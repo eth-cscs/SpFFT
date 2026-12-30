@@ -3,10 +3,11 @@
 #pragma once
 
 // Single-block kernels of gpu/fft_kernels.cuh compiled ahead of time for common lengths. Plans
-// with only these lengths need no runtime compilation. Configure SPFFT_GPU_AOT_LENGTHS to change
-// the precompiled direct Stockham lengths. The gpu/fft_aot_*.cu sources instantiate the kernels of
-// one precision and direction each so they compile in parallel, and CMake compiles each active
-// profile into its own object library and namespace for only the architectures that select it.
+// with only these lengths need no runtime compilation. Configure SPFFT_GPU_AOT_MIN_LENGTH,
+// SPFFT_GPU_AOT_MAX_LENGTH and SPFFT_GPU_AOT_PRIMES to change the precompiled direct Stockham
+// lengths. The gpu/fft_aot_*.cu sources instantiate the kernels of one precision and direction
+// each so they compile in parallel, and CMake compiles each active profile into its own object
+// library and namespace for only the architectures that select it.
 
 // nvcc includes the CUDA runtime header implicitly; HIP compilers do not. fft_kernels.cuh itself
 // stays free of runtime headers for runtime compilation.
@@ -15,6 +16,7 @@
 #endif
 
 #include <spfft/config.h>
+#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <utility>
@@ -170,12 +172,13 @@ const void* select_length(int n, int band, const Parameters& params, std::index_
     (void)params;
     return nullptr;
   } else {
-    const void* fn = nullptr;
-    ((n == aot_lengths[L] &&
-      (fn = select_kernel<C, Axis, aot_lengths[L], Forward, IsReal, Multiply>(band, params),
-       true)) ||
-     ...);
-    return fn;
+    // An array instead of a fold expression, whose operand count is limited (256 in older clang).
+    using Select = const void* (*)(int, const Parameters&);
+    static constexpr Select kSelect[] = {
+        &select_kernel<C, Axis, aot_lengths[L], Forward, IsReal, Multiply>...};
+    const auto it = std::lower_bound(std::begin(aot_lengths), std::end(aot_lengths), n);
+    if (it == std::end(aot_lengths) || *it != n) return nullptr;
+    return kSelect[it - std::begin(aot_lengths)](band, params);
   }
 }
 

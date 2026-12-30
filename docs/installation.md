@@ -35,7 +35,9 @@ $ ctest --preset cuda
 | Option | Default | Description |
 | --- | --- | --- |
 | `SPFFT_GPU_BACKEND` | `OFF` | GPU backend: `OFF`, `CUDA` or `ROCM`. |
-| `SPFFT_GPU_AOT_LENGTHS` | `32;64;...;1024` | Semicolon-separated direct Stockham FFT lengths (prime factors up to 31) compiled ahead of time for GPU builds. Set to an empty string or `OFF` to compile all GPU kernels at runtime. |
+| `SPFFT_GPU_AOT_MIN_LENGTH` | `32` | Smallest FFT length compiled ahead of time for GPU builds. |
+| `SPFFT_GPU_AOT_MAX_LENGTH` | `1024` | Largest FFT length compiled ahead of time for GPU builds. |
+| `SPFFT_GPU_AOT_PRIMES` | `2;3;5` | Semicolon-separated prime factors (up to 31). All lengths in the range above without any other prime factor are compiled ahead of time. Set to an empty string or `OFF` to compile all GPU kernels at runtime. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
 | `SPFFT_FORTRAN` | `OFF` | Build the [Fortran interface](api/fortran.md). |
@@ -59,10 +61,14 @@ For CUDA (and ROCm on CMake 3.28 or newer), SpFFT defaults to targeting the GPUs
 configuration (`CMAKE_CUDA_ARCHITECTURES=native` / `CMAKE_HIP_ARCHITECTURES=native`). When
 building without a GPU or targeting other machines, set the target architectures explicitly, for
 example `-DCMAKE_CUDA_ARCHITECTURES="80;90"` or `-DCMAKE_HIP_ARCHITECTURES=gfx942`. Each
-additional architecture increases build time and library size because the FFT lengths in
-`SPFFT_GPU_AOT_LENGTHS` are compiled ahead of time (set `-DSPFFT_GPU_AOT_LENGTHS=""` or `OFF` to
-disable ahead-of-time compilation). Other lengths are compiled with NVRTC or hipRTC at plan
-creation.
+additional architecture increases build time and library size because the FFT lengths
+selected by the `SPFFT_GPU_AOT_*` options are compiled ahead of time. Other lengths are compiled
+with NVRTC or hipRTC at plan creation.
+
+The defaults select 69 lengths. To reduce build time and library size, narrow the range or the prime
+factors: for example, `-DSPFFT_GPU_AOT_PRIMES=2` compiles only the powers of two from 32 to 1024, and
+`-DSPFFT_GPU_AOT_PRIMES=OFF` disables ahead-of-time compilation. Conversely,
+`-DSPFFT_GPU_AOT_PRIMES="2;3;5;7"` adds the lengths with a factor of 7, for a total of 121.
 
 ## Using SpFFT from CMake
 

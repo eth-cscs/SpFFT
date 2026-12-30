@@ -476,12 +476,12 @@ To add or change a knob:
 
 ### Precompiled kernels
 
-SpFFT precompiles direct single-block kernels for the lengths configured in the CMake option
-`SPFFT_GPU_AOT_LENGTHS` (generated into `aot_lengths`). Each targeted GPU architecture compiles
-only the profile it selects at run time (the backend baseline or its architecture profile); if the
-target architectures cannot be determined at configure time, all profiles of the backend are
-compiled together. z kernels, and y kernels in ROCm builds, also come with every thread count that
-a pass with few lines may use. Identical configurations share one kernel. A pass uses a precompiled
+SpFFT precompiles direct single-block kernels for the lengths selected by the CMake options
+`SPFFT_GPU_AOT_MIN_LENGTH`, `SPFFT_GPU_AOT_MAX_LENGTH` and `SPFFT_GPU_AOT_PRIMES` (generated into
+`aot_lengths`). Each targeted GPU architecture compiles only the profile it selects at run time (the
+backend baseline or its architecture profile); if the target architectures cannot be determined at
+configure time, all profiles of the backend are compiled together. z kernels, and y kernels in ROCm
+builds, also come with every thread count that a pass with few lines may use. Identical configurations share one kernel. A pass uses a precompiled
 kernel if its parameters equal a catalog configuration. Otherwise the kernel is compiled at plan
 creation, which shows as `aot=0` in the trace. Parameter entries with a line range are not in the
 catalog, because the line count is only known at plan creation.

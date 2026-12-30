@@ -8,7 +8,8 @@
 
 namespace spfft::detail::gpu_fft {
 
-// Physical lengths with precompiled direct single-block kernels (from SPFFT_GPU_AOT_LENGTHS).
+// Physical lengths with precompiled direct single-block kernels (from the SPFFT_GPU_AOT_*
+// CMake options), in ascending order.
 inline constexpr std::array<int, @SPFFT_GPU_AOT_LENGTHS_COUNT@>
     aot_lengths@SPFFT_GPU_AOT_LENGTHS_INIT@;
 

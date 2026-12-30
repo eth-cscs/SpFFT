@@ -52,11 +52,14 @@ option(SPFFT_MULTI_ARCH
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
 
-set(SPFFT_GPU_AOT_LENGTHS
-  "32;64;90;96;120;125;128;144;160;180;192;200;216;240;250;256;270;300;320;360;375;400;512;540;1024"
-  CACHE STRING
-  "Semicolon-separated FFT lengths for ahead-of-time GPU kernel compilation (empty or OFF to disable)"
-)
+# Ahead-of-time GPU kernels are compiled for all FFT lengths in [MIN_LENGTH, MAX_LENGTH] whose prime
+# factors are all in PRIMES.
+set(SPFFT_GPU_AOT_MIN_LENGTH "32" CACHE STRING
+  "Smallest FFT length for ahead-of-time GPU kernel compilation")
+set(SPFFT_GPU_AOT_MAX_LENGTH "1024" CACHE STRING
+  "Largest FFT length for ahead-of-time GPU kernel compilation")
+set(SPFFT_GPU_AOT_PRIMES "2;3;5" CACHE STRING
+  "Semicolon-separated prime factors (up to 31) of the FFT lengths for ahead-of-time GPU kernel compilation (empty or OFF to disable)")
 
 option(SPFFT_FETCH_DEPS "Download missing dependencies via FetchContent" ON)
 cmake_dependent_option(SPFFT_FETCH_HIGHWAY
@@ -89,40 +92,63 @@ if(NOT SPFFT_GPU OR NOT SPFFT_MPI)
   set(SPFFT_GPU_DIRECT OFF)
 endif()
 
-# Validate and normalize SPFFT_GPU_AOT_LENGTHS.
-string(TOUPPER "${SPFFT_GPU_AOT_LENGTHS}" _spfft_aot_upper)
-if(_spfft_aot_upper STREQUAL "" OR _spfft_aot_upper STREQUAL "OFF" OR _spfft_aot_upper STREQUAL "NONE")
-  set(_spfft_aot_lengths)
-else()
-  set(_spfft_aot_lengths ${SPFFT_GPU_AOT_LENGTHS})
-  list(REMOVE_DUPLICATES _spfft_aot_lengths)
-  foreach(_n IN LISTS _spfft_aot_lengths)
-    if(NOT _n MATCHES "^[1-9][0-9]*$" OR _n GREATER 2147483647)
-      message(FATAL_ERROR
-        "Invalid entry '${_n}' in SPFFT_GPU_AOT_LENGTHS: expected a semicolon-separated list of positive integers.")
-    endif()
-    set(_rem "${_n}")
-    foreach(_p IN ITEMS 2 3 5 7 11 13 17 19 23 29 31)
-      math(EXPR _mod "${_rem} % ${_p}")
-      while(_mod EQUAL 0)
-        math(EXPR _rem "${_rem} / ${_p}")
-        math(EXPR _mod "${_rem} % ${_p}")
-      endwhile()
-    endforeach()
-    if(NOT _rem EQUAL 1)
-      message(FATAL_ERROR
-        "Invalid entry '${_n}' in SPFFT_GPU_AOT_LENGTHS: only direct Stockham lengths (prime factors up to 31) can be precompiled.")
-    endif()
-    if(_n GREATER 4096)
-      message(WARNING
-        "SPFFT_GPU_AOT_LENGTHS contains '${_n}' (> 4096), which exceeds the 64 KiB FP64 "
-        "single-block shared-memory limit on many GPUs and may compile unused AOT kernels.")
+# Collect the lengths selected by the SPFFT_GPU_AOT_* options in ascending order. CPU builds need them
+# for the GPU planner tests.
+set(_spfft_aot_lengths)
+string(TOUPPER "${SPFFT_GPU_AOT_PRIMES}" _spfft_aot_upper)
+if(NOT _spfft_aot_upper MATCHES "^(|OFF|NONE)$")
+  foreach(_var IN ITEMS SPFFT_GPU_AOT_MIN_LENGTH SPFFT_GPU_AOT_MAX_LENGTH)
+    if(NOT "${${_var}}" MATCHES "^[1-9][0-9]*$" OR "${${_var}}" LESS 2 OR "${${_var}}" GREATER 2147483647)
+      message(FATAL_ERROR "Invalid ${_var}='${${_var}}': expected an integer of at least 2.")
     endif()
   endforeach()
-  unset(_n)
-  unset(_rem)
+  if(SPFFT_GPU_AOT_MIN_LENGTH GREATER SPFFT_GPU_AOT_MAX_LENGTH)
+    message(FATAL_ERROR
+      "SPFFT_GPU_AOT_MIN_LENGTH (${SPFFT_GPU_AOT_MIN_LENGTH}) exceeds "
+      "SPFFT_GPU_AOT_MAX_LENGTH (${SPFFT_GPU_AOT_MAX_LENGTH}).")
+  endif()
+
+  # Extend all products of the previous primes by every power of the next one.
+  set(_products 1)
+  set(_primes ${SPFFT_GPU_AOT_PRIMES})
+  list(REMOVE_DUPLICATES _primes)
+  foreach(_p IN LISTS _primes)
+    if(NOT _p MATCHES "^(2|3|5|7|11|13|17|19|23|29|31)$")
+      message(FATAL_ERROR
+        "Invalid entry '${_p}' in SPFFT_GPU_AOT_PRIMES: expected a semicolon-separated list of primes up to 31.")
+    endif()
+    foreach(_n IN LISTS _products)
+      math(EXPR _n "${_n} * ${_p}")
+      while(_n LESS_EQUAL SPFFT_GPU_AOT_MAX_LENGTH)
+        list(APPEND _products ${_n})
+        math(EXPR _n "${_n} * ${_p}")
+      endwhile()
+    endforeach()
+  endforeach()
+  foreach(_n IN LISTS _products)
+    if(_n GREATER_EQUAL SPFFT_GPU_AOT_MIN_LENGTH)
+      list(APPEND _spfft_aot_lengths ${_n})
+    endif()
+  endforeach()
+  list(SORT _spfft_aot_lengths COMPARE NATURAL)
+
+  if(NOT _spfft_aot_lengths)
+    message(WARNING
+      "No FFT length from ${SPFFT_GPU_AOT_MIN_LENGTH} to ${SPFFT_GPU_AOT_MAX_LENGTH} has only the prime "
+      "factors SPFFT_GPU_AOT_PRIMES='${SPFFT_GPU_AOT_PRIMES}'. All GPU kernels are compiled at runtime.")
+  else()
+    list(GET _spfft_aot_lengths -1 _n)
+    if(_n GREATER 4096)
+      message(WARNING
+        "The SPFFT_GPU_AOT_* options select lengths up to ${_n} (> 4096), which exceed the 64 KiB FP64 "
+        "single-block shared-memory limit on many GPUs and may compile unused AOT kernels.")
+    endif()
+  endif()
+  unset(_var)
+  unset(_products)
+  unset(_primes)
   unset(_p)
-  unset(_mod)
+  unset(_n)
 endif()
 unset(_spfft_aot_upper)
 
@@ -133,6 +159,9 @@ else()
   list(JOIN _spfft_aot_lengths ", " _spfft_aot_csv)
   set(SPFFT_GPU_AOT_LENGTHS_INIT "{{${_spfft_aot_csv}}}")
   unset(_spfft_aot_csv)
+endif()
+if(SPFFT_GPU AND SPFFT_GPU_AOT_LENGTHS_COUNT GREATER 0)
+  message(STATUS "Compiling GPU kernels ahead of time for ${SPFFT_GPU_AOT_LENGTHS_COUNT} FFT lengths: ${_spfft_aot_lengths}")
 endif()
 
 if(SPFFT_CUDA)

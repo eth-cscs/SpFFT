@@ -90,6 +90,9 @@ public:
       init_xy_layout_local(setup.local.sticks_row_major);
     }
     compute_workspace_layout();
+    if (allocator_ == default_host_allocator() && ws_total_bytes_ > 0) {
+      pool_user_ = HostPoolUser::acquire();
+    }
   }
 
   void forward(const Space* input, Complex* output, ScalingType scaling) {
@@ -1353,6 +1356,7 @@ private:
   }
 
   IntType num_threads_ = 1;
+  HostPoolUser pool_user_;  // keeps the default host memory pool cached while the plan exists
   std::shared_ptr<Allocator> allocator_;
   T scale_ = T{1};
 

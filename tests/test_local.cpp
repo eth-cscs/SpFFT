@@ -4,6 +4,7 @@
 #include <spfft/spfft.hpp>
 
 #include "spfft/gpu/fft_common.hpp"
+#include "spfft/host/memory.hpp"
 #include "test_util.hpp"
 
 #include <algorithm>
@@ -1413,6 +1414,263 @@ TEST(LocalBatchParallel, ThinGridLargeBatchC2CAndR2C) {
     }
   }
   EXPECT_TRUE(alloc->ok());
+}
+
+struct MockHostBackend {
+  std::mutex mutex;
+  std::size_t alloc_calls = 0;
+  std::size_t free_calls = 0;
+  std::size_t live_blocks = 0;
+  std::size_t fail_next = 0;
+  bool fail_all = false;
+  std::unordered_map<void*, std::pair<std::size_t, std::size_t>> live;
+
+  static void* allocate(std::size_t alignment, std::size_t size, void* ctx) noexcept {
+    auto* self = static_cast<MockHostBackend*>(ctx);
+    {
+      std::lock_guard<std::mutex> lock(self->mutex);
+      ++self->alloc_calls;
+      if (self->fail_all) {
+        return nullptr;
+      }
+      if (self->fail_next > 0) {
+        --self->fail_next;
+        return nullptr;
+      }
+    }
+    void* ptr = spfft::detail::aligned_host_alloc(alignment, size);
+    if (!ptr) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(self->mutex);
+    self->live.emplace(ptr, std::pair{alignment, size});
+    ++self->live_blocks;
+    return ptr;
+  }
+
+  static void deallocate(void* ptr, void* ctx) noexcept {
+    auto* self = static_cast<MockHostBackend*>(ctx);
+    {
+      std::lock_guard<std::mutex> lock(self->mutex);
+      ++self->free_calls;
+      const auto erased = self->live.erase(ptr);
+      if (erased > 0) {
+        --self->live_blocks;
+      }
+    }
+    spfft::detail::aligned_host_free(ptr);
+  }
+
+  [[nodiscard]] spfft::detail::HostPoolBackend hooks() noexcept {
+    return {&MockHostBackend::allocate, &MockHostBackend::deallocate, this};
+  }
+};
+
+TEST(HostPool, ReuseBestFitAlignmentAndUserLifetime) {
+  MockHostBackend backend;
+  spfft::detail::HostPool pool(backend.hooks(), /*max_cached_blocks=*/16,
+                               /*min_cached_bytes=*/4096);
+
+  // Without an active user, released blocks are freed immediately.
+  void* p0 = pool.acquire(8192, 64);
+  ASSERT_NE(p0, nullptr);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p0) % 4096, 0u);
+  pool.release(p0);
+  EXPECT_EQ(backend.live_blocks, 0u);
+  EXPECT_EQ(pool.stats().cached_blocks, 0u);
+
+  // With an active user, released blocks stay cached and are reused within 2x slack.
+  pool.add_user();
+  void* p1 = pool.acquire(8192, 4096);
+  ASSERT_NE(p1, nullptr);
+  pool.release(p1);
+  EXPECT_EQ(pool.stats().cached_blocks, 1u);
+  EXPECT_EQ(backend.alloc_calls, 2u);
+
+  // 5000 bytes is within 2x of 8192 (8192 / 2 = 4096 <= 5000), so p1 is reused.
+  void* p2 = pool.acquire(5000, 64);
+  EXPECT_EQ(p2, p1);
+  EXPECT_EQ(backend.alloc_calls, 2u);
+  pool.release(p2);
+
+  // 2000 bytes is below half of 8192 (8192 / 2 = 4096 > 2000), so a new block is allocated.
+  void* p3 = pool.acquire(2000, 64);
+  EXPECT_NE(p3, p1);
+  EXPECT_EQ(backend.alloc_calls, 3u);
+  pool.release(p3);
+  EXPECT_EQ(pool.stats().cached_blocks, 2u);
+
+  // Alignment requirement: a 64-byte-aligned 2048-byte block cannot satisfy 4096-byte alignment
+  // unless its recorded alignment is >= 4096.
+  void* p4 = pool.acquire(2000, 4096);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p4) % 4096, 0u);
+  EXPECT_NE(p4, p3);
+  pool.release(p4);
+
+  // Removing the last user while a block is still in use defers freeing until release().
+  void* held = pool.acquire(8192, 4096);
+  pool.remove_user();
+  EXPECT_GT(backend.live_blocks, 0u);
+  pool.release(held);
+  EXPECT_EQ(backend.live_blocks, 0u);
+  EXPECT_EQ(pool.stats().cached_blocks, 0u);
+  EXPECT_EQ(pool.stats().peak_in_use_bytes, 0u);
+}
+
+TEST(HostPool, LruEvictionByCountAndHighWaterBytes) {
+  MockHostBackend backend;
+  spfft::detail::HostPool pool(backend.hooks(), /*max_cached_blocks=*/2,
+                               /*min_cached_bytes=*/0);
+  pool.add_user();
+
+  // Three non-overlapping sizes (>2x apart) exceed max_cached_blocks = 2; oldest is evicted.
+  void* a = pool.acquire(256, 64);
+  pool.release(a);
+  void* b = pool.acquire(4096, 4096);
+  pool.release(b);
+  void* c = pool.acquire(32768, 4096);
+  pool.release(c);
+
+  const auto st = pool.stats();
+  EXPECT_LE(st.cached_blocks, 2u);
+  EXPECT_EQ(backend.live_blocks, st.cached_blocks);
+  // Most recently used block c must still be cached and reusable.
+  void* c2 = pool.acquire(32768, 4096);
+  EXPECT_EQ(c2, c);
+  pool.release(c2);
+
+  // Now verify byte cap: peak_in_use_bytes is 32768, so max cached bytes is 65536.
+  // Adding a 65536 block raises peak to 65536 (cap 131072). Verify cap stays bounded.
+  pool.remove_user();
+  EXPECT_EQ(backend.live_blocks, 0u);
+
+  spfft::detail::HostPool byte_pool(backend.hooks(), /*max_cached_blocks=*/16,
+                                    /*min_cached_bytes=*/0);
+  byte_pool.add_user();
+  // Acquire & release distinct blocks of 4096, 16384, 65536, 262144 sequentially:
+  // peak is 262144, so cached bytes stays <= 2 * 262144 = 524288.
+  for (std::size_t sz : {std::size_t{4096}, std::size_t{16384}, std::size_t{65536},
+                         std::size_t{262144}, std::size_t{131072}, std::size_t{98304}}) {
+    void* p = byte_pool.acquire(sz, 4096);
+    byte_pool.release(p);
+    const auto bs = byte_pool.stats();
+    EXPECT_LE(bs.cached_bytes, std::max(sz, bs.peak_in_use_bytes * 2));
+  }
+  byte_pool.remove_user();
+  EXPECT_EQ(backend.live_blocks, 0u);
+}
+
+TEST(HostPool, OomReclaimsCachedBlocksBeforeRetrying) {
+  MockHostBackend backend;
+  spfft::detail::HostPool pool(backend.hooks(), /*max_cached_blocks=*/16,
+                               /*min_cached_bytes=*/4096);
+  pool.add_user();
+
+  void* a = pool.acquire(4096, 4096);
+  void* b = pool.acquire(16384, 4096);
+  pool.release(a);
+  pool.release(b);
+  EXPECT_EQ(pool.stats().cached_blocks, 2u);
+
+  // First allocation of a larger size fails, triggering cache reclamation, then retry succeeds.
+  backend.fail_next = 1;
+  void* big = pool.acquire(65536, 4096);
+  ASSERT_NE(big, nullptr);
+  EXPECT_EQ(pool.stats().cached_blocks, 0u);
+  EXPECT_EQ(backend.live_blocks, 1u);
+  pool.release(big);
+
+  // Persistent failure reclaims cached blocks and throws MemoryAllocError.
+  backend.fail_all = true;
+  EXPECT_THROW((void)pool.acquire(262144, 4096), spfft::MemoryAllocError);
+  EXPECT_EQ(pool.stats().cached_blocks, 0u);
+  EXPECT_EQ(backend.live_blocks, 0u);
+
+  backend.fail_all = false;
+  pool.remove_user();
+}
+
+TEST(HostPool, ConcurrentAcquireReleaseAndOom) {
+  MockHostBackend backend;
+  spfft::detail::HostPool pool(backend.hooks(), /*max_cached_blocks=*/8,
+                               /*min_cached_bytes=*/4096);
+  pool.add_user();
+
+  constexpr int kThreads = 6;
+  constexpr int kIters = 100;
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      const std::size_t sizes[] = {512, 4096, 12288, 32768};
+      for (int i = 0; i < kIters; ++i) {
+        const std::size_t sz = sizes[(t + i) % 4];
+        const std::size_t align = (sz >= 4096) ? 4096 : 64;
+        void* p = pool.acquire(sz, align);
+        ASSERT_NE(p, nullptr);
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p) % align, 0u);
+        std::memset(p, static_cast<int>((t + i) & 0xff), sz);
+        pool.release(p);
+      }
+    });
+  }
+  for (auto& th : threads) {
+    th.join();
+  }
+  pool.remove_user();
+  EXPECT_EQ(backend.live_blocks, 0u);
+  EXPECT_EQ(pool.stats().in_use_blocks, 0u);
+  EXPECT_EQ(pool.stats().cached_blocks, 0u);
+}
+
+TEST(HostPool, DefaultAllocatorConcurrentPlansRoundtrip) {
+  const auto c2c_indices =
+      test_util::make_random_c2c_indices(16, 16, 16, 0.3, {true, true, true}, 101);
+  const auto c2c_n = static_cast<std::size_t>(2) * (c2c_indices.size() / 3);
+  std::vector<std::complex<double>> c2c_values(c2c_n);
+  for (std::size_t i = 0; i < c2c_n; ++i) {
+    c2c_values[i] = {0.25 + 0.01 * static_cast<double>(i % 31),
+                     -0.5 + 0.02 * static_cast<double>(i % 19)};
+  }
+  const auto p2 = test_util::make_random_r2c_problem<float>(20, 18, 16, 2, 0.35, true, true, 202);
+  std::vector<std::complex<double>> p2_ref(p2.values.size());
+  for (std::size_t i = 0; i < p2.values.size(); ++i) {
+    p2_ref[i] = {static_cast<double>(p2.values[i].real()),
+                 static_cast<double>(p2.values[i].imag())};
+  }
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(2);
+
+  constexpr int kThreads = 4;
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      if (t % 2 == 0) {
+        spfft::Plan3DSparseC2C<double> plan(2, 16, 16, 16, c2c_indices, opts);
+        std::vector<std::complex<double>> space(plan.dense_buffer_size());
+        std::vector<std::complex<double>> back(plan.sparse_buffer_size());
+        for (int it = 0; it < 5; ++it) {
+          plan.backward(c2c_values.data(), space.data());
+          plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+          EXPECT_LT(test_util::rel_l2_error_complex(back.data(), c2c_values.data(), back.size()),
+                    1e-12);
+        }
+      } else {
+        spfft::Plan3DSparseR2C<float> plan(2, 20, 18, 16, p2.indices, opts);
+        std::vector<float> space(plan.dense_buffer_size());
+        std::vector<std::complex<float>> back(plan.sparse_buffer_size());
+        for (int it = 0; it < 5; ++it) {
+          plan.backward(p2.values.data(), space.data());
+          plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+          EXPECT_LT(test_util::rel_l2_error_complex(back.data(), p2_ref.data(), back.size()), 1e-5);
+        }
+      }
+    });
+  }
+  for (auto& th : threads) {
+    th.join();
+  }
 }
 
 }  // namespace

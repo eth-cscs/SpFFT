@@ -89,9 +89,10 @@ single, process-wide default allocator. This holds even when the plans are creat
 - **GPU and pinned memory** come from one pool per device, shared by all plans on that device.
   Memory released by one plan is reused by the others, in stream order (see [GPU execution](gpu.md)).
   The pooled memory is returned to the GPU runtime once no plan on the device exists.
-- **Host memory** is not pooled: each transform allocates its scratch memory from the system
-  allocator and frees it again. To reuse host scratch memory between transforms, supply a pooling
-  allocator.
+- **Host memory** comes from a process-wide pool shared by all host plans using the default
+  allocator. Released scratch memory is reused across transforms, with idle cached blocks bounded
+  by LRU eviction and reclaimed on allocation failure. The pooled memory is returned to the system
+  allocator once no host plan using the default allocator exists.
 
 In C, pass the same callbacks and `user_data` to `spfft_options_set_allocator()`, or create all
 plans from the same `SpfftOptions`. The pool state lives behind `user_data`, which the plans share.

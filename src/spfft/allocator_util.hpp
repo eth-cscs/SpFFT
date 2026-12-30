@@ -7,25 +7,20 @@
 #include <spfft/allocator.hpp>
 #include <spfft/exceptions.hpp>
 
+#include "spfft/host/memory.hpp"
+
 #ifdef SPFFT_GPU
 #include "spfft/gpu/memory.hpp"
-#endif
-
-#ifdef _WIN32
-#include <malloc.h>
 #endif
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <utility>
 
 namespace spfft::detail {
-
-inline constexpr std::size_t kHostAlignment = 64;
 
 [[nodiscard]] inline std::size_t checked_mul(std::size_t a, std::size_t b, const char* what) {
   if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
@@ -52,25 +47,6 @@ inline constexpr std::size_t kHostAlignment = 64;
   return ((value + alignment - 1) / alignment) * alignment;
 }
 
-// Host memory of size bytes (a multiple of alignment) aligned to alignment (a power of two of at
-// least alignof(void*)), or nullptr. Released with aligned_host_free. MSVC has no
-// std::aligned_alloc.
-[[nodiscard]] inline void* aligned_host_alloc(std::size_t alignment, std::size_t size) noexcept {
-#ifdef _WIN32
-  return _aligned_malloc(size, alignment);
-#else
-  return std::aligned_alloc(alignment, size);
-#endif
-}
-
-inline void aligned_host_free(void* ptr) noexcept {
-#ifdef _WIN32
-  _aligned_free(ptr);
-#else
-  std::free(ptr);
-#endif
-}
-
 class DefaultAllocator final : public Allocator {
 public:
   void* allocate(std::size_t size, std::size_t alignment, MemoryType memory_type,
@@ -82,13 +58,7 @@ public:
       throw InternalError("SpFFT: Allocation alignment must be a power of two");
     }
     if (memory_type == MemoryType::Host) {
-      const std::size_t effective_align = std::max(alignment, alignof(void*));
-      const std::size_t alloc_size = align_up(size, effective_align);
-      void* ptr = aligned_host_alloc(effective_align, alloc_size);
-      if (!ptr) {
-        throw MemoryAllocError("SpFFT: Host memory allocation failed");
-      }
-      return ptr;
+      return host_allocate(size, alignment);
     }
 #ifdef SPFFT_GPU
     // The blocks of the GPU and pinned memory pools are aligned to kGpuAlignment.
@@ -107,7 +77,7 @@ public:
       return;
     }
     if (memory_type == MemoryType::Host) {
-      aligned_host_free(ptr);
+      host_deallocate(ptr);
       return;
     }
 #ifdef SPFFT_GPU

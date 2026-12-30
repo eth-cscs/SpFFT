@@ -123,11 +123,11 @@ as the forward X transform loads it.
 
 Configure with `-DSPFFT_BUILD_BENCHMARKS=ON` and build the `bench_spfft` target.
 For example, compare the two call patterns on the SIRIUS Si512 wave-function grid
-using eight CPU threads with pooled scratch memory or a GPU with device buffers.
+using eight CPU threads or a GPU with device buffers.
 
 ```sh
 bench=build/bin/bench_spfft
-"$bench" --compare-product --case Si512-wf -t c2c -T 8 --pool -w 10 -n 100
+"$bench" --compare-product --case Si512-wf -t c2c -T 8 -w 10 -n 100
 "$bench" --compare-product --case Si512-wf -t c2c --gpu -w 10 -n 100
 ```
 

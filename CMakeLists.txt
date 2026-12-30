@@ -54,7 +54,7 @@ set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
 
 # Ahead-of-time GPU kernels are compiled for all FFT lengths in [MIN_LENGTH, MAX_LENGTH] whose prime
 # factors are all in PRIMES.
-set(SPFFT_GPU_AOT_MIN_LENGTH "32" CACHE STRING
+set(SPFFT_GPU_AOT_MIN_LENGTH "16" CACHE STRING
   "Smallest FFT length for ahead-of-time GPU kernel compilation")
 set(SPFFT_GPU_AOT_MAX_LENGTH "1024" CACHE STRING
   "Largest FFT length for ahead-of-time GPU kernel compilation")

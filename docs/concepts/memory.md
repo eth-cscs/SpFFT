@@ -97,7 +97,8 @@ single, process-wide default allocator. This holds even when the plans are creat
   always the last released block); the least recently used blocks are freed first. Destroying a plan
   frees the cached blocks that no remaining plan can reuse, and lowers the peak to at most the total
   scratch memory of the remaining plans. All cached blocks are freed if the pool itself fails to
-  allocate memory, and once no host plan using the default allocator exists.
+  allocate memory, and once no host plan that needs scratch memory from the default allocator exists
+  (a plan without any sticks needs none).
 
 In C, pass the same callbacks and `user_data` to `spfft_options_set_allocator()`, or create all
 plans from the same `SpfftOptions`. The pool state lives behind `user_data`, which the plans share.

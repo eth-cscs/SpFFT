@@ -241,6 +241,11 @@ private:
   }
 
   void compute_workspace_layout() {
+    ws_total_bytes_ = 0;
+    ws_align_ = kHostAlignment;
+    if (num_global_sticks_ == 0) {
+      return;
+    }
     constexpr const char* kOverflow = "SpFFT: Workspace size overflow";
     auto add_part = [&](std::size_t bytes, std::size_t& out_off, std::size_t& out_bytes) {
       out_bytes = bytes;
@@ -254,8 +259,6 @@ private:
       out_off = ws_total_bytes_;
       ws_total_bytes_ = checked_add(ws_total_bytes_, bytes, kOverflow);
     };
-    ws_total_bytes_ = 0;
-    ws_align_ = kHostAlignment;
     if (num_local_sticks_ > 0) {
       const std::size_t sticks_total_elems =
           parallel_batches_

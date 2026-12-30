@@ -124,7 +124,6 @@ def main() -> int:
         help="Launcher of multi-rank runs, with {ranks} and {threads} substituted "
         "(default: Open MPI's mpirun)",
     )
-    parser.add_argument("--pool", action="store_true", help="Use pooling spfft::Allocator")
     parser.add_argument("--save-json", default="", help="Optional path to dump raw JSON results")
     args = parser.parse_args()
 
@@ -135,8 +134,6 @@ def main() -> int:
         extra_args.append("--no-gpu-direct")
     if args.flush:
         extra_args.append("--flush")
-    if args.pool:
-        extra_args.append("--pool")
 
     title_extra = []
     if args.gpu:
@@ -147,8 +144,6 @@ def main() -> int:
         title_extra.append(f"{args.threads} thread{'s' if args.threads != 1 else ''}")
     if args.flush:
         title_extra.append("cache flush")
-    if args.pool:
-        title_extra.append("pooled")
 
     print(
         f"### {args.type.upper()} {args.precision} ({', '.join(title_extra)})\n",

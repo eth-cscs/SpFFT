@@ -24,7 +24,6 @@
 #include <iostream>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <random>
 #include <span>
@@ -35,69 +34,6 @@
 #include <vector>
 
 namespace {
-
-// Simple RAII host memory pool implementing spfft::Allocator so transient scratch workspaces are
-// reused across transform calls without repeated OS mmap/munmap page faults.
-class HostPoolAllocator final : public spfft::Allocator {
-public:
-  HostPoolAllocator() = default;
-
-  ~HostPoolAllocator() override {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& blk : free_blocks_) {
-      std::free(blk.ptr);
-    }
-    free_blocks_.clear();
-  }
-
-  HostPoolAllocator(const HostPoolAllocator&) = delete;
-  HostPoolAllocator& operator=(const HostPoolAllocator&) = delete;
-
-  void* allocate(std::size_t size, std::size_t alignment, spfft::MemoryType memory_type,
-                 void* /*gpu_stream*/) override {
-    if (memory_type != spfft::MemoryType::Host) {
-      throw spfft::NotImplementedError("HostPoolAllocator only supports Host memory");
-    }
-    const std::size_t eff_align = std::max(alignment, alignof(void*));
-    const std::size_t alloc_size = ((size + eff_align - 1) / eff_align) * eff_align;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      for (auto it = free_blocks_.begin(); it != free_blocks_.end(); ++it) {
-        if (it->size == alloc_size && it->alignment >= eff_align) {
-          void* ptr = it->ptr;
-          free_blocks_.erase(it);
-          return ptr;
-        }
-      }
-    }
-    void* ptr = std::aligned_alloc(eff_align, alloc_size);
-    if (!ptr) {
-      throw spfft::MemoryAllocError("HostPoolAllocator: aligned_alloc failed");
-    }
-    return ptr;
-  }
-
-  void deallocate(void* ptr, std::size_t size, std::size_t alignment,
-                  spfft::MemoryType /*memory_type*/, void* /*gpu_stream*/) noexcept override {
-    if (!ptr) {
-      return;
-    }
-    const std::size_t eff_align = std::max(alignment, alignof(void*));
-    const std::size_t alloc_size = ((size + eff_align - 1) / eff_align) * eff_align;
-    std::lock_guard<std::mutex> lock(mutex_);
-    free_blocks_.push_back({ptr, alloc_size, eff_align});
-  }
-
-private:
-  struct Block {
-    void* ptr;
-    std::size_t size;
-    std::size_t alignment;
-  };
-
-  std::mutex mutex_;
-  std::vector<Block> free_blocks_;
-};
 
 template <typename T, bool R2C>
 class PlanRunner {
@@ -146,9 +82,6 @@ private:
 #endif
     } else {
       opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(cfg.num_threads);
-      if (cfg.use_pool) {
-        opts.set_allocator(std::make_shared<HostPoolAllocator>());
-      }
     }
     std::span<const spfft::IntType> indices(p.triplets.data(), p.triplets.size());
     if (p.distributed()) {
@@ -678,7 +611,7 @@ std::vector<std::string> read_tune_list(const std::string& path) {
 template <typename T, bool R2C>
 spfft_bench::BenchResult run_typed(const spfft_bench::BenchConfig& cfg,
                                    const spfft_bench::Problem& p) {
-  const std::string lib_name = cfg.use_gpu ? "spfft_gpu" : (cfg.use_pool ? "spfft_pool" : "spfft");
+  const std::string lib_name = cfg.use_gpu ? "spfft_gpu" : "spfft";
   if (cfg.compare_product) return compare_product<T, R2C>(cfg, p, lib_name);
   return spfft_bench::execute_benchmark<T, R2C>(
       cfg, p, lib_name,

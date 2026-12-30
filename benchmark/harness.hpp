@@ -193,7 +193,6 @@ struct BenchConfig {
   int iters = 10;
   bool compare_product = false;
   bool flush_cache = false;
-  bool use_pool = false;
   bool help = false;  // --help: usage printed, nothing to run
   bool use_gpu = false;
   bool gpu_events = false;
@@ -245,7 +244,6 @@ inline void print_usage(const char* prog) {
       << "  -n <iters>           Timed iterations (default: 10)\n"
       << "  --flush              Flush L3 cache before every timed iteration\n"
       << "  --compare-product    Compare backward/multiply/forward with the combined call\n"
-      << "  --pool               Use pooling spfft::Allocator\n"
       << "  --gpu                (GPU builds) Execute on GPU with device buffers\n"
       << "  --no-gpu-direct      (GPU+MPI builds) Stage MPI exchanges through host memory\n"
       << "  --json               Emit compact JSON output line\n"
@@ -406,8 +404,6 @@ inline BenchConfig parse_args(int argc, const char* const* argv, BenchConfig cfg
       cfg.flush_cache = true;
     } else if (arg == "--compare-product") {
       cfg.compare_product = true;
-    } else if (arg == "--pool") {
-      cfg.use_pool = true;
     } else if (arg == "--gpu") {
       cfg.use_gpu = true;
     } else if (arg == "--no-gpu-direct") {
@@ -457,10 +453,9 @@ inline BenchConfig parse_args(int argc, const char* const* argv, BenchConfig cfg
   if (cfg.warmup < 0) {
     throw std::runtime_error("-w must not be negative");
   }
-  // The GPU runs use neither: do not report them as used.
-  if (cfg.use_gpu && (cfg.use_pool || cfg.flush_cache)) {
-    std::cerr << "Warning: --pool and --flush apply to host runs only and are ignored with --gpu\n";
-    cfg.use_pool = false;
+  // --flush only applies to host runs: do not report it as used on GPU.
+  if (cfg.use_gpu && cfg.flush_cache) {
+    std::cerr << "Warning: --flush applies to host runs only and is ignored with --gpu\n";
     cfg.flush_cache = false;
   }
   return cfg;
@@ -560,7 +555,6 @@ struct BenchResult {
   Precision precision = Precision::Double;
   int num_ranks = 1;
   int num_threads = 1;
-  bool use_pool = false;
   bool flush_cache = false;
 
   int product_iters = 0;
@@ -668,7 +662,6 @@ inline BenchResult make_result(const BenchConfig& cfg, const Problem& p,
   res.precision = cfg.precision;
   res.num_ranks = p.num_ranks;
   res.num_threads = cfg.use_gpu ? 1 : cfg.num_threads;
-  res.use_pool = cfg.use_pool;
   res.flush_cache = cfg.flush_cache;
 
   return res;
@@ -853,7 +846,6 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
               << "\","
               << "\"ranks\":" << r.num_ranks << ","
               << "\"threads\":" << r.num_threads << ","
-              << "\"pool\":" << (r.use_pool ? "true" : "false") << ","
               << "\"flush\":" << (r.flush_cache ? "true" : "false") << "," << std::setprecision(6);
     if (r.product_iters) {
       std::cout << "\"iterations\":" << r.product_iters
@@ -877,7 +869,7 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
             << r.dim_z << ", " << std::setprecision(2) << r.fill_pct << "% fill, "
             << (r.r2c ? "R2C" : "C2C") << ", "
             << (r.precision == Precision::Double ? "double" : "float") << ", ranks=" << r.num_ranks
-            << ", threads=" << r.num_threads << (r.use_pool ? ", pool" : "") << ")\n";
+            << ", threads=" << r.num_threads << ")\n";
   if (r.product_iters) {
     std::cout << std::setprecision(5) << "  median over " << r.product_iters
               << " pairs | separate: " << r.separate_ms << " ms | combined: " << r.combined_ms

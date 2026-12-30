@@ -8,7 +8,6 @@ target_sources(spfft
     spfft/c_api.cpp
     spfft/communicator.cpp
     spfft/exceptions.cpp
-    spfft/host/memory.cpp
     spfft/host/simd_fft_double.cpp
     spfft/host/simd_fft_float.cpp
     spfft/options.cpp

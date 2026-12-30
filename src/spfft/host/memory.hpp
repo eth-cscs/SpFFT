@@ -2,7 +2,7 @@
 
 #pragma once
 
-// Host memory pool and allocation entry points used by DefaultAllocator.
+// Host memory pool used by DefaultAllocator.
 
 #include <spfft/exceptions.hpp>
 
@@ -16,7 +16,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -75,6 +77,9 @@ struct HostPoolStats {
 //   alignments.
 // - Idle cached blocks are bounded by max_cached_blocks and max(min_cached_bytes, 2 * peak in-use
 //   bytes), evicting least-recently-used blocks outside the lock.
+// - Each user registers the size of the workspace it requests, with at most one in use at a time.
+//   When a user goes away, blocks that no remaining user can reuse are freed, and the peak in-use
+//   bytes are lowered to what the remaining users can reach.
 // - On allocation failure, all cached blocks are reclaimed outside the lock before retrying.
 // - All cached blocks are freed once there is neither an active user (HostPoolUser) nor a block
 //   in use.
@@ -100,21 +105,36 @@ public:
   HostPool(const HostPool&) = delete;
   HostPool& operator=(const HostPool&) = delete;
 
-  void add_user() noexcept {
+  // Registers a user that requests blocks of workspace_bytes.
+  void add_user(std::size_t workspace_bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ++num_users_;
+    user_sizes_.insert(workspace_bytes);
+    user_bytes_ += workspace_bytes;
   }
 
-  void remove_user() noexcept {
+  // Removes a user registered with the same workspace_bytes.
+  void remove_user(std::size_t workspace_bytes) noexcept {
     std::vector<Block> unused;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (num_users_ > 0) {
-        --num_users_;
+      const auto it = user_sizes_.find(workspace_bytes);
+      if (it == user_sizes_.end()) {
+        return;
       }
-      unused = take_unused();
+      user_sizes_.erase(it);
+      user_bytes_ -= workspace_bytes;
+      if (user_sizes_.empty() && in_use_.empty()) {
+        unused.swap(cached_);
+        cached_bytes_ = 0;
+        peak_in_use_bytes_ = 0;
+      } else {
+        peak_in_use_bytes_ = std::max(in_use_bytes_, std::min(peak_in_use_bytes_, user_bytes_));
+        evict_unusable(unused);
+        evict_lru(unused);
+      }
+      begin_free(!unused.empty());
     }
-    free_blocks(unused);
+    finish_free(nullptr, unused);
   }
 
   [[nodiscard]] void* acquire(std::size_t size, std::size_t alignment) {
@@ -137,40 +157,10 @@ public:
     }
     const std::size_t alloc_size = ((size + block_align - 1) / block_align) * block_align;
 
+    std::uint64_t epoch = free_epoch();
     void* ptr = backend_.allocate(block_align, alloc_size, backend_.ctx);
-    if (!ptr) {
-      // Out of memory: return cached blocks to the system allocator and wait for any concurrent
-      // reclaim already in flight before retrying.
-      for (;;) {
-        std::vector<Block> cached;
-        {
-          std::unique_lock<std::mutex> lock(mutex_);
-          if (!cached_.empty()) {
-            cached.swap(cached_);
-            cached_bytes_ = 0;
-            ++reclaiming_;
-          } else if (reclaiming_ > 0) {
-            reclaim_cv_.wait(lock, [&] { return reclaiming_ == 0 || !cached_.empty(); });
-            if (!cached_.empty()) {
-              continue;
-            }
-          } else {
-            break;
-          }
-        }
-        if (!cached.empty()) {
-          free_blocks(cached);
-          {
-            std::lock_guard<std::mutex> lock(mutex_);
-            --reclaiming_;
-          }
-          reclaim_cv_.notify_all();
-        }
-        ptr = backend_.allocate(block_align, alloc_size, backend_.ctx);
-        if (ptr) {
-          break;
-        }
-      }
+    while (!ptr && reclaim(epoch)) {
+      ptr = backend_.allocate(block_align, alloc_size, backend_.ctx);
     }
     if (!ptr) {
       throw MemoryAllocError("SpFFT: Host memory allocation failed");
@@ -203,7 +193,7 @@ public:
       in_use_.erase(it);
       in_use_bytes_ -= block.bytes;
 
-      if (num_users_ == 0 && in_use_.empty()) {
+      if (user_sizes_.empty() && in_use_.empty()) {
         direct_free = block.ptr;
         evicted.swap(cached_);
         cached_bytes_ = 0;
@@ -220,17 +210,15 @@ public:
         }
         evict_lru(evicted);
       }
+      begin_free(direct_free != nullptr || !evicted.empty());
     }
-    if (direct_free) {
-      backend_.deallocate(direct_free, backend_.ctx);
-    }
-    free_blocks(evicted);
+    finish_free(direct_free, evicted);
   }
 
   [[nodiscard]] HostPoolStats stats() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return HostPoolStats{
-        .users = num_users_,
+        .users = user_sizes_.size(),
         .in_use_blocks = in_use_.size(),
         .in_use_bytes = in_use_bytes_,
         .peak_in_use_bytes = peak_in_use_bytes_,
@@ -254,16 +242,60 @@ private:
     blocks.clear();
   }
 
-  // The cached blocks if the pool has neither users nor blocks in use, else none. Called with
-  // mutex_ held.
-  [[nodiscard]] std::vector<Block> take_unused() noexcept {
-    std::vector<Block> unused;
-    if (num_users_ == 0 && in_use_.empty()) {
-      unused.swap(cached_);
-      cached_bytes_ = 0;
-      peak_in_use_bytes_ = 0;
+  // Whether a cached block of bytes may serve a request of size (see take_cached).
+  [[nodiscard]] static bool fits(std::size_t bytes, std::size_t size) noexcept {
+    return bytes >= size && bytes / 2 <= size;
+  }
+
+  [[nodiscard]] std::uint64_t free_epoch() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return free_epoch_;
+  }
+
+  // Announces blocks about to be freed without the lock, so that failed allocations wait for them.
+  // Called with mutex_ held, followed by finish_free() without it.
+  void begin_free(bool any) noexcept {
+    if (any) {
+      ++pending_frees_;
     }
-    return unused;
+  }
+
+  // Frees ptr (if not null) and blocks, as announced by begin_free().
+  void finish_free(void* ptr, std::vector<Block>& blocks) noexcept {
+    if (!ptr && blocks.empty()) {
+      return;
+    }
+    if (ptr) {
+      backend_.deallocate(ptr, backend_.ctx);
+    }
+    free_blocks(blocks);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      --pending_frees_;
+      ++free_epoch_;
+    }
+    reclaim_cv_.notify_all();
+  }
+
+  // After a failed allocation: frees all cached blocks, or waits for frees in flight. Returns
+  // whether memory was freed since epoch, i.e. whether to retry, and updates epoch. epoch must be
+  // read before the allocation, so that a free completing right after the failure is not missed.
+  [[nodiscard]] bool reclaim(std::uint64_t& epoch) noexcept {
+    std::vector<Block> blocks;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      reclaim_cv_.wait(
+          lock, [&] { return !cached_.empty() || free_epoch_ != epoch || pending_frees_ == 0; });
+      if (cached_.empty()) {
+        return std::exchange(epoch, free_epoch_) != free_epoch_;
+      }
+      blocks.swap(cached_);
+      cached_bytes_ = 0;
+      begin_free(true);
+    }
+    finish_free(nullptr, blocks);
+    epoch = free_epoch();
+    return true;
   }
 
   // Smallest cached block of at least size and at most twice that with sufficient alignment,
@@ -272,7 +304,7 @@ private:
     std::lock_guard<std::mutex> lock(mutex_);
     auto best = cached_.end();
     for (auto it = cached_.begin(); it != cached_.end(); ++it) {
-      if (it->bytes < size || it->bytes / 2 > size || it->alignment < min_align) {
+      if (!fits(it->bytes, size) || it->alignment < min_align) {
         continue;
       }
       if (best == cached_.end() || it->bytes < best->bytes ||
@@ -294,6 +326,29 @@ private:
     return ptr;
   }
 
+  // Moves the cached block at victim to evicted. Called with mutex_ held.
+  void evict(std::vector<Block>::iterator victim, std::vector<Block>& evicted) noexcept {
+    try {
+      evicted.push_back(*victim);
+    } catch (...) {
+      backend_.deallocate(victim->ptr, backend_.ctx);
+      ++free_epoch_;
+    }
+    cached_bytes_ -= victim->bytes;
+    cached_.erase(victim);
+  }
+
+  // Evict cached blocks that fit the workspace of no user. Called with mutex_ held.
+  void evict_unusable(std::vector<Block>& evicted) noexcept {
+    for (std::size_t i = cached_.size(); i-- > 0;) {
+      // The smallest workspace a block may serve is half its size.
+      const auto size = user_sizes_.lower_bound(cached_[i].bytes / 2);
+      if (size == user_sizes_.end() || !fits(cached_[i].bytes, *size)) {
+        evict(cached_.begin() + static_cast<std::ptrdiff_t>(i), evicted);
+      }
+    }
+  }
+
   // Evict least-recently-used cached blocks beyond the configured count or byte limits. Called
   // with mutex_ held.
   void evict_lru(std::vector<Block>& evicted) noexcept {
@@ -307,13 +362,7 @@ private:
       auto victim = std::min_element(
           cached_.begin(), cached_.end(),
           [](const Block& a, const Block& b) { return a.last_used < b.last_used; });
-      try {
-        evicted.push_back(*victim);
-      } catch (...) {
-        backend_.deallocate(victim->ptr, backend_.ctx);
-      }
-      cached_bytes_ -= victim->bytes;
-      cached_.erase(victim);
+      evict(victim, evicted);
     }
   }
 
@@ -322,8 +371,10 @@ private:
   std::size_t min_cached_bytes_ = kDefaultMinCachedHostBytes;
   mutable std::mutex mutex_;
   std::condition_variable reclaim_cv_;
-  std::size_t reclaiming_ = 0;
-  std::size_t num_users_ = 0;
+  std::size_t pending_frees_ = 0;  // batches of blocks being freed without the lock
+  std::uint64_t free_epoch_ = 0;   // incremented after blocks were freed
+  std::multiset<std::size_t> user_sizes_;
+  std::size_t user_bytes_ = 0;  // sum of user_sizes_
   std::size_t in_use_bytes_ = 0;
   std::size_t peak_in_use_bytes_ = 0;
   std::size_t cached_bytes_ = 0;
@@ -332,31 +383,41 @@ private:
   std::vector<Block> cached_;
 };
 
-// Allocate host memory from the process-wide default pool. Throws on failure or invalid arguments.
-void* host_allocate(std::size_t size, std::size_t alignment);
-
-// Release memory from host_allocate() back to the process-wide default pool.
-void host_deallocate(void* ptr) noexcept;
-
-// Host memory released to the pool of host_allocate() stays cached for reuse while a HostPoolUser
-// exists (each host plan using the default allocator holds one), and is returned to the system
-// allocator once there is neither a user nor memory in use.
+// Keeps the blocks released to a pool cached for reuse while it exists (each host plan using the
+// default allocator holds one). Shares ownership of the pool.
 class HostPoolUser {
 public:
   HostPoolUser() noexcept = default;
-  [[nodiscard]] static HostPoolUser acquire() noexcept;
-  ~HostPoolUser() noexcept;
+  HostPoolUser(std::shared_ptr<HostPool> pool, std::size_t workspace_bytes)
+      : workspace_bytes_(workspace_bytes) {
+    pool->add_user(workspace_bytes);
+    pool_ = std::move(pool);
+  }
+  ~HostPoolUser() noexcept { reset(); }
 
   HostPoolUser(const HostPoolUser&) = delete;
   HostPoolUser& operator=(const HostPoolUser&) = delete;
-  HostPoolUser(HostPoolUser&& other) noexcept;
-  HostPoolUser& operator=(HostPoolUser&& other) noexcept;
+  HostPoolUser(HostPoolUser&& other) noexcept
+      : pool_(std::move(other.pool_)), workspace_bytes_(other.workspace_bytes_) {}
+  HostPoolUser& operator=(HostPoolUser&& other) noexcept {
+    if (this != &other) {
+      reset();
+      pool_ = std::move(other.pool_);
+      workspace_bytes_ = other.workspace_bytes_;
+    }
+    return *this;
+  }
 
 private:
-  explicit HostPoolUser(bool active) noexcept;
-  void reset() noexcept;
+  void reset() noexcept {
+    if (pool_) {
+      pool_->remove_user(workspace_bytes_);
+      pool_.reset();
+    }
+  }
 
-  bool active_ = false;
+  std::shared_ptr<HostPool> pool_;
+  std::size_t workspace_bytes_ = 0;
 };
 
 }  // namespace spfft::detail

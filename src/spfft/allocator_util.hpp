@@ -58,7 +58,7 @@ public:
       throw InternalError("SpFFT: Allocation alignment must be a power of two");
     }
     if (memory_type == MemoryType::Host) {
-      return host_allocate(size, alignment);
+      return host_pool_->acquire(size, alignment);
     }
 #ifdef SPFFT_GPU
     // The blocks of the GPU and pinned memory pools are aligned to kGpuAlignment.
@@ -77,21 +77,26 @@ public:
       return;
     }
     if (memory_type == MemoryType::Host) {
-      host_deallocate(ptr);
+      host_pool_->release(ptr);
       return;
     }
 #ifdef SPFFT_GPU
     gpu_deallocate(ptr, memory_type, gpu_stream);
 #endif
   }
+
+  [[nodiscard]] const std::shared_ptr<HostPool>& host_pool() const noexcept { return host_pool_; }
+
+private:
+  // Owned here rather than by a static object, so that plans, which share ownership of their
+  // allocator, can outlive the static objects of the library.
+  std::shared_ptr<HostPool> host_pool_ = std::make_shared<HostPool>();
 };
 
-inline std::shared_ptr<Allocator> default_allocator() {
+inline std::shared_ptr<DefaultAllocator> default_allocator() {
   static auto instance = std::make_shared<DefaultAllocator>();
   return instance;
 }
-
-inline std::shared_ptr<Allocator> default_host_allocator() { return default_allocator(); }
 
 class CAllocatorAdapter final : public Allocator {
 public:

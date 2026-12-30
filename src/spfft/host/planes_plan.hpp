@@ -73,7 +73,7 @@ public:
   PlanesPlan(PlanSetup setup, const Options& opts)
       : PlanLayout(std::move(setup.layout)),
         num_threads_(resolve_num_threads(opts)),
-        allocator_(opts.allocator() ? opts.allocator() : default_host_allocator()),
+        allocator_(opts.allocator() ? opts.allocator() : default_allocator()),
         scale_(static_cast<T>(scale_factor())),
         rank_stick_counts_(std::move(setup.ranks.stick_counts)) {
     check_buffer_bytes(sizeof(Space), sizeof(Complex));
@@ -90,8 +90,9 @@ public:
       init_xy_layout_local(setup.local.sticks_row_major);
     }
     compute_workspace_layout();
-    if (allocator_ == default_host_allocator() && ws_total_bytes_ > 0) {
-      pool_user_ = HostPoolUser::acquire();
+    if (const auto default_alloc = default_allocator();
+        allocator_ == default_alloc && ws_total_bytes_ > 0) {
+      pool_user_ = HostPoolUser(default_alloc->host_pool(), ws_total_bytes_);
     }
   }
 

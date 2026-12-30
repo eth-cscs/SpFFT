@@ -11,6 +11,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -91,42 +92,12 @@ public:
     if (void* ptr = take_cached(bytes, stream)) {
       return ptr;
     }
+    std::uint64_t epoch = free_epoch();
     void* ptr = nullptr;
     GpuStatus status = allocate_block(&ptr, bytes);
-    if (status == kGpuErrorMemoryAllocation) {
-      // Out of memory: return cached blocks to the runtime and wait for any concurrent reclaim
-      // already in flight before retrying.
+    while (status == kGpuErrorMemoryAllocation && reclaim(epoch)) {
       gpu_ignore(status);
-      for (;;) {
-        std::vector<Block> cached;
-        {
-          std::unique_lock<std::mutex> lock(mutex_);
-          if (!cached_.empty()) {
-            cached.swap(cached_);
-            ++reclaiming_;
-          } else if (reclaiming_ > 0) {
-            reclaim_cv_.wait(lock, [&] { return reclaiming_ == 0 || !cached_.empty(); });
-            if (!cached_.empty()) {
-              continue;
-            }
-          } else {
-            break;
-          }
-        }
-        if (!cached.empty()) {
-          free_blocks(cached);
-          {
-            std::lock_guard<std::mutex> lock(mutex_);
-            --reclaiming_;
-          }
-          reclaim_cv_.notify_all();
-        }
-        status = allocate_block(&ptr, bytes);
-        if (status != kGpuErrorMemoryAllocation) {
-          break;
-        }
-        gpu_ignore(status);
-      }
+      status = allocate_block(&ptr, bytes);
     }
     gpu_check(status, pinned_ ? "HostMalloc" : "Malloc");
     try {
@@ -173,6 +144,7 @@ public:
       // Without an event the block cannot be reused safely: free it once the stream is done.
       gpu_ignore(SPFFT_RT(StreamSynchronize)(stream));
       free_block(block.ptr);
+      note_freed(0);
     }
     std::vector<Block> unused;
     {
@@ -214,8 +186,11 @@ private:
     }
   }
 
-  // Frees blocks once the work that used them is done.
-  void free_blocks(std::vector<Block>& blocks) const noexcept {
+  // Frees blocks from take_unused() or reclaim() once the work that used them is done.
+  void free_blocks(std::vector<Block>& blocks) noexcept {
+    if (blocks.empty()) {
+      return;
+    }
     for (Block& block : blocks) {
       if (block.event.get() != nullptr) {
         gpu_ignore(SPFFT_RT(EventSynchronize)(block.event.get()));
@@ -223,14 +198,51 @@ private:
       free_block(block.ptr);
     }
     blocks.clear();
+    note_freed(1);
+  }
+
+  [[nodiscard]] std::uint64_t free_epoch() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return free_epoch_;
+  }
+
+  // Records that memory was freed, completing the given number of pending frees.
+  void note_freed(std::size_t completed) noexcept {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      pending_frees_ -= completed;
+      ++free_epoch_;
+    }
+    reclaim_cv_.notify_all();
+  }
+
+  // After running out of memory: frees all cached blocks, or waits for frees in flight. Returns
+  // whether memory was freed since epoch, i.e. whether to retry, and updates epoch. epoch must be
+  // read before the allocation, so that a free completing right after the failure is not missed.
+  [[nodiscard]] bool reclaim(std::uint64_t& epoch) noexcept {
+    std::vector<Block> blocks;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      reclaim_cv_.wait(
+          lock, [&] { return !cached_.empty() || free_epoch_ != epoch || pending_frees_ == 0; });
+      if (cached_.empty()) {
+        return std::exchange(epoch, free_epoch_) != free_epoch_;
+      }
+      blocks.swap(cached_);
+      ++pending_frees_;
+    }
+    free_blocks(blocks);
+    epoch = free_epoch();
+    return true;
   }
 
   // The cached blocks if the pool has neither users nor blocks in use, else none. Called with
-  // mutex_ held.
+  // mutex_ held; the blocks must be passed to free_blocks() without it.
   [[nodiscard]] std::vector<Block> take_unused() noexcept {
     std::vector<Block> unused;
-    if (num_users_ == 0 && in_use_.empty()) {
+    if (num_users_ == 0 && in_use_.empty() && !cached_.empty()) {
       unused.swap(cached_);
+      ++pending_frees_;
     }
     return unused;
   }
@@ -306,6 +318,7 @@ private:
             gpu_ignore(SPFFT_RT(EventSynchronize)(uncached->event.get()));
           }
           free_block(uncached->ptr);
+          note_freed(0);
         }
         free_blocks(unused);
         throw;
@@ -318,7 +331,8 @@ private:
   int device_ = 0;
   std::mutex mutex_;
   std::condition_variable reclaim_cv_;
-  std::size_t reclaiming_ = 0;
+  std::size_t pending_frees_ = 0;  // batches of blocks being freed without the lock
+  std::uint64_t free_epoch_ = 0;   // incremented after blocks were freed
   std::size_t num_users_ = 0;
   std::unordered_map<void*, Block> in_use_;
   std::vector<Block> cached_;

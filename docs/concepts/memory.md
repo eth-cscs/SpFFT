@@ -7,8 +7,9 @@ the plan. SpFFT allocates only its own internal memory:
 - **scratch memory**, requested at the start of each transform and released before it returns
   (on a GPU stream, released in stream order).
 
-Both come from the plan's allocator. The default allocator uses the system allocator on the host
-and the GPU runtime for pinned host and device memory.
+Both come from the plan's allocator. The default allocator takes memory from the system
+allocator on the host and from the GPU runtime for pinned host and device memory, and pools it for
+reuse (see [below](#sharing-an-allocator-between-plans)).
 
 ## Custom allocators
 
@@ -74,7 +75,8 @@ transform and released before it returns, so plans hold no scratch memory betwee
 whatever allocator they use. Plans that execute one after another therefore never need their
 scratch memory at the same time. Peak memory is the persistent buffers of all plans plus the
 scratch memory of the transforms running at that moment. Unlike SpFFT 1.x's `spfft::Grid`, there
-is no preallocated block that plans must share to save memory.
+is no preallocated block that plans must share to save memory. An allocator that pools memory, such
+as the default one, additionally holds the released memory it keeps for reuse.
 
 A shared allocator is useful when it keeps released memory and hands it out again, as a pool
 does. The next transform, of the same plan or another one, then reuses that memory instead of
@@ -90,9 +92,12 @@ single, process-wide default allocator. This holds even when the plans are creat
   Memory released by one plan is reused by the others, in stream order (see [GPU execution](gpu.md)).
   The pooled memory is returned to the GPU runtime once no plan on the device exists.
 - **Host memory** comes from a process-wide pool shared by all host plans using the default
-  allocator. Released scratch memory is reused across transforms, with idle cached blocks bounded
-  by LRU eviction and reclaimed on allocation failure. The pooled memory is returned to the system
-  allocator once no host plan using the default allocator exists.
+  allocator. Released scratch memory stays cached and is reused across transforms. The cache holds
+  at most 64 blocks and about twice the peak scratch memory in use at a time (at least 1 MiB, and
+  always the last released block); the least recently used blocks are freed first. Destroying a plan
+  frees the cached blocks that no remaining plan can reuse, and lowers the peak to at most the total
+  scratch memory of the remaining plans. All cached blocks are freed if the pool itself fails to
+  allocate memory, and once no host plan using the default allocator exists.
 
 In C, pass the same callbacks and `user_data` to `spfft_options_set_allocator()`, or create all
 plans from the same `SpfftOptions`. The pool state lives behind `user_data`, which the plans share.

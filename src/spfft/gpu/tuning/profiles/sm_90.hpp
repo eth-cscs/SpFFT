@@ -519,6 +519,7 @@ inline constexpr RadixOrder kSm90DirectOrders[] = {
 // with one of 11 or 13 were up to 30% slower. Radices 11 and 13 gained nothing.
 inline constexpr Policy kSm90Policy = [] {
   Policy policy = kCudaDefaultPolicy;
+  policy.max_shared_bytes = 222 * 1024;  // opt-in limit, the default limit is 48 KiB
   policy.compact_wide = {.min_radix = 17, .min_length = 100, .min_paired_radix = 23};
   policy.two_stage = {.max_radix = 16,
                       .min_length = 14,

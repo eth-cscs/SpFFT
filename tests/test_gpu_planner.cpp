@@ -273,9 +273,12 @@ TEST(GpuPlanner, CatalogCoversPlans) {
   auto rdna = amd;
   rdna.warp = 32;
   rdna.target = "gfx1100";
+  std::vector<int> lengths(aot_lengths.begin(), aot_lengths.end());
+  // The gfx942 entries for 527 ask for more FP64 lines than fit in shared memory.
+  lengths.push_back(527);
   for (const auto& device : {cuda, amd, sm80, mi250, rdna}) {
     const Profile& profile = resolve_profile(device);
-    for (int n : aot_lengths)
+    for (int n : lengths)
       for (int axis : {0, 1, 2})
         for (int bytes : {8, 16})
           for (bool forward : {false, true})

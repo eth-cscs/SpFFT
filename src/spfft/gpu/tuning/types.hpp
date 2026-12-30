@@ -214,6 +214,9 @@ struct ConvolutionPolicy {
 // profiles can specialize behavior without affecting other architectures.
 struct Policy {
   int warp = 32;  // threads per warp or wavefront
+  // Shared memory a block can use on every device of the profile. Limits the lines per block of
+  // direct FFTs, for precompiled kernels as well, which are built without knowing the device.
+  int max_shared_bytes = 64 * 1024;
   bool pad_fp64_bank_conflicts = false;
   int min_y_row_bytes = 64;
   int min_z_row_bytes = 64;

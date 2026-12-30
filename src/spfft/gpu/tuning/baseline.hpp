@@ -419,7 +419,8 @@ constexpr const ParameterEntry* find_static_parameter_entry(const Profile& profi
 
 // Resolve parameters for a direct single-block pass of tile length `tile` under `profile` and
 // few-line `variant` (0 for baseline, 1..line_thread_options for scaled thread counts), excluding
-// line-ranged rules and device-limit batch clamping. Shared by the AOT catalog and the planner.
+// line-ranged rules. The batch is reduced to the shared memory of the profile, unless the rule is
+// exact. Shared by the AOT catalog and the planner.
 constexpr Parameters resolve_direct_parameters(const Profile& profile, const PassRequest& q,
                                                int tile, int variant = 0) {
   const bool packed = q.real && q.axis == 0 && tile != q.n;
@@ -431,8 +432,17 @@ constexpr Parameters resolve_direct_parameters(const Profile& profile, const Pas
   }
   if (const auto* entry = find_static_parameter_entry(profile, q, tile)) {
     auto tuned = p;
-    if (apply_rule(tuned, entry->rule, tile, 1)) return tuned;
+    if (apply_rule(tuned, entry->rule, tile, 1)) {
+      if (entry->rule.exact) return tuned;
+      p = tuned;
+    }
   }
+  // y and forward z passes interleave their lines without padding.
+  const bool interleaved = q.axis == 1 || (q.axis == 2 && q.forward);
+  const long long line_bytes = 1LL * (interleaved ? tile : p.stride) * q.bytes;
+  const auto fitting = static_cast<int>(profile.policy.max_shared_bytes / line_bytes);
+  // A single line that does not fit is left to the planner, which knows the device.
+  p.batch = std::min(p.batch, std::max(1, fitting));
   return p;
 }
 

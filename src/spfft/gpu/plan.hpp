@@ -1005,8 +1005,8 @@ private:
         enqueue_backward_z(b);
       }
     });
-    for (IntType first = 0; first < batch.size; first += num_buffers) {
-      const IntType last = std::min(first + num_buffers, batch.size);
+    for (IntType first = 0; first < batch.size;) {
+      const IntType last = first + std::min(num_buffers, batch.size - first);
       // Backward exchanges: freq_buf -> space_buf.
       for (IntType b = first; b < last; ++b) {
         ExchangeBuffers& buf = buffers_of(b);
@@ -1023,11 +1023,12 @@ private:
         exchange(space_side(buf), freq_side(buf));
         agreement.run([&] {
           enqueue_forward_z(b);
-          if (b + num_buffers < batch.size) {
+          if (b < batch.size - num_buffers) {
             enqueue_backward_z(b + num_buffers);
           }
         });
       }
+      first = last;
     }
 
     agreement.run([&] {

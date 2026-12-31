@@ -929,6 +929,110 @@ TYPED_TEST(MpiTransformTest, ManyBatchesGpu) {
   verify_mpi_gpu_r2c<TypeParam>(comm, 4, 12, 14, 10, 0.6, true, 2, 1, false, false, poison);
 }
 
+// Compares backward_multiply_forward() on the GPU with separate transforms on the host.
+template <spfft::SupportedFloat T, bool R2C>
+void verify_mpi_gpu_product(const spfft::Communicator& comm, int batch_size, int dim_x, int dim_y,
+                            int dim_z, int stick_mode, int z_mode) {
+  SCOPED_TRACE("batch size " + std::to_string(batch_size));
+  using C = std::complex<T>;
+  using Dense = std::conditional_t<R2C, T, C>;
+  using Plan = std::conditional_t<R2C, spfft::Plan3DSparseR2C<T>, spfft::Plan3DSparseC2C<T>>;
+  const int dim_z_local = compute_dim_z_local(dim_z, comm.rank(), comm.size(), z_mode);
+
+  std::vector<spfft::IntType> global_idx;
+  std::vector<C> global_vals;
+  if constexpr (R2C) {
+    auto problem =
+        test_util::make_random_r2c_problem<T>(dim_x, dim_y, dim_z, batch_size, 0.5, true, false, 5);
+    global_idx = std::move(problem.indices);
+    global_vals = std::move(problem.values);
+  } else {
+    global_idx = test_util::make_c2c_sphere_indices(dim_x, dim_y, dim_z, 0.7, true, true, 6);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> dist(-1.0, 1.0);
+    global_vals.resize(batch_size * global_idx.size() / 3);
+    for (auto& v : global_vals) {
+      v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
+    }
+  }
+  const std::size_t global_n = global_idx.size() / 3;
+  std::vector<spfft::IntType> local_idx;
+  std::vector<std::size_t> local_to_global;
+  split_indices_by_stick(dim_x, dim_y, global_idx, comm.rank(), comm.size(), stick_mode, local_idx,
+                         local_to_global);
+  std::vector<C> input;
+  for (int b = 0; b < batch_size; ++b) {
+    for (const std::size_t i : local_to_global) {
+      input.push_back(global_vals[b * global_n + i]);
+    }
+  }
+
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(1);
+  Plan host_plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
+  std::vector<Dense> dense(host_plan.dense_buffer_size());
+  std::vector<T> field(dense.size() / batch_size);
+  for (std::size_t i = 0; i < field.size(); ++i) {
+    field[i] = static_cast<T>(std::cos(0.3 * i + host_plan.local_z_offset()) + 0.5);
+  }
+  std::vector<C> reference(input.size());
+  host_plan.backward(input.data(), dense.data());
+  for (std::size_t i = 0; i < dense.size(); ++i) {
+    dense[i] *= field[i % field.size()];
+  }
+  host_plan.forward(dense.data(), reference.data(), spfft::ScalingType::Full);
+  const std::vector<std::complex<double>> expected(reference.begin(), reference.end());
+
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU);
+  opts.set_allocator(std::make_shared<PoisonAllocator>());
+  for (const bool gpu_direct : gpu_direct_modes()) {
+    SCOPED_TRACE(gpu_direct ? "GPU-direct" : "host-staged");
+    for (const bool use_user_stream : {false, true}) {
+      SCOPED_TRACE(use_user_stream ? "user stream" : "plan stream");
+      MpiStreamGuard stream(use_user_stream);
+      opts.set_gpu_direct(gpu_direct).clear_gpu_stream();
+      if (use_user_stream) {
+        opts.set_gpu_stream(stream.get());
+      }
+      Plan plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx, opts);
+
+      std::vector<C> output(input.size());
+      plan.backward_multiply_forward(input.data(), field.data(), output.data(),
+                                     spfft::ScalingType::Full);
+      EXPECT_LT(test_util::rel_l2_error_complex(output.data(), expected.data(), output.size()),
+                test_util::default_tol<T>())
+          << "host pointers";
+
+      MpiDevBuf<C> d_input(input.size()), d_output(input.size());
+      MpiDevBuf<T> d_field(field.size());
+      d_input.upload(input, stream.get());
+      d_field.upload(field, stream.get());
+      plan.backward_multiply_forward(d_input.data(), d_field.data(), d_output.data(),
+                                     spfft::ScalingType::Full);
+      stream.sync();
+      output = d_output.download();
+      EXPECT_LT(test_util::rel_l2_error_complex(output.data(), expected.data(), output.size()),
+                test_util::default_tol<T>())
+          << "device pointers";
+    }
+  }
+}
+
+// Odd and even numbers of batches, since the batches are pipelined in pairs.
+TYPED_TEST(MpiTransformTest, ManyBatchesProductGpu) {
+  GTEST_MPI_GUARD;
+  auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
+
+  for (int batch_size = 1; batch_size <= 5; ++batch_size) {
+    verify_mpi_gpu_product<TypeParam, false>(comm, batch_size, 17, 19, 13, 0, 0);
+    verify_mpi_gpu_product<TypeParam, true>(comm, batch_size, 16, 18, 15, 0, 0);
+  }
+  verify_mpi_gpu_product<TypeParam, false>(comm, 5, 32, 30, 36, 3, 3);
+  verify_mpi_gpu_product<TypeParam, true>(comm, 5, 32, 30, 36, 3, 3);
+  verify_mpi_gpu_product<TypeParam, false>(comm, 5, 12, 14, 10, 2, 1);  // sticks last, z on rank 0
+  verify_mpi_gpu_product<TypeParam, true>(comm, 4, 12, 14, 10, 1, 2);   // sticks on 0, z last
+}
+
 // All 605 xy planes on the last rank. The xy transforms run on the plan's poisoned buffers (host
 // pointers for C2C, which would otherwise transform the output buffer in place), so reading the
 // grid where no stick or x frequency was written fails.
@@ -1242,6 +1346,10 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
     expect_error_on_all_ranks_impl<spfft::MemoryAllocError>(rank, failing_rank, [&](bool fail) {
       alloc->fail = fail;
       plan->forward(dense.data(), back.data());
+    });
+    expect_error_on_all_ranks_impl<spfft::MemoryAllocError>(rank, failing_rank, [&](bool fail) {
+      alloc->fail = fail;
+      plan->backward_multiply_forward(sparse.data(), field.data(), back.data());
     });
     alloc->fail = false;
 

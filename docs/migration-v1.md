@@ -73,9 +73,9 @@ effect:
 | `SPFFT_GPU_DIRECT` | same name and default (`OFF`), but only sets the default for `Options::set_gpu_direct()` |
 | `SPFFT_INSTALL` | same name, but `OFF` by default when SpFFT is a subproject |
 
-As in 1.x, SpFFT is a shared library by default, also as a subproject. After `find_package(SpFFT)`,
-the variables that describe the build are called `SpFFT_MPI`, `SpFFT_OMP` and so on, instead of
-`SPFFT_MPI` and `SPFFT_OMP`. See [Installation](installation.md#options) for all options.
+As in 1.x, SpFFT is a shared library by default, also as a subproject, and `find_package(SpFFT)` sets
+variables such as `SPFFT_MPI` and `SPFFT_OMP` that describe the build. See
+[Installation](installation.md#options) for all options.
 
 ## Other changes
 

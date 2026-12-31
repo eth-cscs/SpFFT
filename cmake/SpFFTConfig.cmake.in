@@ -2,17 +2,18 @@
 
 @PACKAGE_INIT@
 
-set(SpFFT_MPI @SPFFT_MPI@)
-set(SpFFT_OMP @SPFFT_OMP@)
-set(SpFFT_GPU @SPFFT_GPU@)
-set(SpFFT_CUDA @SPFFT_CUDA@)
-set(SpFFT_ROCM @SPFFT_ROCM@)
-set(SpFFT_GPU_DIRECT @SPFFT_GPU_DIRECT@)
-set(SpFFT_MULTI_ARCH @SPFFT_MULTI_ARCH@)
-set(SpFFT_FORTRAN @SPFFT_FORTRAN@)
-set(SpFFT_STATIC @SPFFT_IS_STATIC@)
+set(SPFFT_MPI @SPFFT_MPI@)
+set(SPFFT_OMP @SPFFT_OMP@)
+set(SPFFT_GPU @SPFFT_GPU@)
+set(SPFFT_CUDA @SPFFT_CUDA@)
+set(SPFFT_ROCM @SPFFT_ROCM@)
+set(SPFFT_GPU_DIRECT @SPFFT_GPU_DIRECT@)
+set(SPFFT_MULTI_ARCH @SPFFT_MULTI_ARCH@)
+set(SPFFT_FORTRAN @SPFFT_FORTRAN@)
+set(SPFFT_STATIC @SPFFT_IS_STATIC@)
 
-# Component availability for find_package(SpFFT COMPONENTS ...)
+# Component availability for find_package(SpFFT COMPONENTS ...). CMake requires the exact package name
+# as prefix here.
 set(SpFFT_MPI_FOUND @SPFFT_MPI@)
 set(SpFFT_OMP_FOUND @SPFFT_OMP@)
 set(SpFFT_GPU_FOUND @SPFFT_GPU@)
@@ -47,25 +48,25 @@ endmacro()
 
 # SpFFT::mpi carries MPI as a public usage requirement (its headers include <mpi.h>), and static
 # builds link MPI privately.
-if(SpFFT_MPI)
+if(SPFFT_MPI)
   find_dependency(MPI COMPONENTS ${_spfft_language})
   _spfft_cxx_alias(MPI MPI)
 endif()
 
 # Private dependencies are only required transitively when linking a static library.
-if(SpFFT_STATIC)
+if(SPFFT_STATIC)
   if(@SPFFT_EXTERNAL_HIGHWAY@)
     find_dependency(hwy CONFIG)
   endif()
 
-  if(SpFFT_OMP)
+  if(SPFFT_OMP)
     find_dependency(OpenMP COMPONENTS ${_spfft_language})
     _spfft_cxx_alias(OpenMP OpenMP)
   endif()
 
-  if(SpFFT_CUDA)
+  if(SPFFT_CUDA)
     find_dependency(CUDAToolkit 12.8)
-  elseif(SpFFT_ROCM)
+  elseif(SPFFT_ROCM)
     find_dependency(hip CONFIG)
     find_dependency(hiprtc CONFIG)
   endif()

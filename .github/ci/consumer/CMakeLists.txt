@@ -23,7 +23,7 @@ if(_libm)
 endif()
 target_link_libraries(c_api PRIVATE SpFFT::spfft)
 
-if(SpFFT_MPI)
+if(SPFFT_MPI)
   add_executable(c2c_mpi "${_examples}/c2c_mpi.cpp")
   target_link_libraries(c2c_mpi PRIVATE SpFFT::mpi)
 endif()

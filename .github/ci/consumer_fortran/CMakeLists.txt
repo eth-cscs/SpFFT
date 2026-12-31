@@ -20,7 +20,7 @@ set(_examples "${CMAKE_CURRENT_SOURCE_DIR}/../../../examples")
 add_executable(fortran_c2c_local "${_examples}/fortran_c2c_local.f90")
 target_link_libraries(fortran_c2c_local PRIVATE SpFFT::fortran)
 
-if(SpFFT_MPI)
+if(SPFFT_MPI)
   find_package(MPI COMPONENTS Fortran REQUIRED)
   if(MPI_Fortran_HAVE_F08_MODULE)
     add_executable(fortran_c2c_mpi "${_examples}/fortran_c2c_mpi.f90")

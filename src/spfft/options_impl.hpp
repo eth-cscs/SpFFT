@@ -14,7 +14,7 @@ struct Tuning;
 }
 namespace spfft {
 
-// GPU settings, set through the spfft::gpu functions. Present in every build so that the options
+// GPU settings. Present in every build so that the options
 // need no SPFFT_GPU guards; only the GPU backend reads them.
 struct GpuOptions {
   std::shared_ptr<const spfft::detail::gpu_fft::Tuning> tuning;

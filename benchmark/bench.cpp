@@ -69,14 +69,14 @@ private:
     if (cfg.use_gpu) {
 #ifdef SPFFT_BENCH_GPU
       opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-      spfft::gpu::set_gpu_direct(opts, cfg.gpu_direct);
+      opts.set_gpu_direct(cfg.gpu_direct);
       if (tuning) {
         spfft_bench::set_tuning(opts, tuning);
       } else {
         spfft_bench::set_tuning(opts);
       }
       // Order both transforms and the separate multiply on stream 0, with one final wait.
-      if (cfg.compare_product || cfg.gpu_events || tuning) spfft::gpu::set_stream(opts, nullptr);
+      if (cfg.compare_product || cfg.gpu_events || tuning) opts.set_gpu_stream(nullptr);
 #else
       throw std::runtime_error("GPU benchmark requires GPU build");
 #endif

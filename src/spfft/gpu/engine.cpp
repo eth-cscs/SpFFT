@@ -52,12 +52,12 @@ void GpuEngine<T, R2C>::backward_multiply_forward(const Complex* input, const T*
 }
 
 template <SupportedFloat T, bool R2C>
-IntType GpuEngine<T, R2C>::device_id() const noexcept {
+std::optional<IntType> GpuEngine<T, R2C>::gpu_device_id() const noexcept {
   return plan_->device_id();
 }
 
 template <SupportedFloat T, bool R2C>
-void* GpuEngine<T, R2C>::stream() const noexcept {
+std::optional<void*> GpuEngine<T, R2C>::gpu_stream() const noexcept {
   return plan_->stream();
 }
 

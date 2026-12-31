@@ -6,6 +6,7 @@
 #include "spfft/options_impl.hpp"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace spfft {
@@ -31,6 +32,12 @@ ProcessingUnit Options::processing_unit() const noexcept { return impl_->process
 std::optional<IntType> Options::num_threads() const noexcept { return impl_->num_threads; }
 
 std::shared_ptr<Allocator> Options::allocator() const noexcept { return impl_->allocator; }
+
+std::optional<IntType> Options::gpu_device_id() const noexcept { return impl_->gpu.device_id; }
+
+std::optional<void*> Options::gpu_stream() const noexcept { return impl_->gpu.stream; }
+
+std::optional<bool> Options::gpu_direct() const noexcept { return impl_->gpu.gpu_direct; }
 
 Options& Options::set_processing_unit(ProcessingUnit pu) {
   switch (pu) {
@@ -58,6 +65,39 @@ Options& Options::clear_num_threads() noexcept {
 
 Options& Options::set_allocator(std::shared_ptr<Allocator> allocator) noexcept {
   impl_->allocator = std::move(allocator);
+  return *this;
+}
+
+Options& Options::set_gpu_device_id(IntType device_id) {
+  if (device_id < 0) {
+    throw InputError("SpFFT: GPU device_id must be >= 0");
+  }
+  impl_->gpu.device_id = device_id;
+  return *this;
+}
+
+Options& Options::clear_gpu_device_id() noexcept {
+  impl_->gpu.device_id.reset();
+  return *this;
+}
+
+Options& Options::set_gpu_stream_raw(void* stream) noexcept {
+  impl_->gpu.stream = stream;
+  return *this;
+}
+
+Options& Options::clear_gpu_stream() noexcept {
+  impl_->gpu.stream.reset();
+  return *this;
+}
+
+Options& Options::set_gpu_direct(bool enable) noexcept {
+  impl_->gpu.gpu_direct = enable;
+  return *this;
+}
+
+Options& Options::clear_gpu_direct() noexcept {
+  impl_->gpu.gpu_direct.reset();
   return *this;
 }
 

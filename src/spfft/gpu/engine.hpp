@@ -6,7 +6,6 @@
 // runtime headers: GpuPlan is only defined in GPU sources, and GpuEngine forwards to it.
 
 #include <spfft/communicator.hpp>
-#include <spfft/gpu.hpp>
 #include <spfft/options.hpp>
 #include <spfft/types.hpp>
 
@@ -53,8 +52,8 @@ public:
 
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept { return ProcessingUnit::GPU; }
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }
-  [[nodiscard]] IntType device_id() const noexcept;
-  [[nodiscard]] void* stream() const noexcept;
+  [[nodiscard]] std::optional<IntType> gpu_device_id() const noexcept;
+  [[nodiscard]] std::optional<void*> gpu_stream() const noexcept;
   [[nodiscard]] std::optional<bool> gpu_direct() const noexcept;
 
 private:

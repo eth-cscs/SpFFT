@@ -126,7 +126,7 @@ is harmless, as only an empty object is finalized, but it is an error with `-Wer
 | --- | --- |
 | `<spfft/spfft.hpp>` | C++ API: plans, options, allocator, exceptions. Never includes MPI or GPU headers. |
 | `<spfft/mpi.hpp>` | `spfft::mpi::make_communicator()`. Only installed in builds with MPI. |
-| `<spfft/gpu.hpp>` | GPU options (device, stream, GPU-aware MPI) and plan queries. Only installed in builds with GPU support. |
+| `<spfft/gpu.hpp>` | Query of the GPU backend (CUDA or ROCm). Only installed in builds with GPU support. |
 | `<spfft/spfft.h>` | C API. |
 | `<spfft/spfft_mpi.h>` | C API for communicators. Only installed in builds with MPI. |
 | `<spfft/spfft_gpu.h>` | C API for GPU options. Only installed in builds with GPU support. |

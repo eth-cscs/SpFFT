@@ -99,7 +99,8 @@ namespace spfft {
  *   host I/O pointers and around MPI collectives. Any user-provided stream must remain valid for
  *   the lifetime of the plan and any pending execution on it.
  *
- * GPU device and stream are configured and queried with the functions in `<spfft/gpu.hpp>`.
+ * GPU device and stream are configured with Options::set_gpu_device_id() and
+ * Options::set_gpu_stream().
  *
  * Scratch workspace memory is requested transiently from the configured @c Allocator during
  * transform execution (and persistent internal buffers may be allocated at plan creation).
@@ -292,10 +293,26 @@ public:
   /**
    * @brief Communicator used by this plan, or @c std::nullopt for local plans.
    *
-   * Use spfft::mpi::native_handle() to obtain the underlying `MPI_Comm`. The GPU device and
-   * stream are queried with spfft::gpu::device_id() and spfft::gpu::stream().
+   * Use spfft::mpi::native_handle() to obtain the underlying `MPI_Comm`.
    */
   [[nodiscard]] std::optional<Communicator> communicator() const noexcept;
+
+  /** @brief GPU device ordinal bound to this plan, or @c std::nullopt if it executes on host. */
+  [[nodiscard]] std::optional<IntType> gpu_device_id() const noexcept;
+
+  /**
+   * @brief GPU stream used by this plan as @c void*, or @c std::nullopt if it executes on host.
+   *
+   * For GPU plans, the returned value may be @c nullptr if the plan uses the default stream
+   * (stream 0), or the non-null user/library stream handle otherwise.
+   */
+  [[nodiscard]] std::optional<void*> gpu_stream() const noexcept;
+
+  /**
+   * @brief Whether this distributed GPU plan uses GPU-aware MPI (GPUDirect), or @c std::nullopt
+   *        if it executes on host or is a local (non-MPI) plan.
+   */
+  [[nodiscard]] std::optional<bool> gpu_direct() const noexcept;
 
 private:
   friend struct detail::Access;

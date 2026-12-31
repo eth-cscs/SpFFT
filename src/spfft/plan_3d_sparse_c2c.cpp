@@ -123,6 +123,21 @@ std::optional<Communicator> Plan3DSparseC2C<T>::communicator() const noexcept {
   return SPFFT_DISPATCH_CONST(communicator());
 }
 
+template <SupportedFloat T>
+std::optional<IntType> Plan3DSparseC2C<T>::gpu_device_id() const noexcept {
+  return SPFFT_DISPATCH_CONST(gpu_device_id());
+}
+
+template <SupportedFloat T>
+std::optional<void*> Plan3DSparseC2C<T>::gpu_stream() const noexcept {
+  return SPFFT_DISPATCH_CONST(gpu_stream());
+}
+
+template <SupportedFloat T>
+std::optional<bool> Plan3DSparseC2C<T>::gpu_direct() const noexcept {
+  return SPFFT_DISPATCH_CONST(gpu_direct());
+}
+
 #undef SPFFT_DISPATCH
 #undef SPFFT_DISPATCH_CONST
 

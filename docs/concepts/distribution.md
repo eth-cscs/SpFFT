@@ -84,6 +84,6 @@ See [Errors](errors.md).
 ## GPU-aware MPI
 
 Distributed GPU plans pass device pointers to MPI directly by default, which needs a GPU-aware
-MPI (e.g. with GPUDirect). With an MPI that is not GPU-aware, set
-`spfft::gpu::set_gpu_direct(opts, false)` to send the data through host memory instead. The build
-option `SPFFT_GPU_DIRECT=OFF` changes the default.
+MPI (e.g. with GPUDirect). With an MPI that is not GPU-aware, use `opts.set_gpu_direct(false)` to
+send the data through host memory instead. The build option `SPFFT_GPU_DIRECT=OFF` changes the
+default.

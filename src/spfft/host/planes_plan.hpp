@@ -195,6 +195,9 @@ public:
 
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept { return ProcessingUnit::Host; }
   [[nodiscard]] IntType num_threads() const noexcept { return num_threads_; }
+  [[nodiscard]] std::optional<IntType> gpu_device_id() const noexcept { return std::nullopt; }
+  [[nodiscard]] std::optional<void*> gpu_stream() const noexcept { return std::nullopt; }
+  [[nodiscard]] std::optional<bool> gpu_direct() const noexcept { return std::nullopt; }
 
 private:
   // Smallest sticks_t / dense / sparse buffers written with streaming stores.

@@ -19,7 +19,7 @@ SpfftError plan_gpu_device_id_impl(const HandleStruct* plan, int32_t* device_id,
     require_non_null(plan, "plan");
     require_non_null(device_id, "device_id");
     require_non_null(has_value, "has_value");
-    const auto opt = spfft::gpu::device_id(plan->plan);
+    const auto opt = plan->plan.gpu_device_id();
     if (opt.has_value()) {
       *device_id = *opt;
       *has_value = 1;
@@ -35,7 +35,7 @@ SpfftError plan_gpu_stream_impl(const HandleStruct* plan, void** stream, int* ha
     require_non_null(plan, "plan");
     require_non_null(stream, "stream");
     require_non_null(has_value, "has_value");
-    const auto opt = spfft::gpu::stream(plan->plan);
+    const auto opt = plan->plan.gpu_stream();
     if (opt.has_value()) {
       *stream = *opt;
       *has_value = 1;
@@ -51,7 +51,7 @@ SpfftError plan_gpu_direct_impl(const HandleStruct* plan, int* enable, int* has_
     require_non_null(plan, "plan");
     require_non_null(enable, "enable");
     require_non_null(has_value, "has_value");
-    const auto opt = spfft::gpu::gpu_direct(plan->plan);
+    const auto opt = plan->plan.gpu_direct();
     if (opt.has_value()) {
       *enable = *opt ? 1 : 0;
       *has_value = 1;
@@ -78,14 +78,14 @@ SpfftGpuBackend spfft_gpu_backend(void) {
 SpfftError spfft_gpu_options_set_device_id(SpfftOptions opts, int32_t device_id) {
   return run_c_api([&] {
     require_non_null(opts, "opts");
-    spfft::gpu::set_device_id(opts->opts, device_id);
+    opts->opts.set_gpu_device_id(device_id);
   });
 }
 
 SpfftError spfft_gpu_options_clear_device_id(SpfftOptions opts) {
   return run_c_api([&] {
     require_non_null(opts, "opts");
-    spfft::gpu::clear_device_id(opts->opts);
+    opts->opts.clear_gpu_device_id();
   });
 }
 
@@ -94,7 +94,7 @@ SpfftError spfft_gpu_options_device_id(SpfftConstOptions opts, int32_t* device_i
     require_non_null(opts, "opts");
     require_non_null(device_id, "device_id");
     require_non_null(has_value, "has_value");
-    const auto opt = spfft::gpu::device_id(opts->opts);
+    const auto opt = opts->opts.gpu_device_id();
     if (opt.has_value()) {
       *device_id = *opt;
       *has_value = 1;
@@ -107,14 +107,14 @@ SpfftError spfft_gpu_options_device_id(SpfftConstOptions opts, int32_t* device_i
 SpfftError spfft_gpu_options_set_stream(SpfftOptions opts, void* stream) {
   return run_c_api([&] {
     require_non_null(opts, "opts");
-    spfft::gpu::set_stream(opts->opts, stream);
+    opts->opts.set_gpu_stream(stream);
   });
 }
 
 SpfftError spfft_gpu_options_clear_stream(SpfftOptions opts) {
   return run_c_api([&] {
     require_non_null(opts, "opts");
-    spfft::gpu::clear_stream(opts->opts);
+    opts->opts.clear_gpu_stream();
   });
 }
 
@@ -123,7 +123,7 @@ SpfftError spfft_gpu_options_stream(SpfftConstOptions opts, void** stream, int* 
     require_non_null(opts, "opts");
     require_non_null(stream, "stream");
     require_non_null(has_value, "has_value");
-    const auto opt = spfft::gpu::stream(opts->opts);
+    const auto opt = opts->opts.gpu_stream();
     if (opt.has_value()) {
       *stream = *opt;
       *has_value = 1;
@@ -136,14 +136,14 @@ SpfftError spfft_gpu_options_stream(SpfftConstOptions opts, void** stream, int* 
 SpfftError spfft_gpu_options_set_gpu_direct(SpfftOptions opts, int enable) {
   return run_c_api([&] {
     require_non_null(opts, "opts");
-    spfft::gpu::set_gpu_direct(opts->opts, enable != 0);
+    opts->opts.set_gpu_direct(enable != 0);
   });
 }
 
 SpfftError spfft_gpu_options_clear_gpu_direct(SpfftOptions opts) {
   return run_c_api([&] {
     require_non_null(opts, "opts");
-    spfft::gpu::clear_gpu_direct(opts->opts);
+    opts->opts.clear_gpu_direct();
   });
 }
 
@@ -152,7 +152,7 @@ SpfftError spfft_gpu_options_gpu_direct(SpfftConstOptions opts, int* enable, int
     require_non_null(opts, "opts");
     require_non_null(enable, "enable");
     require_non_null(has_value, "has_value");
-    const auto opt = spfft::gpu::gpu_direct(opts->opts);
+    const auto opt = opts->opts.gpu_direct();
     if (opt.has_value()) {
       *enable = *opt ? 1 : 0;
       *has_value = 1;

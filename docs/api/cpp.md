@@ -27,6 +27,9 @@ argument. To use the standard settings, declare `const spfft::Options opts;` and
 :members:
 ```
 
+```{doxygenconcept} spfft::StreamHandle
+```
+
 ```{doxygenenum} spfft::ProcessingUnit
 ```
 
@@ -47,59 +50,13 @@ argument. To use the standard settings, declare `const spfft::Options opts;` and
 
 ## GPU
 
-Declared in `<spfft/gpu.hpp>`, which is only installed in builds with GPU support.
+The GPU options and plan queries are members of `spfft::Options` and the plan classes. The following
+is declared in `<spfft/gpu.hpp>`, which is only installed in builds with GPU support.
 
 ```{doxygenenum} spfft::gpu::Backend
 ```
 
 ```{doxygenfunction} spfft::gpu::backend
-```
-
-```{doxygenfunction} spfft::gpu::set_device_id
-```
-
-```{doxygenfunction} spfft::gpu::clear_device_id
-```
-
-```{doxygenfunction} spfft::gpu::device_id(const Options &opts) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::set_stream(Options &opts, StreamT stream) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::set_stream(Options &opts, std::nullptr_t) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::clear_stream
-```
-
-```{doxygenfunction} spfft::gpu::stream(const Options &opts) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::set_gpu_direct
-```
-
-```{doxygenfunction} spfft::gpu::clear_gpu_direct
-```
-
-```{doxygenfunction} spfft::gpu::gpu_direct(const Options &opts) noexcept
-```
-
-```{doxygenconcept} spfft::gpu::StreamHandle
-```
-
-### Plan queries
-
-These functions are overloaded for `Plan3DSparseC2C<float>`, `Plan3DSparseC2C<double>`,
-`Plan3DSparseR2C<float>` and `Plan3DSparseR2C<double>`.
-
-```{doxygenfunction} spfft::gpu::device_id(const Plan3DSparseC2C<double> &plan) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::stream(const Plan3DSparseC2C<double> &plan) noexcept
-```
-
-```{doxygenfunction} spfft::gpu::gpu_direct(const Plan3DSparseC2C<double> &plan) noexcept
 ```
 
 ## Memory

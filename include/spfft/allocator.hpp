@@ -60,8 +60,8 @@ public:
    * @brief Free memory previously obtained from allocate().
    *
    * For GPU and pinned memory, @p ptr may still be referenced by work enqueued on @p gpu_stream,
-   * also when it is @c nullptr (the default stream 0, e.g. after @c spfft::gpu::set_stream()
-   * with @c nullptr).
+   * also when it is @c nullptr (the default stream 0, e.g. after
+   * @c spfft::Options::set_gpu_stream() with @c nullptr).
    * Implementations must ensure @p ptr is not freed on the host or reused on another stream
    * before preceding work on @p gpu_stream completes (e.g. via stream-ordered free or stream
    * synchronization).

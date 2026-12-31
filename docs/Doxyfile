@@ -20,7 +20,6 @@ STRIP_FROM_INC_PATH    = ../include
 # Symbols that are part of the implementation, not of the API.
 EXCLUDE_SYMBOLS        = detail \
                          spfft::detail \
-                         spfft::gpu::detail \
                          *::Impl \
                          *_s
 

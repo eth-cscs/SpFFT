@@ -64,5 +64,5 @@ with `SPFFT_FORTRAN=ON`; see the [Fortran API](api/fortran.md).
 - **Buffers** are always yours: transforms read from and write to the buffers you pass, which on a
   GPU can be in host or device memory. See [GPU execution](concepts/gpu.md).
 - **Errors on one MPI rank** are reported on all ranks; see [Errors](concepts/errors.md).
-- **Optional features** live in separate headers (`<spfft/mpi.hpp>`, `<spfft/gpu.hpp>`), so
-  `<spfft/spfft.hpp>` never pulls in MPI or GPU headers.
+- **MPI** support lives in a separate header (`<spfft/mpi.hpp>`), and GPU streams are passed as
+  opaque pointers, so `<spfft/spfft.hpp>` never pulls in MPI or GPU headers.

@@ -28,18 +28,17 @@ device (or be managed memory): device memory of another GPU throws `spfft::Input
 
 ## Streams and synchronization
 
-GPU-specific options are set with free functions from `<spfft/gpu.hpp>`, which is only installed
-in builds with GPU support. It does not need CUDA or HIP headers: stream handles are passed as
+GPU-specific options are members of `spfft::Options`. They exist in every build and are ignored by
+plans that execute on the host. No CUDA or HIP headers are needed: stream handles are passed as
 opaque pointers.
 
 ```cpp
 #include <spfft/spfft.hpp>
-#include <spfft/gpu.hpp>
 
 spfft::Options opts;
-opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-spfft::gpu::set_device_id(opts, 0);
-spfft::gpu::set_stream(opts, stream);  // cudaStream_t or hipStream_t
+opts.set_processing_unit(spfft::ProcessingUnit::GPU)
+    .set_gpu_device_id(0)
+    .set_gpu_stream(stream);  // cudaStream_t or hipStream_t
 
 spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
 ```
@@ -56,15 +55,15 @@ spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, op
   stream from another GPU throws `spfft::InputError` at plan creation) and stay valid as long as
   any plan created with these options exists and has work pending.
 
-`spfft::gpu::clear_stream()` returns to the default behavior. `spfft::gpu::stream(opts)` tells the
-two apart: `std::nullopt` means no stream is set, `nullptr` means the default stream.
+`opts.clear_gpu_stream()` returns to the default behavior. `opts.gpu_stream()` tells the two apart:
+`std::nullopt` means no stream is set, `nullptr` means the default stream.
 
 ## Device
 
-If no device is set with `spfft::gpu::set_device_id()`, a plan uses the device that is active
-when it is created. `spfft::gpu::device_id(plan)` and `spfft::gpu::stream(plan)` return the device
-and stream of a plan (`std::nullopt` for host plans), and `spfft::gpu::gpu_direct(plan)` returns
-whether a distributed GPU plan uses GPU-aware MPI (`std::nullopt` for host and local plans).
+If no device is set with `opts.set_gpu_device_id()`, a plan uses the device that is active when it
+is created. `plan.gpu_device_id()` and `plan.gpu_stream()` return the device and stream of a plan
+(`std::nullopt` for host plans), and `plan.gpu_direct()` returns whether a distributed GPU plan uses
+GPU-aware MPI (`std::nullopt` for host and local plans).
 
 ## GPU FFT
 

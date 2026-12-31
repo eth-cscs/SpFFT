@@ -581,15 +581,15 @@ void verify_mpi_gpu_c2c_with_scaling(const spfft::Communicator& comm, int batch_
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   opts.set_allocator(allocator);
-  spfft::gpu::set_gpu_direct(opts, gpu_direct);
+  opts.set_gpu_direct(gpu_direct);
   if (use_user_stream) {
-    spfft::gpu::set_stream(opts, user_stream.get());
+    opts.set_gpu_stream(user_stream.get());
   }
   spfft::Plan3DSparseC2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
                                  opts);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
   EXPECT_EQ(plan.num_threads(), 1);
-  EXPECT_EQ(spfft::gpu::gpu_direct(plan), std::optional<bool>(gpu_direct));
+  EXPECT_EQ(plan.gpu_direct(), std::optional<bool>(gpu_direct));
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
   const std::size_t local_grid = static_cast<std::size_t>(dim_z_local) * plane_size;
@@ -743,13 +743,13 @@ void verify_mpi_gpu_r2c_mode(const spfft::Communicator& comm, int batch_size, in
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   opts.set_allocator(allocator);
-  spfft::gpu::set_gpu_direct(opts, gpu_direct);
+  opts.set_gpu_direct(gpu_direct);
   if (use_user_stream) {
-    spfft::gpu::set_stream(opts, user_stream.get());
+    opts.set_gpu_stream(user_stream.get());
   }
   spfft::Plan3DSparseR2C<T> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, local_idx,
                                  opts);
-  EXPECT_EQ(spfft::gpu::gpu_direct(plan), std::optional<bool>(gpu_direct));
+  EXPECT_EQ(plan.gpu_direct(), std::optional<bool>(gpu_direct));
 
   const std::size_t plane_size = static_cast<std::size_t>(dim_x) * dim_y;
   const std::size_t local_grid = static_cast<std::size_t>(dim_z_local) * plane_size;
@@ -951,11 +951,11 @@ TYPED_TEST(MpiTransformTest, BackwardMultiplyForward) {
 #ifdef SPFFT_GPU
   {
     spfft::Plan3DSparseC2C<T> host_plan(comm, 1, 8, 5, 2, local, idx, opts);
-    EXPECT_FALSE(spfft::gpu::gpu_direct(host_plan).has_value());
+    EXPECT_FALSE(host_plan.gpu_direct().has_value());
   }
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
   for (bool direct : gpu_direct_modes()) {
-    spfft::gpu::set_gpu_direct(opts, direct);
+    opts.set_gpu_direct(direct);
     check(opts);
   }
   // C API gpu_direct query on distributed GPU and host plans.

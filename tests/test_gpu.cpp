@@ -255,7 +255,7 @@ void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(alloc);
   if (use_user_stream) {
-    spfft::gpu::set_stream(opts, user_stream.get());
+    opts.set_gpu_stream(user_stream.get());
   }
   // Stream the plan executes on: device inputs must be uploaded on it (null: default stream).
   const TestGpuStream exec_stream = use_user_stream ? user_stream.get() : nullptr;
@@ -268,12 +268,12 @@ void verify_gpu_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
 
     EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::GPU);
     EXPECT_EQ(plan.num_threads(), 1);
-    ASSERT_TRUE(spfft::gpu::device_id(plan).has_value());
-    ASSERT_TRUE(spfft::gpu::stream(plan).has_value());
+    ASSERT_TRUE(plan.gpu_device_id().has_value());
+    ASSERT_TRUE(plan.gpu_stream().has_value());
     if (use_user_stream) {
-      EXPECT_EQ(*spfft::gpu::stream(plan), static_cast<void*>(user_stream.get()));
+      EXPECT_EQ(*plan.gpu_stream(), static_cast<void*>(user_stream.get()));
     } else {
-      EXPECT_NE(*spfft::gpu::stream(plan), nullptr);
+      EXPECT_NE(*plan.gpu_stream(), nullptr);
     }
 
     const std::size_t persistent_allocs = alloc->live_count();
@@ -397,7 +397,7 @@ void verify_gpu_r2c_case(int batch_size, int dim_x, int dim_y, int dim_z, double
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(alloc);
   if (use_user_stream) {
-    spfft::gpu::set_stream(opts, user_stream.get());
+    opts.set_gpu_stream(user_stream.get());
   }
   // Stream the plan executes on: device inputs must be uploaded on it (null: default stream).
   const TestGpuStream exec_stream = use_user_stream ? user_stream.get() : nullptr;
@@ -547,7 +547,7 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
     }
   }
   TestStreamGuard stream;
-  spfft::gpu::set_stream(opts, stream.get());
+  opts.set_gpu_stream(stream.get());
   spfft::Plan3DSparseC2C<T> plan(2, 16, 3, 3, idx, opts);
   std::vector<C> values(plan.sparse_buffer_size(), C(1, 2));
   std::vector<T> field(plan.dense_buffer_size() / 2, T(-2));
@@ -1100,37 +1100,37 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
 #endif
 
   spfft::Options opts;
-  EXPECT_FALSE(spfft::gpu::device_id(opts).has_value());
-  EXPECT_FALSE(spfft::gpu::stream(opts).has_value());
-  EXPECT_FALSE(spfft::gpu::gpu_direct(opts).has_value());
+  EXPECT_FALSE(opts.gpu_device_id().has_value());
+  EXPECT_FALSE(opts.gpu_stream().has_value());
+  EXPECT_FALSE(opts.gpu_direct().has_value());
 
-  EXPECT_THROW(spfft::gpu::set_device_id(opts, -1), spfft::InputError);
-  spfft::gpu::set_device_id(opts, 0);
-  ASSERT_TRUE(spfft::gpu::device_id(opts).has_value());
-  EXPECT_EQ(*spfft::gpu::device_id(opts), 0);
-  spfft::gpu::clear_device_id(opts);
-  EXPECT_FALSE(spfft::gpu::device_id(opts).has_value());
+  EXPECT_THROW(opts.set_gpu_device_id(-1), spfft::InputError);
+  opts.set_gpu_device_id(0);
+  ASSERT_TRUE(opts.gpu_device_id().has_value());
+  EXPECT_EQ(*opts.gpu_device_id(), 0);
+  opts.clear_gpu_device_id();
+  EXPECT_FALSE(opts.gpu_device_id().has_value());
 
   // Explicit default stream 0 (nullptr)
-  spfft::gpu::set_stream(opts, nullptr);
-  ASSERT_TRUE(spfft::gpu::stream(opts).has_value());
-  EXPECT_EQ(*spfft::gpu::stream(opts), nullptr);
+  opts.set_gpu_stream(nullptr);
+  ASSERT_TRUE(opts.gpu_stream().has_value());
+  EXPECT_EQ(*opts.gpu_stream(), nullptr);
 
-  spfft::gpu::set_gpu_direct(opts, true);
-  ASSERT_TRUE(spfft::gpu::gpu_direct(opts).has_value());
-  EXPECT_TRUE(*spfft::gpu::gpu_direct(opts));
-  spfft::gpu::clear_gpu_direct(opts);
-  EXPECT_FALSE(spfft::gpu::gpu_direct(opts).has_value());
+  opts.set_gpu_direct(true);
+  ASSERT_TRUE(opts.gpu_direct().has_value());
+  EXPECT_TRUE(*opts.gpu_direct());
+  opts.clear_gpu_direct();
+  EXPECT_FALSE(opts.gpu_direct().has_value());
 
   // Plan with Auto resolves to GPU, explicit stream 0
   std::vector<spfft::IntType> idx = {0, 0, 0, 1, 2, 3};
   spfft::Plan3DSparseC2C<double> plan_default_stream(1, 8, 8, 8, idx, opts);
   EXPECT_EQ(plan_default_stream.processing_unit(), spfft::ProcessingUnit::GPU);
-  ASSERT_TRUE(spfft::gpu::device_id(plan_default_stream).has_value());
-  EXPECT_EQ(*spfft::gpu::device_id(plan_default_stream), 0);
-  ASSERT_TRUE(spfft::gpu::stream(plan_default_stream).has_value());
-  EXPECT_EQ(*spfft::gpu::stream(plan_default_stream), nullptr);
-  EXPECT_FALSE(spfft::gpu::gpu_direct(plan_default_stream).has_value());
+  ASSERT_TRUE(plan_default_stream.gpu_device_id().has_value());
+  EXPECT_EQ(*plan_default_stream.gpu_device_id(), 0);
+  ASSERT_TRUE(plan_default_stream.gpu_stream().has_value());
+  EXPECT_EQ(*plan_default_stream.gpu_stream(), nullptr);
+  EXPECT_FALSE(plan_default_stream.gpu_direct().has_value());
 
   TestDeviceBuffer<std::complex<double>> d_in(2);
   TestDeviceBuffer<std::complex<double>> d_out(plan_default_stream.dense_buffer_size());
@@ -1148,17 +1148,17 @@ TEST(GpuEdgeAndOptions, OptionsQueriesDefaultStreamAndErrors) {
   host_opts.set_processing_unit(spfft::ProcessingUnit::Host);
   spfft::Plan3DSparseC2C<float> host_c2c(1, 4, 4, 4, idx, host_opts);
   spfft::Plan3DSparseR2C<double> host_r2c(1, 4, 4, 4, idx, host_opts);
-  EXPECT_FALSE(spfft::gpu::device_id(host_c2c).has_value());
-  EXPECT_FALSE(spfft::gpu::stream(host_c2c).has_value());
-  EXPECT_FALSE(spfft::gpu::gpu_direct(host_c2c).has_value());
-  EXPECT_FALSE(spfft::gpu::device_id(host_r2c).has_value());
-  EXPECT_FALSE(spfft::gpu::stream(host_r2c).has_value());
-  EXPECT_FALSE(spfft::gpu::gpu_direct(host_r2c).has_value());
+  EXPECT_FALSE(host_c2c.gpu_device_id().has_value());
+  EXPECT_FALSE(host_c2c.gpu_stream().has_value());
+  EXPECT_FALSE(host_c2c.gpu_direct().has_value());
+  EXPECT_FALSE(host_r2c.gpu_device_id().has_value());
+  EXPECT_FALSE(host_r2c.gpu_stream().has_value());
+  EXPECT_FALSE(host_r2c.gpu_direct().has_value());
 
   // Invalid device ID throws GPUError
   spfft::Options bad_dev_opts;
   bad_dev_opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  spfft::gpu::set_device_id(bad_dev_opts, 9999);
+  bad_dev_opts.set_gpu_device_id(9999);
   EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, idx, bad_dev_opts)), spfft::GPUError);
 
   // Failing GPU allocator throws MemoryAllocError without leaking. A value on the Nyquist plane
@@ -1257,8 +1257,8 @@ TEST(GpuEdgeAndOptions, ForeignStreamRejected) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  spfft::gpu::set_device_id(opts, device);
-  spfft::gpu::set_stream(opts, foreign_stream.get());
+  opts.set_gpu_device_id(device);
+  opts.set_gpu_stream(foreign_stream.get());
   const std::vector<spfft::IntType> idx = {0, 0, 0, 1, 1, 1};
   EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, idx, opts)), spfft::InputError);
 }

@@ -86,12 +86,13 @@ private:
     if (p.distributed()) {
 #ifdef SPFFT_BENCH_MPI
       auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
-      return PlanT(comm, 1, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
+      return PlanT(comm, cfg.batch_size, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices,
+                   opts);
 #else
       throw std::runtime_error("Distributed benchmark requires MPI build");
 #endif
     }
-    return PlanT(1, p.dim_x, p.dim_y, p.dim_z, indices, opts);
+    return PlanT(cfg.batch_size, p.dim_x, p.dim_y, p.dim_z, indices, opts);
   }
 
   PlanT plan_;
@@ -110,10 +111,17 @@ spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
   const auto n = static_cast<std::size_t>(p.num_values());
   const auto plane = static_cast<std::size_t>(p.dim_x) * p.dim_y;
   const auto points = plane * p.num_local_xy_planes;
-  AlignedBuffer<Complex> input(n), output(n), reference(n);
+  // All batches share the field.
+  const auto num_freq = n * cfg.batch_size;
+  const auto num_space = points * cfg.batch_size;
+  AlignedBuffer<Complex> input(num_freq), output(num_freq), reference(num_freq);
   AlignedBuffer<T> field(points);
-  AlignedBuffer<Space> grid(cfg.use_gpu ? 0 : points);
-  for (std::size_t i = 0; i < n; ++i) input[i] = static_cast<Complex>(p.values[i]);
+  AlignedBuffer<Space> grid(cfg.use_gpu ? 0 : num_space);
+  for (int b = 0; b < cfg.batch_size; ++b) {
+    const double factor = batch_factor(b, cfg.batch_size);
+    for (std::size_t i = 0; i < n; ++i)
+      input[b * n + i] = static_cast<Complex>(factor * p.values[i]);
+  }
   for (std::size_t i = 0; i < points; ++i)
     field[i] = static_cast<T>(det_unit_val(plane * p.xy_plane_offset + i));
 
@@ -122,9 +130,10 @@ spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
   auto* factors = field.data();
   auto* space = grid.data();
 #ifdef SPFFT_BENCH_GPU
-  BenchDeviceBuffer<Complex> d_input(cfg.use_gpu ? n : 0), d_output(cfg.use_gpu ? n : 0);
+  BenchDeviceBuffer<Complex> d_input(cfg.use_gpu ? num_freq : 0),
+      d_output(cfg.use_gpu ? num_freq : 0);
   BenchDeviceBuffer<T> d_field(cfg.use_gpu ? points : 0);
-  BenchDeviceBuffer<Space> d_grid(cfg.use_gpu ? points : 0);
+  BenchDeviceBuffer<Space> d_grid(cfg.use_gpu ? num_space : 0);
   if (cfg.use_gpu) {
     d_input.upload(in);
     d_field.upload(factors);
@@ -141,14 +150,18 @@ spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
       plan.backward(in, space);
 #ifdef SPFFT_BENCH_GPU
       if (cfg.use_gpu) {
-        multiply_gpu(space, factors, points, R2C);
+        for (int b = 0; b < cfg.batch_size; ++b)
+          multiply_gpu(space + b * points, factors, points, R2C);
       } else
 #endif
       {
+        for (int b = 0; b < cfg.batch_size; ++b) {
+          auto* batch = space + b * points;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(cfg.num_threads) if (cfg.num_threads > 1)
 #endif
-        for (std::size_t i = 0; i < points; ++i) space[i] *= factors[i];
+          for (std::size_t i = 0; i < points; ++i) batch[i] *= factors[i];
+        }
       }
       plan.forward(space, out);
     }
@@ -167,12 +180,12 @@ spfft_bench::BenchResult compare_product(const spfft_bench::BenchConfig& cfg,
 #ifdef SPFFT_BENCH_GPU
   if (cfg.use_gpu) d_output.download(output.data());
 #endif
-  std::copy_n(output.data(), n, reference.data());
+  std::copy_n(output.data(), num_freq, reference.data());
   run(true);
 #ifdef SPFFT_BENCH_GPU
   if (cfg.use_gpu) d_output.download(output.data());
 #endif
-  res.product_error = roundtrip_rel_l2(output.data(), reference.data(), p);
+  res.product_error = roundtrip_rel_l2(output.data(), reference.data(), p, cfg.batch_size);
   if (!(res.product_error <= (std::is_same_v<T, float> ? 1e-5 : 1e-12))) {
     throw std::runtime_error("Combined product disagrees with separate transforms");
   }

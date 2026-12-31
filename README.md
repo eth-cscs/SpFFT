@@ -134,8 +134,8 @@ bench=build/bin/bench_spfft
 "$bench" --compare-product --case Si512-wf -t c2c --gpu -w 10 -n 100
 ```
 
-Use `-t r2c` for real transforms, `-P float` for single precision and `--json` for
-machine-readable results. Each pair times the combined call and a separate backward
+Use `-t r2c` for real transforms, `-P float` for single precision, `-b 8` for eight
+transforms per call (times are for the whole call) and `--json` for machine-readable results. Each pair times the combined call and a separate backward
 transform, in-place multiplication and scaled forward transform. Both paths share a plan,
 input coefficients and a deterministic real field. The benchmark checks the sparse outputs
 before timing and alternates the execution order. GPU runs use stream 0 and wait once per

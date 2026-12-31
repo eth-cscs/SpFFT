@@ -28,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -479,8 +480,39 @@ private:
     }
   }
 
+#ifdef SPFFT_MPI
+  // Transient buffers for the exchange of one batch.
+  struct ExchangeBuffers {
+    GpuBuffer<Complex> array1;  // space_buf, or work of the z stage
+    GpuBuffer<Complex> array2;  // freq_buf, or work of the xy stage
+    GpuBuffer<Complex> h_freq_buf;
+    GpuBuffer<Complex> h_space_buf;
+    GpuEventHandle send_ready;  // the send buffer is complete
+  };
+
+  // z_work, xy_work: work sizes of the stages this rank runs.
+  ExchangeBuffers alloc_exchange_buffers(std::size_t freq_elems, std::size_t space_elems,
+                                         std::size_t z_work, std::size_t xy_work) const {
+    ExchangeBuffers buf;
+    buf.array1 = alloc_gpu<Complex>(std::max(space_elems, z_work));
+    buf.array2 = alloc_gpu<Complex>(std::max(freq_elems, xy_work));
+    if (!use_gpu_direct_) {
+      buf.h_freq_buf = alloc_pinned<Complex>(freq_elems);
+      buf.h_space_buf = alloc_pinned<Complex>(space_elems);
+    }
+    buf.send_ready = GpuEventHandle(device_id_);
+    return buf;
+  }
+#endif
+
   // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
   // RankAgreement).
+  //
+  // Batches are pipelined: during the exchange of batch b, the GPU runs the xy stage of batch b - 1
+  // and the z stage of batch b + 1, which are enqueued before the (blocking) MPI call. A
+  // non-blocking exchange would not help, since MPI may only progress inside of MPI calls. Batches
+  // alternate between two sets of exchange buffers: batches b - 1 and b + 1 share the set not used
+  // by the exchange, in stream order.
   void backward_mpi(const Complex* input, Space* output, bool scaled, bool input_on_device,
                     bool output_on_device, RankAgreement& agreement) {
 #ifdef SPFFT_MPI
@@ -496,10 +528,8 @@ private:
     GpuBuffer<Complex> d_sparse_in;
     const Complex* sparse_dev = input;
     GpuBuffer<Space> d_out;
-    GpuBuffer<Complex> array1;
-    GpuBuffer<Complex> array2;
-    GpuBuffer<Complex> h_freq_buf;
-    GpuBuffer<Complex> h_space_buf;
+    std::array<ExchangeBuffers, 2> buffers;
+    const std::size_t num_buffers = batch_size_ > 1 ? 2 : 1;
     GpuEventHandle h2d_recv_event;
     // Waits for the copies of the caller's buffers and the pinned buffers when an exception leaves
     // (destroyed before the buffers).
@@ -513,20 +543,14 @@ private:
         d_out = alloc_gpu<Space>(local_grid_size_);
       }
 
-      // Two reusable transient GPU workspace buffers:
-      // array1 holds: z work -> space_buf
-      // array2 holds: freq_buf -> xy work
-      array1 = alloc_gpu<Complex>(
-          std::max(space_exch_elems, has_sticks ? fft_->backward_z_work_size() : std::size_t{0}));
-      array2 = alloc_gpu<Complex>(
-          std::max(sticks_elems, has_planes ? fft_->backward_xy_work_size() : std::size_t{0}));
-
-      if (!use_gpu_direct_) {
-        h_freq_buf = alloc_pinned<Complex>(sticks_elems);
-        h_space_buf = alloc_pinned<Complex>(space_exch_elems);
-        if (space_exch_elems > 0 && !wait_for_output) {
-          h2d_recv_event = GpuEventHandle(device_id_);
-        }
+      for (std::size_t i = 0; i < num_buffers; ++i) {
+        buffers[i] =
+            alloc_exchange_buffers(sticks_elems, space_exch_elems,
+                                   has_sticks ? fft_->backward_z_work_size() : std::size_t{0},
+                                   has_planes ? fft_->backward_xy_work_size() : std::size_t{0});
+      }
+      if (!use_gpu_direct_ && space_exch_elems > 0 && !wait_for_output) {
+        h2d_recv_event = GpuEventHandle(device_id_);
       }
 
       // Stage the sparse input if on the host, once everything is allocated.
@@ -535,28 +559,38 @@ private:
       }
     });
 
+    // 1. z FFT of the local sticks of batch b into freq_buf (array2), and the copies that make the
+    // send buffer ready for the exchange. Only enqueues work.
+    auto enqueue_z = [&](IntType b) {
+      ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
+      if (has_sticks) {
+        const Complex* batch_in = sparse_dev + static_cast<std::size_t>(b) *
+                                                   static_cast<std::size_t>(num_local_elements_);
+        fft_->backward_z(batch_in, buf.array2.data(), buf.array1.data(), scaled);
+      }
+      if (!use_gpu_direct_ && sticks_elems > 0) {
+        gpu_memcpy_async(buf.h_freq_buf.data(), buf.array2.data(), sticks_elems * sizeof(Complex),
+                         kMemcpyD2H, stream_);
+      }
+      // For host-staged exchanges, this also covers the upload of h_space_buf by the previous batch
+      // with these buffers, so that MPI can receive into it again.
+      buf.send_ready.record(stream_);
+      if (use_gpu_direct_ && self_count_ > 0) {
+        gpu_memcpy_async(buf.array1.data() + self_space_displ_,
+                         buf.array2.data() + self_freq_displ_, self_count_ * sizeof(Complex),
+                         kMemcpyD2D, stream_);
+      }
+    };
+
+    agreement.run([&] { enqueue_z(0); });
     for (IntType b = 0; b < batch_size_; ++b) {
-      // 1. z FFT of the local sticks into freq_buf (array2), and make the send buffer ready for
-      // the exchange.
+      ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
       agreement.run([&] {
-        if (has_sticks) {
-          const Complex* batch_in = sparse_dev + static_cast<std::size_t>(b) *
-                                                     static_cast<std::size_t>(num_local_elements_);
-          fft_->backward_z(batch_in, array2.data(), array1.data(), scaled);
+        // Runs after the xy stage of batch b - 1, during the exchange of batch b.
+        if (b + 1 < batch_size_) {
+          enqueue_z(b + 1);
         }
-        if (use_gpu_direct_) {
-          gpu_stream_synchronize(stream_);
-          if (self_count_ > 0) {
-            gpu_memcpy_async(array1.data() + self_space_displ_, array2.data() + self_freq_displ_,
-                             self_count_ * sizeof(Complex), kMemcpyD2D, stream_);
-          }
-        } else {
-          if (sticks_elems > 0) {
-            gpu_memcpy_async(h_freq_buf.data(), array2.data(), sticks_elems * sizeof(Complex),
-                             kMemcpyD2H, stream_);
-          }
-          gpu_stream_synchronize(stream_);
-        }
+        buf.send_ready.synchronize();
       });
       agreement.agree();
 
@@ -565,15 +599,15 @@ private:
       Complex dummy_send{};
       Complex dummy_recv{};
       if (use_gpu_direct_) {
-        const Complex* send_ptr = array2.empty() ? &dummy_send : array2.data();
-        Complex* recv_ptr = array1.empty() ? &dummy_recv : array1.data();
+        const Complex* send_ptr = buf.array2.empty() ? &dummy_send : buf.array2.data();
+        Complex* recv_ptr = buf.array1.empty() ? &dummy_recv : buf.array1.data();
         mpi_check(MPI_Alltoallv(send_ptr, freq_counts_noself_.data(), freq_displs_.data(),
                                 mpi_complex_type_.get(), recv_ptr, space_counts_noself_.data(),
                                 space_displs_.data(), mpi_complex_type_.get(), mpi_comm),
                   "MPI_Alltoallv");
       } else {
-        const Complex* send_ptr = h_freq_buf.empty() ? &dummy_send : h_freq_buf.data();
-        Complex* recv_ptr = h_space_buf.empty() ? &dummy_recv : h_space_buf.data();
+        const Complex* send_ptr = buf.h_freq_buf.empty() ? &dummy_send : buf.h_freq_buf.data();
+        Complex* recv_ptr = buf.h_space_buf.empty() ? &dummy_recv : buf.h_space_buf.data();
         mpi_check(MPI_Alltoallv(send_ptr, freq_counts_.data(), freq_displs_.data(),
                                 mpi_complex_type_.get(), recv_ptr, space_counts_.data(),
                                 space_displs_.data(), mpi_complex_type_.get(), mpi_comm),
@@ -582,8 +616,8 @@ private:
 
       agreement.run([&] {
         if (!use_gpu_direct_ && space_exch_elems > 0) {
-          gpu_memcpy_async(array1.data(), h_space_buf.data(), space_exch_elems * sizeof(Complex),
-                           kMemcpyH2D, stream_);
+          gpu_memcpy_async(buf.array1.data(), buf.h_space_buf.data(),
+                           space_exch_elems * sizeof(Complex), kMemcpyH2D, stream_);
           if (!wait_for_output && b == batch_size_ - 1) {
             h2d_recv_event.record(stream_);
           }
@@ -593,7 +627,7 @@ private:
         if (has_planes) {
           Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
           Space* target = output_on_device ? batch_out : d_out.data();
-          fft_->backward_xy(array1.data(), target, array2.data());
+          fft_->backward_xy(buf.array1.data(), target, buf.array2.data());
           if (!output_on_device) {
             gpu_memcpy_async(batch_out, target, local_grid_size_ * sizeof(Space), kMemcpyDefault,
                              stream_);
@@ -626,6 +660,9 @@ private:
 
   // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
   // RankAgreement).
+  //
+  // Batches are pipelined as in backward_mpi: during the exchange of batch b, the GPU runs the z
+  // stage of batch b - 1 and the xy stage of batch b + 1.
   void forward_mpi(const Space* input, Complex* output, bool scaled, bool input_on_device,
                    bool output_on_device, RankAgreement& agreement) {
 #ifdef SPFFT_MPI
@@ -640,10 +677,8 @@ private:
     GpuBuffer<Complex> d_sparse_out;
     Complex* sparse_dev = output;
     GpuBuffer<Space> d_space_in;
-    GpuBuffer<Complex> array1;
-    GpuBuffer<Complex> array2;
-    GpuBuffer<Complex> h_freq_buf;
-    GpuBuffer<Complex> h_space_buf;
+    std::array<ExchangeBuffers, 2> buffers;
+    const std::size_t num_buffers = batch_size_ > 1 ? 2 : 1;
     GpuEventHandle h2d_recv_event;
     // Waits for the copies of the caller's buffers and the pinned buffers when an exception leaves
     // (destroyed before the buffers).
@@ -657,50 +692,56 @@ private:
         d_space_in = alloc_gpu<Space>(local_grid_size_);
       }
 
-      // array1 holds: space_buf -> z work
-      // array2 holds: xy work -> freq_buf
-      array1 = alloc_gpu<Complex>(
-          std::max(space_exch_elems, has_sticks ? fft_->forward_z_work_size() : std::size_t{0}));
-      array2 = alloc_gpu<Complex>(
-          std::max(sticks_elems, has_planes ? fft_->forward_xy_work_size() : std::size_t{0}));
-
-      if (!use_gpu_direct_) {
-        h_freq_buf = alloc_pinned<Complex>(sticks_elems);
-        h_space_buf = alloc_pinned<Complex>(space_exch_elems);
-        // Only needed when the stream is not synchronized at the end anyway.
-        if (sticks_elems > 0 && !sync_on_return_ && output_on_device && input_on_device) {
-          h2d_recv_event = GpuEventHandle(device_id_);
-        }
+      for (std::size_t i = 0; i < num_buffers; ++i) {
+        buffers[i] =
+            alloc_exchange_buffers(sticks_elems, space_exch_elems,
+                                   has_sticks ? fft_->forward_z_work_size() : std::size_t{0},
+                                   has_planes ? fft_->forward_xy_work_size() : std::size_t{0});
+      }
+      // Only needed when the stream is not synchronized at the end anyway.
+      if (!use_gpu_direct_ && sticks_elems > 0 && !sync_on_return_ && output_on_device &&
+          input_on_device) {
+        h2d_recv_event = GpuEventHandle(device_id_);
       }
     });
 
+    // 1. xy FFT of the local planes of batch b into space_buf (array1), and the copies that make
+    // the send buffer ready for the exchange. Only enqueues work.
+    auto enqueue_xy = [&](IntType b) {
+      ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
+      if (has_planes) {
+        const Space* batch_in = input + static_cast<std::size_t>(b) * local_grid_size_;
+        const Space* space_dev = batch_in;
+        if (!input_on_device) {
+          gpu_memcpy_async(d_space_in.data(), batch_in, d_space_in.bytes(), kMemcpyDefault,
+                           stream_);
+          space_dev = d_space_in.data();
+        }
+        fft_->forward_xy(space_dev, buf.array1.data(), buf.array2.data());
+      }
+      if (!use_gpu_direct_ && space_exch_elems > 0) {
+        gpu_memcpy_async(buf.h_space_buf.data(), buf.array1.data(),
+                         space_exch_elems * sizeof(Complex), kMemcpyD2H, stream_);
+      }
+      // For host-staged exchanges, this also covers the upload of h_freq_buf by the previous batch
+      // with these buffers, so that MPI can receive into it again.
+      buf.send_ready.record(stream_);
+      if (use_gpu_direct_ && self_count_ > 0) {
+        gpu_memcpy_async(buf.array2.data() + self_freq_displ_,
+                         buf.array1.data() + self_space_displ_, self_count_ * sizeof(Complex),
+                         kMemcpyD2D, stream_);
+      }
+    };
+
+    agreement.run([&] { enqueue_xy(0); });
     for (IntType b = 0; b < batch_size_; ++b) {
-      // 1. xy FFT of the local planes into space_buf (array1), with array2 as work, and make the
-      // send buffer ready for the exchange.
+      ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
       agreement.run([&] {
-        if (has_planes) {
-          const Space* batch_in = input + static_cast<std::size_t>(b) * local_grid_size_;
-          const Space* space_dev = batch_in;
-          if (!input_on_device) {
-            gpu_memcpy_async(d_space_in.data(), batch_in, d_space_in.bytes(), kMemcpyDefault,
-                             stream_);
-            space_dev = d_space_in.data();
-          }
-          fft_->forward_xy(space_dev, array1.data(), array2.data());
+        // Runs after the z stage of batch b - 1, during the exchange of batch b.
+        if (b + 1 < batch_size_) {
+          enqueue_xy(b + 1);
         }
-        if (use_gpu_direct_) {
-          gpu_stream_synchronize(stream_);
-          if (self_count_ > 0) {
-            gpu_memcpy_async(array2.data() + self_freq_displ_, array1.data() + self_space_displ_,
-                             self_count_ * sizeof(Complex), kMemcpyD2D, stream_);
-          }
-        } else {
-          if (space_exch_elems > 0) {
-            gpu_memcpy_async(h_space_buf.data(), array1.data(), space_exch_elems * sizeof(Complex),
-                             kMemcpyD2H, stream_);
-          }
-          gpu_stream_synchronize(stream_);
-        }
+        buf.send_ready.synchronize();
       });
       agreement.agree();
 
@@ -709,15 +750,15 @@ private:
       Complex dummy_send{};
       Complex dummy_recv{};
       if (use_gpu_direct_) {
-        const Complex* send_ptr = array1.empty() ? &dummy_send : array1.data();
-        Complex* recv_ptr = array2.empty() ? &dummy_recv : array2.data();
+        const Complex* send_ptr = buf.array1.empty() ? &dummy_send : buf.array1.data();
+        Complex* recv_ptr = buf.array2.empty() ? &dummy_recv : buf.array2.data();
         mpi_check(MPI_Alltoallv(send_ptr, space_counts_noself_.data(), space_displs_.data(),
                                 mpi_complex_type_.get(), recv_ptr, freq_counts_noself_.data(),
                                 freq_displs_.data(), mpi_complex_type_.get(), mpi_comm),
                   "MPI_Alltoallv");
       } else {
-        const Complex* send_ptr = h_space_buf.empty() ? &dummy_send : h_space_buf.data();
-        Complex* recv_ptr = h_freq_buf.empty() ? &dummy_recv : h_freq_buf.data();
+        const Complex* send_ptr = buf.h_space_buf.empty() ? &dummy_send : buf.h_space_buf.data();
+        Complex* recv_ptr = buf.h_freq_buf.empty() ? &dummy_recv : buf.h_freq_buf.data();
         mpi_check(MPI_Alltoallv(send_ptr, space_counts_.data(), space_displs_.data(),
                                 mpi_complex_type_.get(), recv_ptr, freq_counts_.data(),
                                 freq_displs_.data(), mpi_complex_type_.get(), mpi_comm),
@@ -726,7 +767,7 @@ private:
 
       agreement.run([&] {
         if (!use_gpu_direct_ && sticks_elems > 0) {
-          gpu_memcpy_async(array2.data(), h_freq_buf.data(), sticks_elems * sizeof(Complex),
+          gpu_memcpy_async(buf.array2.data(), buf.h_freq_buf.data(), sticks_elems * sizeof(Complex),
                            kMemcpyH2D, stream_);
           if (!sync_on_return_ && output_on_device && input_on_device && b == batch_size_ - 1) {
             h2d_recv_event.record(stream_);
@@ -738,7 +779,7 @@ private:
         if (has_sticks) {
           Complex* batch_out = sparse_dev + static_cast<std::size_t>(b) *
                                                 static_cast<std::size_t>(num_local_elements_);
-          fft_->forward_z(array2.data(), batch_out, array1.data(), scaled);
+          fft_->forward_z(buf.array2.data(), batch_out, buf.array1.data(), scaled);
         }
       });
     }

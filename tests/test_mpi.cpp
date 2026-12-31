@@ -914,6 +914,21 @@ TYPED_TEST(MpiTransformTest, R2CDistributedGpu) {
                                 spfft::ScalingType::None, false, 0.05);
 }
 
+// Enough batches for the pipelined exchange to reuse both of its buffer sets repeatedly.
+TYPED_TEST(MpiTransformTest, ManyBatchesGpu) {
+  GTEST_MPI_GUARD;
+  auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
+  auto poison = std::make_shared<PoisonAllocator>();
+
+  verify_mpi_gpu_c2c<TypeParam>(comm, 5, 32, 30, 36, 0.6, 0, 0, true, false);
+  verify_mpi_gpu_c2c<TypeParam>(comm, 5, 17, 19, 13, 0.6, 3, 3, true, true);
+  verify_mpi_gpu_c2c<TypeParam>(comm, 4, 16, 18, 15, 0.5, 0, 0, false, false, poison);
+  verify_mpi_gpu_c2c<TypeParam>(comm, 5, 12, 14, 10, 0.6, 2, 1, false, true, poison);
+  verify_mpi_gpu_r2c<TypeParam>(comm, 5, 32, 30, 36, 0.6, true, 0, 0, true, false);
+  verify_mpi_gpu_r2c<TypeParam>(comm, 5, 17, 19, 13, 0.6, true, 3, 3, true, true, poison);
+  verify_mpi_gpu_r2c<TypeParam>(comm, 4, 12, 14, 10, 0.6, true, 2, 1, false, false, poison);
+}
+
 // All 605 xy planes on the last rank. The xy transforms run on the plan's poisoned buffers (host
 // pointers for C2C, which would otherwise transform the output buffer in place), so reading the
 // grid where no stick or x frequency was written fails.

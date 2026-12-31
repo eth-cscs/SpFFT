@@ -38,6 +38,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -508,7 +509,7 @@ private:
 };
 
 // Allocator that fills every buffer with 0x7f bytes (about 3e38 as float, 1e306 as double), so that
-// a transform reading memory it did not write gives a wrong result.
+// a transform reading memory it did not write gives a wrong result. Records the GPU memory in use.
 class PoisonAllocator final : public spfft::Allocator {
 public:
   void* allocate(std::size_t size, std::size_t /*alignment*/, spfft::MemoryType memory_type,
@@ -520,6 +521,8 @@ public:
       }
       (void)MPI_TEST_GPU_PREFIX(MemsetAsync)(
           p, 0x7f, size, static_cast<MPI_TEST_GPU_PREFIX(Stream_t)>(gpu_stream));
+      gpu_bytes_ += size;
+      peak_gpu_bytes_ = std::max(peak_gpu_bytes_, gpu_bytes_);
     } else {
       if (MPI_TEST_GPU_HOST_MALLOC(&p, size) != MPI_TEST_GPU_PREFIX(Success)) {
         return nullptr;
@@ -529,16 +532,24 @@ public:
     return p;
   }
 
-  void deallocate(void* ptr, std::size_t /*size*/, std::size_t /*alignment*/,
+  void deallocate(void* ptr, std::size_t size, std::size_t /*alignment*/,
                   spfft::MemoryType memory_type, void* gpu_stream) noexcept override {
     (void)MPI_TEST_GPU_PREFIX(StreamSynchronize)(
         static_cast<MPI_TEST_GPU_PREFIX(Stream_t)>(gpu_stream));
     if (memory_type == spfft::MemoryType::GPU) {
       (void)MPI_TEST_GPU_PREFIX(Free)(ptr);
+      gpu_bytes_ -= size;
     } else {
       (void)MPI_TEST_GPU_HOST_FREE(ptr);
     }
   }
+
+  // Largest GPU memory in use at once since the last call.
+  std::size_t take_peak_gpu_bytes() { return std::exchange(peak_gpu_bytes_, gpu_bytes_); }
+
+private:
+  std::size_t gpu_bytes_ = 0;
+  std::size_t peak_gpu_bytes_ = 0;
 };
 
 // The exchange modes to test: host-staged, and GPU-direct (device buffers passed to MPI) in builds
@@ -1040,6 +1051,46 @@ TYPED_TEST(MpiTransformTest, ManyXYPlanesGpu) {
 
   verify_mpi_gpu_c2c<TypeParam>(comm, 1, 64, 64, 605, 0.5, 0, 2, false, false, poison);
   verify_mpi_gpu_r2c<TypeParam>(comm, 1, 64, 64, 605, 0.5, true, 0, 2, true, false, poison);
+}
+#endif
+
+#ifdef SPFFT_GPU
+// Host buffers are copied one batch at a time, so that the GPU memory in use is the same for all
+// batch sizes above 1, which use two sets of exchange buffers.
+TYPED_TEST(MpiTransformTest, HostBuffersVaryingBatchSizeGpu) {
+  GTEST_MPI_GUARD;
+  using T = TypeParam;
+  using C = std::complex<T>;
+  auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
+  const auto global_idx = test_util::make_c2c_sphere_indices(18, 16, 20, 0.8, true, true, 3);
+  std::vector<spfft::IntType> idx;
+  std::vector<std::size_t> local_to_global;
+  split_indices_by_stick(18, 16, global_idx, comm.rank(), comm.size(), 0, idx, local_to_global);
+  const int dz_local = compute_dim_z_local(20, comm.rank(), comm.size(), 0);
+  for (bool direct : gpu_direct_modes()) {
+    auto alloc = std::make_shared<PoisonAllocator>();
+    spfft::Options opts;
+    opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_gpu_direct(direct);
+    opts.set_allocator(alloc);
+    spfft::Plan3DSparseC2C<T> plan(comm, 18, 16, 20, dz_local, idx, opts);
+    EXPECT_LT(test_util::varying_batch_size_error<T>(plan, 7), test_util::default_tol<T>());
+
+    if (comm.size() == 1) {
+      continue;  // runs as a local plan, which copies several batches together (see test_gpu.cpp)
+    }
+    std::vector<C> sparse(plan.sparse_buffer_size(16)), dense(plan.dense_buffer_size(16));
+    const auto peak = [&](int batch_size) {
+      (void)alloc->take_peak_gpu_bytes();
+      plan.backward(batch_size, sparse.data(), dense.data());
+      const std::size_t backward = alloc->take_peak_gpu_bytes();
+      plan.forward(batch_size, dense.data(), sparse.data());
+      return std::pair(backward, alloc->take_peak_gpu_bytes());
+    };
+    const auto two = peak(2);
+    EXPECT_GT(two.first, 0u);
+    EXPECT_GT(two.second, 0u);
+    EXPECT_EQ(peak(16), two);
+  }
 }
 #endif
 

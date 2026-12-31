@@ -126,7 +126,8 @@ public:
     std::optional<GpuDeviceGuard> guard;
     GpuBuffer<T> field;
     GpuBuffer<Space> grid;
-    GpuBuffer<Complex> work, staging;
+    GpuBuffer<Complex> work;
+    SparseStaging staging;
     bool device_input = true, device_output = true;
     agreement.run([&] {
       batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
@@ -165,20 +166,21 @@ public:
     } else {
       // Reuse the grid and FFT scratch across batches and both directions.
       work = alloc_gpu<Complex>(std::max(fft_->backward_work_size(), fft_->forward_work_size()));
-      staging = alloc_gpu<Complex>(device_input && device_output ? 0 : num_local_elements_);
+      if (!device_input || !device_output) {
+        // The output of a batch replaces its input.
+        staging = alloc_sparse_staging(batch.size);
+      }
       for (IntType b = 0; b < batch.size; ++b) {
         const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
         if (!device_input) {
-          gpu_memcpy_async(staging.data(), input + offset, staging.bytes(), kMemcpyDefault,
-                           stream_);
+          copy_to_staging(staging, input, b, batch.size);
         }
-        fft_->backward(device_input ? input + offset : staging.data(), grid.data(), work.data(),
-                       false);
-        fft_->forward(grid.data(), device_output ? output + offset : staging.data(), work.data(),
-                      scaled, multiplier);
+        fft_->backward(device_input ? input + offset : staging_slot(staging, b), grid.data(),
+                       work.data(), false);
+        fft_->forward(grid.data(), device_output ? output + offset : staging_slot(staging, b),
+                      work.data(), scaled, multiplier);
         if (!device_output) {
-          gpu_memcpy_async(output + offset, staging.data(), staging.bytes(), kMemcpyDefault,
-                           stream_);
+          copy_from_staging(staging, output, b, batch.size);
         }
       }
       if (sync_on_return_ || !device_input || !device_output || !field.empty()) {
@@ -402,39 +404,89 @@ private:
   }
 #endif
 
+  // Device memory for the sparse data of a local plan that is on the host. Consecutive batches are
+  // copied together up to kMaxStagingBytes, since each switch between copies and kernels takes
+  // several microseconds. Larger batches are copied one at a time.
+  struct SparseStaging {
+    GpuBuffer<Complex> buffer;
+    IntType batches = 1;  // copied together
+  };
+
+  static constexpr std::size_t kMaxStagingBytes = std::size_t{16} << 20;
+
+  [[nodiscard]] SparseStaging alloc_sparse_staging(IntType batch_size) const {
+    const auto elems = static_cast<std::size_t>(num_local_elements_);
+    const std::size_t fitting =
+        kMaxStagingBytes / std::max(elems * sizeof(Complex), std::size_t{1});
+    SparseStaging staging;
+    staging.batches = static_cast<IntType>(
+        std::clamp(fitting, std::size_t{1}, static_cast<std::size_t>(batch_size)));
+    staging.buffer = alloc_gpu<Complex>(static_cast<std::size_t>(staging.batches) * elems);
+    return staging;
+  }
+
+  [[nodiscard]] Complex* staging_slot(SparseStaging& staging, IntType b) const {
+    return staging.buffer.data() + static_cast<std::size_t>(b % staging.batches) *
+                                       static_cast<std::size_t>(num_local_elements_);
+  }
+
+  // Must be called for each batch b before it is read from its slot. Copies the batches that share
+  // the buffer with the first of them.
+  void copy_to_staging(SparseStaging& staging, const Complex* input, IntType b,
+                       IntType batch_size) const {
+    if (b % staging.batches == 0) {
+      const auto elems = static_cast<std::size_t>(num_local_elements_);
+      const auto count = static_cast<std::size_t>(std::min(staging.batches, batch_size - b));
+      gpu_memcpy_async(staging.buffer.data(), input + static_cast<std::size_t>(b) * elems,
+                       count * elems * sizeof(Complex), kMemcpyDefault, stream_);
+    }
+  }
+
+  // Must be called for each batch b after it is written to its slot. Copies the batches that share
+  // the buffer with the last of them.
+  void copy_from_staging(SparseStaging& staging, Complex* output, IntType b,
+                         IntType batch_size) const {
+    const IntType slot = b % staging.batches;
+    if (slot == staging.batches - 1 || b == batch_size - 1) {
+      const auto elems = static_cast<std::size_t>(num_local_elements_);
+      gpu_memcpy_async(output + static_cast<std::size_t>(b - slot) * elems, staging.buffer.data(),
+                       (static_cast<std::size_t>(slot) + 1) * elems * sizeof(Complex),
+                       kMemcpyDefault, stream_);
+    }
+  }
+
   void backward_local(const BatchLayout& batch, const Complex* input, Space* output, bool scaled,
                       bool input_on_device, bool output_on_device) {
     // Everything is allocated before the first copy, and the guard (destroyed before the buffers)
     // waits for the copies of the caller's buffers when an exception leaves.
-    GpuBuffer<Complex> d_sparse_in;
-    const Complex* sparse_dev = input;
+    SparseStaging staging;
     if (!input_on_device) {
-      d_sparse_in = alloc_gpu<Complex>(batch.sparse_size);
-      sparse_dev = d_sparse_in.data();
+      staging = alloc_sparse_staging(batch.size);
     }
     GpuBuffer<Complex> work = alloc_gpu<Complex>(fft_->backward_work_size());
     GpuBuffer<Space> d_out;
     if (!output_on_device) {
       d_out = alloc_gpu<Space>(local_grid_size_);
     }
-    // With host input and asynchronous device output, wait only for the input upload, so that
-    // the caller can reuse the input buffer on return while the FFTs run.
+    // With host input and asynchronous device output, wait only for the last input upload, so that
+    // the caller can reuse the input buffer on return while the last FFTs run.
     GpuEventHandle h2d_event;
     if (!input_on_device && output_on_device && !sync_on_return_) {
       h2d_event = GpuEventHandle(device_id_);
     }
     GpuStreamSyncGuard copies(stream_, device_id_);
 
-    if (!input_on_device) {
-      gpu_memcpy_async(d_sparse_in.data(), input, d_sparse_in.bytes(), kMemcpyDefault, stream_);
-      if (output_on_device && !sync_on_return_) {
-        h2d_event.record(stream_);
-      }
-    }
-
     for (IntType b = 0; b < batch.size; ++b) {
       const Complex* batch_in =
-          sparse_dev + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
+          input + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
+      if (!input_on_device) {
+        copy_to_staging(staging, input, b, batch.size);
+        batch_in = staging_slot(staging, b);
+        // The last copy replaces the event of the earlier ones.
+        if (h2d_event.get() && b % staging.batches == 0) {
+          h2d_event.record(stream_);
+        }
+      }
       Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
       Space* target = output_on_device ? batch_out : d_out.data();
       fft_->backward(batch_in, target, work.data(), scaled);
@@ -456,11 +508,9 @@ private:
 
   void forward_local(const BatchLayout& batch, const Space* input, Complex* output, bool scaled,
                      bool input_on_device, bool output_on_device) {
-    GpuBuffer<Complex> d_sparse_out;
-    Complex* sparse_dev = output;
+    SparseStaging staging;
     if (!output_on_device) {
-      d_sparse_out = alloc_gpu<Complex>(batch.sparse_size);
-      sparse_dev = d_sparse_out.data();
+      staging = alloc_sparse_staging(batch.size);
     }
     GpuBuffer<Space> d_space_in;
     if (!input_on_device) {
@@ -473,18 +523,19 @@ private:
     for (IntType b = 0; b < batch.size; ++b) {
       const Space* batch_in = input + static_cast<std::size_t>(b) * local_grid_size_;
       Complex* batch_out =
-          sparse_dev + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
+          output + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
       const Space* space_dev = batch_in;
       if (!input_on_device) {
         gpu_memcpy_async(d_space_in.data(), batch_in, d_space_in.bytes(), kMemcpyDefault, stream_);
         space_dev = d_space_in.data();
       }
-      fft_->forward(space_dev, batch_out, work.data(), scaled);
+      fft_->forward(space_dev, output_on_device ? batch_out : staging_slot(staging, b), work.data(),
+                    scaled);
+      if (!output_on_device) {
+        copy_from_staging(staging, output, b, batch.size);
+      }
     }
 
-    if (!output_on_device) {
-      gpu_memcpy_async(output, d_sparse_out.data(), d_sparse_out.bytes(), kMemcpyDefault, stream_);
-    }
     if (sync_on_return_ || !output_on_device || !input_on_device) {
       copies.synchronize();
     } else {
@@ -594,6 +645,11 @@ private:
   // non-blocking exchange would not help, since MPI may only progress inside of MPI calls. Batches
   // alternate between two sets of exchange buffers: batches b - 1 and b + 1 share the set not used
   // by the exchange, in stream order.
+  //
+  // Sparse input on the host is copied one batch at a time. A copy of pageable memory blocks until
+  // the work enqueued before it is done, so batch b + 2 is copied right after the exchange of
+  // batch b, before the xy stage of batch b: it only waits for the z stage of batch b + 1, which
+  // the next exchange needs anyway.
   void backward_mpi(const BatchLayout& batch, const Complex* input, Space* output, bool scaled,
                     bool input_on_device, bool output_on_device, RankAgreement& agreement) {
 #ifdef SPFFT_MPI
@@ -605,8 +661,7 @@ private:
     const bool has_sticks = num_local_sticks_ > 0;
     const bool has_planes = dim_z_local_ > 0;
 
-    GpuBuffer<Complex> d_sparse_in;
-    const Complex* sparse_dev = input;
+    GpuBuffer<Complex> d_sparse_in;  // one batch
     GpuBuffer<Space> d_out;
     std::array<ExchangeBuffers, 2> buffers;
     const std::size_t num_buffers = batch.size > 1 ? 2 : 1;
@@ -616,8 +671,7 @@ private:
     GpuStreamSyncGuard copies(stream_, device_id_);
     agreement.run([&] {
       if (!input_on_device && batch.sparse_size > 0) {
-        d_sparse_in = alloc_gpu<Complex>(batch.sparse_size);
-        sparse_dev = d_sparse_in.data();
+        d_sparse_in = alloc_gpu<Complex>(static_cast<std::size_t>(num_local_elements_));
       }
       if (!output_on_device && has_planes) {
         d_out = alloc_gpu<Space>(local_grid_size_);
@@ -632,26 +686,37 @@ private:
       if (!use_gpu_direct_ && space_exch_elems > 0 && !wait_for_output) {
         h2d_recv_event = GpuEventHandle(device_id_);
       }
-
-      // Stage the sparse input if on the host, once everything is allocated.
-      if (!d_sparse_in.empty()) {
-        gpu_memcpy_async(d_sparse_in.data(), input, d_sparse_in.bytes(), kMemcpyDefault, stream_);
-      }
     });
+
+    auto batch_input = [&](IntType b) {
+      return input + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
+    };
+    // Copies the sparse input of batch b for the next enqueue_z(), if it is on the host.
+    auto stage_input = [&](IntType b) {
+      if (!d_sparse_in.empty()) {
+        gpu_memcpy_async(d_sparse_in.data(), batch_input(b), d_sparse_in.bytes(), kMemcpyDefault,
+                         stream_);
+      }
+    };
 
     // 1. z FFT of the local sticks of batch b into freq_buf (array2), and the copies that make the
     // send buffer ready for the exchange. Only enqueues work.
     auto enqueue_z = [&](IntType b) {
       ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
       if (has_sticks) {
-        const Complex* batch_in = sparse_dev + static_cast<std::size_t>(b) *
-                                                   static_cast<std::size_t>(num_local_elements_);
+        const Complex* batch_in = d_sparse_in.empty() ? batch_input(b) : d_sparse_in.data();
         fft_->backward_z(batch_in, buf.array2.data(), buf.array1.data(), scaled);
       }
       enqueue_send(freq_side(buf), space_side(buf), buf.send_ready);
     };
 
-    agreement.run([&] { enqueue_z(0); });
+    agreement.run([&] {
+      stage_input(0);
+      enqueue_z(0);
+      if (batch.size > 1) {
+        stage_input(1);
+      }
+    });
     for (IntType b = 0; b < batch.size; ++b) {
       ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
       agreement.run([&] {
@@ -667,6 +732,9 @@ private:
       exchange(freq_side(buf), space_side(buf));
 
       agreement.run([&] {
+        if (b < batch.size - 2) {
+          stage_input(b + 2);
+        }
         enqueue_receive(space_side(buf));
         if (h2d_recv_event.get() && b == batch.size - 1) {
           h2d_recv_event.record(stream_);
@@ -713,6 +781,10 @@ private:
   //
   // Batches are pipelined as in backward_mpi: during the exchange of batch b, the GPU runs the z
   // stage of batch b - 1 and the xy stage of batch b + 1.
+  //
+  // Sparse output for the host is copied one batch at a time. The copy may block (see
+  // backward_mpi), so batch b - 1 is copied right after the exchange of batch b: it only waits for
+  // the xy stage of batch b + 1, which the next exchange needs anyway.
   void forward_mpi(const BatchLayout& batch, const Space* input, Complex* output, bool scaled,
                    bool input_on_device, bool output_on_device, RankAgreement& agreement) {
 #ifdef SPFFT_MPI
@@ -723,8 +795,7 @@ private:
     const bool has_sticks = num_local_sticks_ > 0;
     const bool has_planes = dim_z_local_ > 0;
 
-    GpuBuffer<Complex> d_sparse_out;
-    Complex* sparse_dev = output;
+    GpuBuffer<Complex> d_sparse_out;  // one batch
     GpuBuffer<Space> d_space_in;
     std::array<ExchangeBuffers, 2> buffers;
     const std::size_t num_buffers = batch.size > 1 ? 2 : 1;
@@ -734,8 +805,7 @@ private:
     GpuStreamSyncGuard copies(stream_, device_id_);
     agreement.run([&] {
       if (!output_on_device && batch.sparse_size > 0) {
-        d_sparse_out = alloc_gpu<Complex>(batch.sparse_size);
-        sparse_dev = d_sparse_out.data();
+        d_sparse_out = alloc_gpu<Complex>(static_cast<std::size_t>(num_local_elements_));
       }
       if (!input_on_device && local_grid_size_ > 0) {
         d_space_in = alloc_gpu<Space>(local_grid_size_);
@@ -771,6 +841,17 @@ private:
       enqueue_send(space_side(buf), freq_side(buf), buf.send_ready);
     };
 
+    auto batch_output = [&](IntType b) {
+      return output + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
+    };
+    // Copies the staged sparse output of batch b, if there is one, before the next z stage.
+    auto unstage_output = [&](IntType b) {
+      if (!d_sparse_out.empty() && b >= 0) {
+        gpu_memcpy_async(batch_output(b), d_sparse_out.data(), d_sparse_out.bytes(), kMemcpyDefault,
+                         stream_);
+      }
+    };
+
     agreement.run([&] { enqueue_xy(0); });
     for (IntType b = 0; b < batch.size; ++b) {
       ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
@@ -787,6 +868,7 @@ private:
       exchange(space_side(buf), freq_side(buf));
 
       agreement.run([&] {
+        unstage_output(b - 1);
         enqueue_receive(freq_side(buf));
         if (h2d_recv_event.get() && b == batch.size - 1) {
           h2d_recv_event.record(stream_);
@@ -795,19 +877,14 @@ private:
         // 3. z FFT of the local sticks from freq_buf (array2) into the sparse output, with array1
         // as work.
         if (has_sticks) {
-          Complex* batch_out = sparse_dev + static_cast<std::size_t>(b) *
-                                                static_cast<std::size_t>(num_local_elements_);
-          fft_->forward_z(buf.array2.data(), batch_out, buf.array1.data(), scaled);
+          Complex* target = d_sparse_out.empty() ? batch_output(b) : d_sparse_out.data();
+          fft_->forward_z(buf.array2.data(), target, buf.array1.data(), scaled);
         }
       });
     }
 
     agreement.run([&] {
-      if (!output_on_device && batch.sparse_size > 0) {
-        gpu_memcpy_async(output, d_sparse_out.data(), d_sparse_out.bytes(), kMemcpyDefault,
-                         stream_);
-      }
-
+      unstage_output(batch.size - 1);
       if (sync_on_return_ || !output_on_device || !input_on_device) {
         gpu_stream_synchronize(stream_);
       } else if (!use_gpu_direct_ && sticks_elems > 0) {

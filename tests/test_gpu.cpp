@@ -180,6 +180,10 @@ public:
       return nullptr;
     }
     live_[p] = {size, alignment, memory_type, gpu_stream};
+    if (memory_type == spfft::MemoryType::GPU) {
+      gpu_bytes_ += size;
+      peak_gpu_bytes_ = std::max(peak_gpu_bytes_, gpu_bytes_);
+    }
     return p;
   }
 
@@ -194,6 +198,7 @@ public:
       saw_mismatch_dealloc_ = true;
     } else {
       live_.erase(it);
+      if (memory_type == spfft::MemoryType::GPU) gpu_bytes_ -= size;
     }
     if (memory_type == spfft::MemoryType::Host) {
       std::free(ptr);
@@ -216,6 +221,12 @@ public:
     return live_.size();
   }
 
+  // Largest GPU memory in use at once since the last call.
+  std::size_t take_peak_gpu_bytes() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::exchange(peak_gpu_bytes_, gpu_bytes_);
+  }
+
   bool ok_no_leaks() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return !saw_zero_size_ && !saw_bad_alignment_ && !saw_bad_mem_type_ && !saw_mismatch_dealloc_ &&
@@ -236,6 +247,8 @@ private:
   };
   mutable std::mutex mutex_;
   std::unordered_map<void*, Record> live_;
+  std::size_t gpu_bytes_ = 0;
+  std::size_t peak_gpu_bytes_ = 0;
   std::size_t alloc_calls_ = 0;
   std::size_t dealloc_calls_ = 0;
   bool fail_next_ = false;
@@ -567,6 +580,81 @@ TYPED_TEST(GpuTransformTest, BackwardMultiplyForward) {
   for (auto value : result) {
     EXPECT_LT(std::abs(value - C(-2, -4)), test_util::default_tol<T>());
   }
+}
+
+// Sparse data on the host is copied in groups of batches with up to 16 MiB, or one batch at a time
+// if larger, which bounds the GPU memory in use for any batch size.
+TYPED_TEST(GpuTransformTest, HostBuffersVaryingBatchSize) {
+  using T = TypeParam;
+  using C = std::complex<T>;
+  auto alloc = std::make_shared<TrackingGpuAllocator>();
+  const auto idx = test_util::make_c2c_sphere_indices(18, 16, 20, 0.8, true, true);
+  const std::vector<spfft::IntType> r2c_idx{0, 0, 0, 1, 2, 1, 1, 2, 2, 3, -1, 1, 5, 4, 0};
+  const auto check = [&](auto& plan) {
+    EXPECT_LT(test_util::varying_batch_size_error<T>(plan, 7), test_util::default_tol<T>());
+
+    using Dense = std::conditional_t<
+        std::is_same_v<std::remove_reference_t<decltype(plan)>, spfft::Plan3DSparseR2C<T>>, T, C>;
+    std::vector<C> sparse(plan.sparse_buffer_size(16));
+    std::vector<Dense> dense(plan.dense_buffer_size(16));
+    const auto peak = [&](int batch_size) {
+      (void)alloc->take_peak_gpu_bytes();
+      plan.backward(batch_size, sparse.data(), dense.data());
+      const std::size_t backward = alloc->take_peak_gpu_bytes();
+      plan.forward(batch_size, dense.data(), sparse.data());
+      return std::pair(backward, alloc->take_peak_gpu_bytes());
+    };
+    constexpr std::size_t kMaxStagingBytes = std::size_t{16} << 20;
+    const std::size_t batch_bytes = plan.sparse_buffer_size(1) * sizeof(C);
+    const std::size_t staged = std::clamp<std::size_t>(kMaxStagingBytes / batch_bytes, 1, 16);
+    const auto one = peak(1);
+    EXPECT_GT(one.first, 0u);
+    EXPECT_GT(one.second, 0u);
+    const auto many = peak(16);
+    EXPECT_EQ(many.first, one.first + (staged - 1) * batch_bytes);
+    EXPECT_EQ(many.second, one.second + (staged - 1) * batch_bytes);
+  };
+  spfft::Options opts;
+  opts.set_processing_unit(spfft::ProcessingUnit::GPU).set_allocator(alloc);
+  {
+    spfft::Plan3DSparseC2C<T> c2c(18, 16, 20, idx, opts);
+    check(c2c);
+    spfft::Plan3DSparseR2C<T> r2c(18, 16, 20, r2c_idx, opts);
+    check(r2c);
+
+    // Groups of 3 (double) or 7 (float) batches, with fewer in the last one, and batches above the
+    // limit.
+    const auto full_grid = [](int dim) {
+      std::vector<spfft::IntType> indices;
+      for (int x = 0; x < dim; ++x)
+        for (int y = 0; y < dim; ++y)
+          for (int z = 0; z < dim; ++z) indices.insert(indices.end(), {x, y, z});
+      return indices;
+    };
+    spfft::Plan3DSparseC2C<T> grouped(64, 64, 64, full_grid(64), opts);
+    check(grouped);
+    spfft::Plan3DSparseC2C<T> large(128, 128, 128, full_grid(128), opts);
+    EXPECT_LT(test_util::varying_batch_size_error<T>(large, 3), test_util::default_tol<T>());
+
+    // With device output on a given stream, the call returns before the transforms are done, but
+    // the input on the host can be overwritten.
+    opts.set_gpu_stream(nullptr);
+    spfft::Plan3DSparseC2C<T> async_plan(64, 64, 64, full_grid(64), opts);
+    constexpr int kBatch = 11;
+    std::vector<C> input(async_plan.sparse_buffer_size(kBatch));
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      input[i] = C(T(i % 17) - T(8), T(i % 5));
+    }
+    std::vector<C> expected(async_plan.dense_buffer_size(kBatch));
+    grouped.backward(kBatch, input.data(), expected.data());
+    TestDeviceBuffer<C> d_output(expected.size());
+    async_plan.backward(kBatch, input.data(), d_output.data());
+    std::fill(input.begin(), input.end(), C(T(1e6)));
+    ASSERT_EQ(TEST_GPU_PREFIX(StreamSynchronize)(nullptr), TEST_GPU_PREFIX(Success));
+    const auto result = d_output.download();
+    EXPECT_TRUE(result == expected);
+  }
+  EXPECT_TRUE(alloc->ok_no_leaks());
 }
 
 TYPED_TEST(GpuTransformTest, C2CSmallAndUnitDimensions) {

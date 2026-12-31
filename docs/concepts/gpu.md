@@ -24,8 +24,13 @@ works unchanged with any build.
 On a GPU, the buffer pointers of a transform (`input`, `output`, and `multiplier` in
 `backward_multiply_forward()`) may each point to host or device memory. SpFFT detects the location
 of each pointer and copies host data as needed. Device memory avoids these copies; pinned host
-memory makes them faster. Device memory must belong to the plan's device (or be managed memory):
-device memory of another GPU throws `spfft::InputError`.
+memory makes them faster, in particular for the sparse data of distributed plans with a batch size
+above 1, where the copies then overlap with MPI communication. Device memory must belong to the
+plan's device (or be managed memory): device memory of another GPU throws `spfft::InputError`.
+
+The device memory for these copies is limited, whatever the batch size. The dense grid is copied one
+transform at a time. So are the sparse values, except that local plans copy those of several
+transforms together, up to 16 MiB.
 
 ## Streams and synchronization
 

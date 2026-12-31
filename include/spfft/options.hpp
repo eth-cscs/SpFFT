@@ -180,7 +180,7 @@ public:
    * @brief Enable or disable GPU-aware MPI (GPUDirect) for distributed GPU plans.
    *
    * Has no effect on local plans or in builds without MPI support. When unset (library default),
-   * GPU-aware MPI is enabled, unless the library was built with `SPFFT_GPU_DIRECT=OFF`.
+   * GPU-aware MPI is disabled, unless the library was built with `SPFFT_GPU_DIRECT=ON`.
    *
    * @param enable @c true to pass GPU pointers directly to MPI, @c false to stage via host.
    * @return Reference to @c *this.

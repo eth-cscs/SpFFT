@@ -105,7 +105,7 @@ SPFFT_EXPORT SpfftError spfft_gpu_options_stream(SpfftConstOptions opts, void** 
  * @brief Enable (`enable != 0`) or disable (`enable == 0`) GPU-aware MPI (GPUDirect).
  *
  * Has no effect on local plans or in builds without MPI support. When unset (library default),
- * GPU-aware MPI is enabled, unless the library was built with `SPFFT_GPU_DIRECT=OFF`.
+ * GPU-aware MPI is disabled, unless the library was built with `SPFFT_GPU_DIRECT=ON`.
  */
 SPFFT_EXPORT SpfftError spfft_gpu_options_set_gpu_direct(SpfftOptions opts, int enable);
 

@@ -261,8 +261,8 @@ contains
                  has_value, ierr)
   end subroutine
 
-  ! Enable or disable GPU-aware MPI for distributed GPU plans. Enabled by default, unless the
-  ! library was built with SPFFT_GPU_DIRECT=OFF.
+  ! Enable or disable GPU-aware MPI for distributed GPU plans. Disabled by default, unless the
+  ! library was built with SPFFT_GPU_DIRECT=ON.
   subroutine spfft_gpu_options_set_gpu_direct(opts, enable, ierr)
     type(spfft_options), intent(inout) :: opts
     logical, intent(in) :: enable

@@ -200,9 +200,13 @@ ctest --preset default
 | Option | Default | Description |
 | --- | --- | --- |
 | `SPFFT_GPU_BACKEND` | `OFF` | GPU backend: `OFF`, `CUDA` or `ROCM`. |
+| `SPFFT_GPU_AOT_MIN_LENGTH` | `16` | Smallest FFT length compiled ahead of time for GPU builds. |
+| `SPFFT_GPU_AOT_MAX_LENGTH` | `1024` | Largest FFT length compiled ahead of time for GPU builds. |
+| `SPFFT_GPU_AOT_PRIMES` | `2;3;5` | Prime factors (up to 31) of the FFT lengths compiled ahead of time. Set to `OFF` to compile all GPU kernels at runtime. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
 | `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
-| `SPFFT_GPU_DIRECT` | `ON` | Use GPU-aware MPI by default for distributed GPU plans. |
+| `SPFFT_FORTRAN` | `OFF` | Build the Fortran interface. |
+| `SPFFT_GPU_DIRECT` | `OFF` | Use GPU-aware MPI by default for distributed GPU plans. `Options::set_gpu_direct()` overrides it per plan. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |
 | `SPFFT_FETCH_DEPS` | `ON` | Download missing dependencies (`Highway`, `GoogleTest`) via `FetchContent`. Set to `OFF` to disable all downloads and require `find_package()`. |
 | `SPFFT_FETCH_HIGHWAY` | `ON` | Download Google Highway v1.4.0 if not found via `find_package(hwy CONFIG)` (forced `OFF` when `SPFFT_FETCH_DEPS` is `OFF`). |

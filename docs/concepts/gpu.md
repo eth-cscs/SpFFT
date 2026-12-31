@@ -100,7 +100,7 @@ A length with both small factors and a large prime is split into interleaved Rad
 transforms of the prime length, followed by a Stockham stage over the small factors. A line is
 transformed by one block where it fits in the block's shared memory, and by a sequence of
 multi-block Cooley–Tukey stages through a scratch buffer of a few MiB otherwise (Stockham or
-Bluestein, never Rader). Kernels of common lengths (by default, all lengths from 32 to 1024
+Bluestein, never Rader). Kernels of common lengths (by default, all lengths from 16 to 1024
 with prime factors up to 5, configurable via the `SPFFT_GPU_AOT_*` [build
 options](../installation.md#options)) are compiled ahead of time; the others are compiled with NVRTC
 or hipRTC when a plan is created, and cached for the lifetime of the process, so later plans with

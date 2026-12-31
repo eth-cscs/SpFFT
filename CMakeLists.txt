@@ -69,6 +69,21 @@ cmake_dependent_option(SPFFT_FETCH_GOOGLETEST
   "Download GoogleTest v1.15.2 via FetchContent when not found via find_package"
   ON "SPFFT_FETCH_DEPS" OFF)
 
+# Options of SpFFT 1.x that no longer exist. Without a warning, SPFFT_STATIC=ON for example would
+# silently build a shared library.
+function(spfft_warn_removed_option name hint)
+  if(DEFINED ${name})
+    message(WARNING "${name} was removed in SpFFT 2 and has no effect. ${hint}")
+  endif()
+endfunction()
+spfft_warn_removed_option(SPFFT_STATIC "Use BUILD_SHARED_LIBS=OFF to build a static library.")
+spfft_warn_removed_option(SPFFT_SINGLE_PRECISION "Single precision is always available.")
+spfft_warn_removed_option(SPFFT_FFTW_LIB "The host FFT is built in and needs no FFTW library.")
+spfft_warn_removed_option(SPFFT_BUNDLED_LIBS "Use SPFFT_FETCH_DEPS instead.")
+spfft_warn_removed_option(SPFFT_BUNDLED_GOOGLETEST "Use SPFFT_FETCH_GOOGLETEST instead.")
+spfft_warn_removed_option(SPFFT_BUNDLED_JSON "SpFFT no longer uses this library.")
+spfft_warn_removed_option(SPFFT_BUNDLED_CLI11 "SpFFT no longer uses this library.")
+
 # Prepend SpFFT's CMake module directory so its helper modules are found when built as a subproject.
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
 

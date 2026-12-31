@@ -56,6 +56,28 @@ with `SPFFT_FORTRAN=ON`; see the [Fortran API](api/fortran.md).
 | space domain pointer from `spfft_transform_get_space_domain()` | an array that you allocate |
 | `spfft_grid_create_distributed(..., comm, ...)` | `spfft_mpi_comm_create()` from the module `spfft_mpi` |
 
+## CMake options
+
+`SPFFT_OMP`, `SPFFT_MPI`, `SPFFT_FORTRAN`, `SPFFT_GPU_BACKEND` and `SPFFT_BUILD_TESTS` keep their
+names and defaults. These options changed; setting a removed one prints a warning and has no other
+effect:
+
+| SpFFT 1.x | SpFFT 2 |
+| --- | --- |
+| `SPFFT_STATIC=ON` | `BUILD_SHARED_LIBS=OFF` |
+| `SPFFT_SINGLE_PRECISION` | none: single precision is always available |
+| `SPFFT_FFTW_LIB` | none: the host FFT is built in, no FFTW library is needed |
+| `SPFFT_BUNDLED_LIBS` | `SPFFT_FETCH_DEPS`, which also covers Highway, a dependency of the library itself |
+| `SPFFT_BUNDLED_GOOGLETEST` | `SPFFT_FETCH_GOOGLETEST` |
+| `SPFFT_BUNDLED_JSON`, `SPFFT_BUNDLED_CLI11` | none: no longer used |
+| `SPFFT_GPU_DIRECT` | same name and default (`OFF`), but only sets the default for `Options::set_gpu_direct()` |
+| `SPFFT_INSTALL` | same name, but `OFF` by default when SpFFT is a subproject |
+
+As a subproject, SpFFT is a static library unless the parent project sets `BUILD_SHARED_LIBS=ON`.
+After `find_package(SpFFT)`, the variables that describe the build are called `SpFFT_MPI`,
+`SpFFT_OMP` and so on, instead of `SPFFT_MPI` and `SPFFT_OMP`. See
+[Installation](installation.md#options) for all options.
+
 ## Other changes
 
 - **Batches.** One plan can execute several transforms per call (`batch_size`); see

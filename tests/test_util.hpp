@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <stdexcept>
@@ -358,26 +359,83 @@ inline constexpr double default_tol() {
 // Compare the combined operation with its three separate steps, including a distinct
 // field on each slab and different coefficients for every batch.
 template <typename T, typename Plan>
-double product_error(Plan& plan, spfft::ScalingType scaling) {
+double product_error(Plan& plan, spfft::IntType batch_size, spfft::ScalingType scaling) {
   using C = std::complex<T>;
   using Space = std::conditional_t<std::is_same_v<Plan, spfft::Plan3DSparseR2C<T>>, T, C>;
-  std::vector<C> input(plan.sparse_buffer_size()), result(input.size()), reference(input.size());
-  std::vector<Space> grid(plan.dense_buffer_size());
-  std::vector<T> field(grid.size() / plan.batch_size());
+  std::vector<C> input(plan.sparse_buffer_size(batch_size)), result(input.size()),
+      reference(input.size());
+  std::vector<Space> grid(plan.dense_buffer_size(batch_size));
+  std::vector<T> field(plan.dense_buffer_size(1));
   for (std::size_t i = 0; i < input.size(); ++i) {
     input[i] = C(T(i + 1), i % plan.num_local_elements() == 0 ? T(0) : T(-0.3));
   }
   for (std::size_t i = 0; i < field.size(); ++i) {
     field[i] = T(std::cos(0.3 * i + plan.local_z_offset()) + 0.5);
   }
-  plan.backward(input.data(), grid.data());
+  plan.backward(batch_size, input.data(), grid.data());
   for (std::size_t i = 0; i < grid.size(); ++i) {
     grid[i] *= field[i % field.size()];
   }
-  plan.forward(grid.data(), reference.data(), scaling);
-  plan.backward_multiply_forward(input.data(), field.data(), result.data(), scaling);
+  plan.forward(batch_size, grid.data(), reference.data(), scaling);
+  plan.backward_multiply_forward(batch_size, input.data(), field.data(), result.data(), scaling);
   const std::vector<std::complex<double>> expected(reference.begin(), reference.end());
   return rel_l2_error_complex(result.data(), expected.data(), result.size());
+}
+
+// Execute one plan with varying batch sizes up to max_batch and return the largest relative error
+// compared to executing its transforms one at a time, or infinity if a transform writes behind its
+// output.
+template <typename T, typename Plan>
+double varying_batch_size_error(Plan& plan, int max_batch) {
+  using C = std::complex<T>;
+  using Dense = std::conditional_t<std::is_same_v<Plan, spfft::Plan3DSparseR2C<T>>, T, C>;
+  const std::size_t n = plan.sparse_buffer_size(1);
+  const std::size_t grid = plan.dense_buffer_size(1);
+  std::vector<C> input(plan.sparse_buffer_size(max_batch));
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    input[i] = C(T(i % 17) - T(8), i % n == 0 ? T(0) : T(i % 5));
+  }
+  std::vector<T> field(grid);
+  for (std::size_t i = 0; i < grid; ++i) {
+    field[i] = T(1) + T(i % 3);
+  }
+
+  std::vector<Dense> ref_dense(plan.dense_buffer_size(max_batch));
+  std::vector<C> ref_sparse(input.size()), ref_product(input.size());
+  for (int b = 0; b < max_batch; ++b) {
+    plan.backward(1, input.data() + b * n, ref_dense.data() + b * grid);
+    plan.forward(1, ref_dense.data() + b * grid, ref_sparse.data() + b * n,
+                 spfft::ScalingType::Full);
+    plan.backward_multiply_forward(1, input.data() + b * n, field.data(),
+                                   ref_product.data() + b * n);
+  }
+
+  double max_error = 0;
+  const auto compare = [&](const auto& result, const auto& reference, auto sentinel) {
+    double diff_sq = 0, ref_sq = 0;
+    for (std::size_t i = 0; i + 1 < result.size(); ++i) {
+      diff_sq += static_cast<double>(std::norm(result[i] - reference[i]));
+      ref_sq += static_cast<double>(std::norm(reference[i]));
+    }
+    max_error =
+        std::max(max_error, result.back() == sentinel ? relative_or_absolute(diff_sq, ref_sq)
+                                                      : std::numeric_limits<double>::infinity());
+  };
+  for (int batch_size : {max_batch, 1, 3, max_batch / 2 + 1, 2, max_batch}) {
+    // One more element, which must not be written.
+    const Dense dense_sentinel(T(-99));
+    const C sparse_sentinel(T(-99), T(99));
+    std::vector<Dense> dense(plan.dense_buffer_size(batch_size) + 1, dense_sentinel);
+    std::vector<C> sparse(plan.sparse_buffer_size(batch_size) + 1, sparse_sentinel);
+    std::vector<C> product(sparse);
+    plan.backward(batch_size, input.data(), dense.data());
+    plan.forward(batch_size, dense.data(), sparse.data(), spfft::ScalingType::Full);
+    plan.backward_multiply_forward(batch_size, input.data(), field.data(), product.data());
+    compare(dense, ref_dense, dense_sentinel);
+    compare(sparse, ref_sparse, sparse_sentinel);
+    compare(product, ref_product, sparse_sentinel);
+  }
+  return max_error;
 }
 
 // Generate C2C sphere indices (either centered or standard, optionally shuffled).

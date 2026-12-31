@@ -14,19 +14,18 @@ namespace spfft {
 #define SPFFT_DISPATCH_CONST(expr) std::visit([&](const auto& e) { return e.expr; }, impl_->engine)
 
 template <SupportedFloat T>
-Plan3DSparseR2C<T>::Plan3DSparseR2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+Plan3DSparseR2C<T>::Plan3DSparseR2C(IntType dim_x, IntType dim_y, IntType dim_z,
                                     std::span<const IntType> indices, const Options& opts)
-    : impl_(detail::with_memory_alloc_error([&] {
-        return std::make_unique<Impl>(opts, batch_size, dim_x, dim_y, dim_z, indices);
-      })) {}
+    : impl_(detail::with_memory_alloc_error(
+          [&] { return std::make_unique<Impl>(opts, dim_x, dim_y, dim_z, indices); })) {}
 
 template <SupportedFloat T>
-Plan3DSparseR2C<T>::Plan3DSparseR2C(const Communicator& comm, IntType batch_size, IntType dim_x,
-                                    IntType dim_y, IntType dim_z, IntType dim_z_local,
+Plan3DSparseR2C<T>::Plan3DSparseR2C(const Communicator& comm, IntType dim_x, IntType dim_y,
+                                    IntType dim_z, IntType dim_z_local,
                                     std::span<const IntType> indices, const Options& opts)
     : impl_(detail::with_memory_alloc_error([&] {
-        return detail::make_distributed_impl<Impl, T, true>(opts, comm, batch_size, dim_x, dim_y,
-                                                            dim_z, dim_z_local, indices);
+        return detail::make_distributed_impl<Impl, T, true>(opts, comm, dim_x, dim_y, dim_z,
+                                                            dim_z_local, indices);
       })) {}
 
 template <SupportedFloat T>
@@ -39,26 +38,26 @@ template <SupportedFloat T>
 Plan3DSparseR2C<T>& Plan3DSparseR2C<T>::operator=(Plan3DSparseR2C&&) noexcept = default;
 
 template <SupportedFloat T>
-void Plan3DSparseR2C<T>::backward(const std::complex<T>* input, T* output, ScalingType scaling) {
-  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(backward(input, output, scaling)); });
+void Plan3DSparseR2C<T>::backward(IntType batch_size, const std::complex<T>* input, T* output,
+                                  ScalingType scaling) {
+  detail::with_memory_alloc_error(
+      [&] { SPFFT_DISPATCH(backward(batch_size, input, output, scaling)); });
 }
 
 template <SupportedFloat T>
-void Plan3DSparseR2C<T>::forward(const T* input, std::complex<T>* output, ScalingType scaling) {
-  detail::with_memory_alloc_error([&] { SPFFT_DISPATCH(forward(input, output, scaling)); });
+void Plan3DSparseR2C<T>::forward(IntType batch_size, const T* input, std::complex<T>* output,
+                                 ScalingType scaling) {
+  detail::with_memory_alloc_error(
+      [&] { SPFFT_DISPATCH(forward(batch_size, input, output, scaling)); });
 }
 
 template <SupportedFloat T>
-void Plan3DSparseR2C<T>::backward_multiply_forward(const std::complex<T>* input,
+void Plan3DSparseR2C<T>::backward_multiply_forward(IntType batch_size, const std::complex<T>* input,
                                                    const T* multiplier, std::complex<T>* output,
                                                    ScalingType scaling) {
-  detail::with_memory_alloc_error(
-      [&] { SPFFT_DISPATCH(backward_multiply_forward(input, multiplier, output, scaling)); });
-}
-
-template <SupportedFloat T>
-IntType Plan3DSparseR2C<T>::batch_size() const noexcept {
-  return SPFFT_DISPATCH_CONST(batch_size());
+  detail::with_memory_alloc_error([&] {
+    SPFFT_DISPATCH(backward_multiply_forward(batch_size, input, multiplier, output, scaling));
+  });
 }
 
 template <SupportedFloat T>
@@ -97,13 +96,13 @@ std::int64_t Plan3DSparseR2C<T>::num_global_elements() const noexcept {
 }
 
 template <SupportedFloat T>
-std::size_t Plan3DSparseR2C<T>::dense_buffer_size() const noexcept {
-  return SPFFT_DISPATCH_CONST(dense_buffer_size());
+std::size_t Plan3DSparseR2C<T>::dense_buffer_size(IntType batch_size) const {
+  return SPFFT_DISPATCH_CONST(dense_buffer_size(batch_size));
 }
 
 template <SupportedFloat T>
-std::size_t Plan3DSparseR2C<T>::sparse_buffer_size() const noexcept {
-  return SPFFT_DISPATCH_CONST(sparse_buffer_size());
+std::size_t Plan3DSparseR2C<T>::sparse_buffer_size(IntType batch_size) const {
+  return SPFFT_DISPATCH_CONST(sparse_buffer_size(batch_size));
 }
 
 template <SupportedFloat T>

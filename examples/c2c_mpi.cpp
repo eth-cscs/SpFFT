@@ -49,22 +49,22 @@ int run() {
 
   // [create-plan]
   const spfft::Options opts;
-  spfft::Plan3DSparseC2C<double> plan(comm, 1, dim_x, dim_y, dim_z, dim_z_local, indices, opts);
+  spfft::Plan3DSparseC2C<double> plan(comm, dim_x, dim_y, dim_z, dim_z_local, indices, opts);
   // [create-plan]
 
-  std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
+  std::vector<std::complex<double>> freq(plan.sparse_buffer_size(1));
   for (std::size_t i = 0; i < freq.size(); ++i) {
     freq[i] = {1.0 + static_cast<double>(rank), 0.01 * static_cast<double>(i)};
   }
 
   // [execute]
   // This rank's slab: dim_z_local() slices starting at global z-index local_z_offset().
-  std::vector<std::complex<double>> slab(plan.dense_buffer_size());
-  std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size());
+  std::vector<std::complex<double>> slab(plan.dense_buffer_size(1));
+  std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size(1));
 
   // Collective over the communicator: all ranks must call the transforms in the same order.
-  plan.backward(freq.data(), slab.data());
-  plan.forward(slab.data(), freq_back.data(), spfft::ScalingType::Full);
+  plan.backward(1, freq.data(), slab.data());
+  plan.forward(1, slab.data(), freq_back.data(), spfft::ScalingType::Full);
   // [execute]
 
   double local_error = 0.0;

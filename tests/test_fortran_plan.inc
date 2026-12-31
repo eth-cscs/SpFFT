@@ -48,8 +48,7 @@ subroutine TEST_NAME()
   end do
 
   ! Local plan with default options, and all queries.
-  call plan%create(batch_size, nx, ny, nz, indices)
-  call check(plan%batch_size() == batch_size, 'batch_size')
+  call plan%create(nx, ny, nz, indices)
   call check(plan%dim_x() == nx, 'dim_x')
   call check(plan%dim_y() == ny, 'dim_y')
   call check(plan%dim_z() == nz, 'dim_z')
@@ -57,8 +56,8 @@ subroutine TEST_NAME()
   call check(plan%local_z_offset() == 0, 'local_z_offset')
   call check(plan%num_local_elements() == n, 'num_local_elements')
   call check(plan%num_global_elements() == n, 'num_global_elements')
-  call check(plan%dense_buffer_size() == size(space), 'dense_buffer_size')
-  call check(plan%sparse_buffer_size() == size(freq), 'sparse_buffer_size')
+  call check(plan%dense_buffer_size(batch_size) == size(space), 'dense_buffer_size')
+  call check(plan%sparse_buffer_size(batch_size) == size(freq), 'sparse_buffer_size')
   call check(any(plan%processing_unit() == [SPFFT_PU_HOST, SPFFT_PU_GPU]), 'processing_unit')
   call check(plan%num_threads() >= 1, 'num_threads')
   call plan%get_communicator(comm, has_value)
@@ -66,28 +65,37 @@ subroutine TEST_NAME()
 
   ! Transforms, compared to the definition.
   space = 0
-  call plan%backward(freq, space)
+  call plan%backward(batch_size, freq, space)
   call check(maxval(abs(space - expected)) < tol * maxval(abs(expected)), 'backward')
 
   freq_back = 0
-  call plan%forward(space, freq_back, SPFFT_FULL_SCALING)
+  call plan%forward(batch_size, space, freq_back, SPFFT_FULL_SCALING)
   call check(maxval(abs(freq_back - freq)) < tol * maxval(abs(freq)), 'forward')
 
-  call plan%forward(space, freq_back)
+  call plan%forward(batch_size, space, freq_back)
   call check(maxval(abs(freq_back / (nx * ny * nz) - freq)) < tol * maxval(abs(freq)), &
              'forward without scaling')
 
+  ! The same plan with another batch size.
+  space = 0
+  call plan%backward(1, freq(:, 2:2), space(:, :, :, 1:1))
+  call check(maxval(abs(space(:, :, :, 1) - expected(:, :, :, 2))) < &
+             tol * maxval(abs(expected)), 'backward with batch size 1')
+  call check(maxval(abs(space(:, :, :, 2))) <= 0, 'output beyond batch size 1')
+  call check(plan%dense_buffer_size(1) == nx * ny * nz, 'dense_buffer_size for batch size 1')
+  space = expected
+
   multiplier = 3
   freq_back = 0
-  call plan%backward_multiply_forward(freq, multiplier, freq_back, SPFFT_FULL_SCALING)
+  call plan%backward_multiply_forward(batch_size, freq, multiplier, freq_back, SPFFT_FULL_SCALING)
   call check(maxval(abs(freq_back / 3 - freq)) < tol * maxval(abs(freq)), &
              'backward_multiply_forward')
 
   ! Variants with addresses.
-  call plan%forward_ptr(c_loc(space), c_loc(freq_back), SPFFT_FULL_SCALING)
+  call plan%forward_ptr(batch_size, c_loc(space), c_loc(freq_back), SPFFT_FULL_SCALING)
   call check(maxval(abs(freq_back - freq)) < tol * maxval(abs(freq)), 'forward_ptr')
   space = 0
-  call plan%backward_ptr(c_loc(freq_back), c_loc(space), SPFFT_NO_SCALING, ierr)
+  call plan%backward_ptr(batch_size, c_loc(freq_back), c_loc(space), SPFFT_NO_SCALING, ierr)
   call check(ierr == SPFFT_SUCCESS, 'backward_ptr ierr')
   call check(maxval(abs(space - expected)) < tol * maxval(abs(expected)), 'backward_ptr')
   call run_multiply_ptr(freq, multiplier, freq_back)
@@ -95,18 +103,20 @@ subroutine TEST_NAME()
              'backward_multiply_forward_ptr')
 
   ! Errors.
-  call plan%backward_ptr(c_null_ptr, c_loc(space), ierr=ierr)
+  call plan%backward_ptr(batch_size, c_null_ptr, c_loc(space), ierr=ierr)
   call check(ierr == SPFFT_INPUT_ERROR, 'null input')
   call check(len(spfft_last_error_message()) > 0, 'null input message')
-  call other_plan%create(1, -1, ny, nz, indices, ierr=ierr)
+  call plan%backward(0, freq, space, ierr=ierr)
+  call check(ierr == SPFFT_INPUT_ERROR, 'invalid batch size')
+  call other_plan%create(-1, ny, nz, indices, ierr=ierr)
   call check(ierr == SPFFT_INPUT_ERROR, 'invalid dimension')
   call check(.not. c_associated(other_plan%c_handle()), 'handle after failed creation')
   bad_indices = 0
-  call other_plan%create(1, nx, ny, nz, bad_indices, ierr=ierr)
+  call other_plan%create(nx, ny, nz, bad_indices, ierr=ierr)
   call check(ierr == SPFFT_INPUT_ERROR, 'invalid shape of indices')
   val = other_plan%dim_x(ierr)
   call check(val == 0 .and. ierr == SPFFT_INPUT_ERROR, 'query without plan')
-  call other_plan%create_distributed(comm, 1, nx, ny, nz, nz, indices, ierr=ierr)
+  call other_plan%create_distributed(comm, nx, ny, nz, nz, indices, ierr=ierr)
   call check(ierr == SPFFT_INPUT_ERROR, 'distributed plan without communicator')
 
   ! Ownership of the handle.
@@ -126,16 +136,16 @@ subroutine TEST_NAME()
   call opts%create()
   call opts%set_processing_unit(SPFFT_PU_HOST)
   call opts%set_num_threads(1)
-  call plan%create(1, nx, ny, nz, indices, opts)
-  call plan%create(batch_size, nx, ny, nz, indices(:, ::2), opts)
+  call plan%create(nx, ny, nz, indices, opts)
+  call plan%create(nx, ny, nz, indices(:, ::2), opts)
   call opts%destroy()
   call check(plan%num_local_elements() == 2, 'plan created again')
   call check(plan%processing_unit() == SPFFT_PU_HOST, 'processing unit from options')
 
   ! Empty index set.
-  call plan%create(batch_size, nx, ny, nz, no_indices)
+  call plan%create(nx, ny, nz, no_indices)
   space = 1
-  call plan%backward(no_freq, space)
+  call plan%backward(batch_size, no_freq, space)
   call check(maxval(abs(space)) <= 0, 'backward with empty index set')
 
 contains
@@ -168,8 +178,8 @@ contains
     complex(REAL_KIND), intent(inout), target :: output(:, :)
 
     output = 0
-    call plan%backward_multiply_forward_ptr(c_loc(input), c_loc(factor), c_loc(output), &
-                                            SPFFT_FULL_SCALING)
+    call plan%backward_multiply_forward_ptr(batch_size, c_loc(input), c_loc(factor), &
+                                            c_loc(output), SPFFT_FULL_SCALING)
   end subroutine
 
 end subroutine

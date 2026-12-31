@@ -145,18 +145,10 @@ module spfft
       integer(c_int) :: err
     end function
 
-    function c_get_size_func(handle, val) bind(C) result(err)
-      import :: c_int, c_ptr, c_size_t
-      type(c_ptr), value :: handle
-      integer(c_size_t), intent(inout) :: val
-      integer(c_int) :: err
-    end function
-
-    function c_plan_create_func(plan, batch_size, dim_x, dim_y, dim_z, num_elements, indices, &
+    function c_plan_create_func(plan, dim_x, dim_y, dim_z, num_elements, indices, &
                                 opts) bind(C) result(err)
       import :: c_int, c_int32_t, c_ptr
       type(c_ptr), intent(out) :: plan
-      integer(c_int32_t), value :: batch_size
       integer(c_int32_t), value :: dim_x
       integer(c_int32_t), value :: dim_y
       integer(c_int32_t), value :: dim_z
@@ -166,13 +158,12 @@ module spfft
       integer(c_int) :: err
     end function
 
-    function c_plan_create_distributed_func(plan, comm, batch_size, dim_x, dim_y, dim_z, &
+    function c_plan_create_distributed_func(plan, comm, dim_x, dim_y, dim_z, &
                                             dim_z_local, num_local_elements, indices, opts) &
       bind(C) result(err)
       import :: c_int, c_int32_t, c_ptr
       type(c_ptr), intent(out) :: plan
       type(c_ptr), value :: comm
-      integer(c_int32_t), value :: batch_size
       integer(c_int32_t), value :: dim_x
       integer(c_int32_t), value :: dim_y
       integer(c_int32_t), value :: dim_z
@@ -183,22 +174,33 @@ module spfft
       integer(c_int) :: err
     end function
 
-    function c_plan_transform_func(plan, input, output, scaling) bind(C) result(err)
-      import :: c_int, c_ptr
+    function c_plan_transform_func(plan, batch_size, input, output, scaling) bind(C) result(err)
+      import :: c_int, c_int32_t, c_ptr
       type(c_ptr), value :: plan
+      integer(c_int32_t), value :: batch_size
       type(c_ptr), value :: input
       type(c_ptr), value :: output
       integer(c_int), value :: scaling
       integer(c_int) :: err
     end function
 
-    function c_plan_multiply_func(plan, input, multiplier, output, scaling) bind(C) result(err)
-      import :: c_int, c_ptr
+    function c_plan_multiply_func(plan, batch_size, input, multiplier, output, scaling) &
+      bind(C) result(err)
+      import :: c_int, c_int32_t, c_ptr
       type(c_ptr), value :: plan
+      integer(c_int32_t), value :: batch_size
       type(c_ptr), value :: input
       type(c_ptr), value :: multiplier
       type(c_ptr), value :: output
       integer(c_int), value :: scaling
+      integer(c_int) :: err
+    end function
+
+    function c_plan_buffer_size_func(plan, batch_size, val) bind(C) result(err)
+      import :: c_int, c_int32_t, c_ptr, c_size_t
+      type(c_ptr), value :: plan
+      integer(c_int32_t), value :: batch_size
+      integer(c_size_t), intent(inout) :: val
       integer(c_int) :: err
     end function
 
@@ -288,8 +290,6 @@ module spfft
   procedure(c_plan_multiply_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_backward_multiply_forward') :: c_c2c_float_backward_multiply_forward
   procedure(c_get_int32_func), &
-    bind(C, name='spfft_plan_3d_sparse_c2c_float_batch_size') :: c_c2c_float_batch_size
-  procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_dim_x') :: c_c2c_float_dim_x
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_dim_y') :: c_c2c_float_dim_y
@@ -303,9 +303,9 @@ module spfft
     bind(C, name='spfft_plan_3d_sparse_c2c_float_num_local_elements') :: c_c2c_float_num_local_elements
   procedure(c_get_int64_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_num_global_elements') :: c_c2c_float_num_global_elements
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_dense_buffer_size') :: c_c2c_float_dense_buffer_size
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_sparse_buffer_size') :: c_c2c_float_sparse_buffer_size
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_float_processing_unit') :: c_c2c_float_processing_unit
@@ -327,8 +327,6 @@ module spfft
   procedure(c_plan_multiply_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_backward_multiply_forward') :: c_c2c_double_backward_multiply_forward
   procedure(c_get_int32_func), &
-    bind(C, name='spfft_plan_3d_sparse_c2c_double_batch_size') :: c_c2c_double_batch_size
-  procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_dim_x') :: c_c2c_double_dim_x
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_dim_y') :: c_c2c_double_dim_y
@@ -342,9 +340,9 @@ module spfft
     bind(C, name='spfft_plan_3d_sparse_c2c_double_num_local_elements') :: c_c2c_double_num_local_elements
   procedure(c_get_int64_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_num_global_elements') :: c_c2c_double_num_global_elements
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_dense_buffer_size') :: c_c2c_double_dense_buffer_size
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_sparse_buffer_size') :: c_c2c_double_sparse_buffer_size
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_c2c_double_processing_unit') :: c_c2c_double_processing_unit
@@ -366,8 +364,6 @@ module spfft
   procedure(c_plan_multiply_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_backward_multiply_forward') :: c_r2c_float_backward_multiply_forward
   procedure(c_get_int32_func), &
-    bind(C, name='spfft_plan_3d_sparse_r2c_float_batch_size') :: c_r2c_float_batch_size
-  procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_dim_x') :: c_r2c_float_dim_x
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_dim_y') :: c_r2c_float_dim_y
@@ -381,9 +377,9 @@ module spfft
     bind(C, name='spfft_plan_3d_sparse_r2c_float_num_local_elements') :: c_r2c_float_num_local_elements
   procedure(c_get_int64_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_num_global_elements') :: c_r2c_float_num_global_elements
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_dense_buffer_size') :: c_r2c_float_dense_buffer_size
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_sparse_buffer_size') :: c_r2c_float_sparse_buffer_size
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_float_processing_unit') :: c_r2c_float_processing_unit
@@ -405,8 +401,6 @@ module spfft
   procedure(c_plan_multiply_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_backward_multiply_forward') :: c_r2c_double_backward_multiply_forward
   procedure(c_get_int32_func), &
-    bind(C, name='spfft_plan_3d_sparse_r2c_double_batch_size') :: c_r2c_double_batch_size
-  procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_dim_x') :: c_r2c_double_dim_x
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_dim_y') :: c_r2c_double_dim_y
@@ -420,9 +414,9 @@ module spfft
     bind(C, name='spfft_plan_3d_sparse_r2c_double_num_local_elements') :: c_r2c_double_num_local_elements
   procedure(c_get_int64_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_num_global_elements') :: c_r2c_double_num_global_elements
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_dense_buffer_size') :: c_r2c_double_dense_buffer_size
-  procedure(c_get_size_func), &
+  procedure(c_plan_buffer_size_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_sparse_buffer_size') :: c_r2c_double_sparse_buffer_size
   procedure(c_get_int32_func), &
     bind(C, name='spfft_plan_3d_sparse_r2c_double_processing_unit') :: c_r2c_double_processing_unit
@@ -526,7 +520,6 @@ module spfft
     ! forward transform.
     procedure :: backward_multiply_forward => c2c_float_multiply
     procedure :: backward_multiply_forward_ptr => c2c_float_multiply_ptr
-    procedure :: batch_size => c2c_float_batch_size
     procedure :: dim_x => c2c_float_dim_x
     procedure :: dim_y => c2c_float_dim_y
     procedure :: dim_z => c2c_float_dim_z
@@ -535,7 +528,7 @@ module spfft
     procedure :: local_z_offset => c2c_float_local_z_offset
     procedure :: num_local_elements => c2c_float_num_local_elements
     procedure :: num_global_elements => c2c_float_num_global_elements
-    ! Buffer sizes in complex elements.
+    ! Buffer sizes for a batch size, in complex elements.
     procedure :: dense_buffer_size => c2c_float_dense_buffer_size
     procedure :: sparse_buffer_size => c2c_float_sparse_buffer_size
     procedure :: processing_unit => c2c_float_processing_unit
@@ -569,7 +562,6 @@ module spfft
     ! forward transform.
     procedure :: backward_multiply_forward => c2c_double_multiply
     procedure :: backward_multiply_forward_ptr => c2c_double_multiply_ptr
-    procedure :: batch_size => c2c_double_batch_size
     procedure :: dim_x => c2c_double_dim_x
     procedure :: dim_y => c2c_double_dim_y
     procedure :: dim_z => c2c_double_dim_z
@@ -578,7 +570,7 @@ module spfft
     procedure :: local_z_offset => c2c_double_local_z_offset
     procedure :: num_local_elements => c2c_double_num_local_elements
     procedure :: num_global_elements => c2c_double_num_global_elements
-    ! Buffer sizes in complex elements.
+    ! Buffer sizes for a batch size, in complex elements.
     procedure :: dense_buffer_size => c2c_double_dense_buffer_size
     procedure :: sparse_buffer_size => c2c_double_sparse_buffer_size
     procedure :: processing_unit => c2c_double_processing_unit
@@ -612,7 +604,6 @@ module spfft
     ! forward transform.
     procedure :: backward_multiply_forward => r2c_float_multiply
     procedure :: backward_multiply_forward_ptr => r2c_float_multiply_ptr
-    procedure :: batch_size => r2c_float_batch_size
     procedure :: dim_x => r2c_float_dim_x
     procedure :: dim_y => r2c_float_dim_y
     procedure :: dim_z => r2c_float_dim_z
@@ -621,7 +612,7 @@ module spfft
     procedure :: local_z_offset => r2c_float_local_z_offset
     procedure :: num_local_elements => r2c_float_num_local_elements
     procedure :: num_global_elements => r2c_float_num_global_elements
-    ! Buffer sizes in real (dense) and complex (sparse) elements.
+    ! Buffer sizes for a batch size, in real (dense) and complex (sparse) elements.
     procedure :: dense_buffer_size => r2c_float_dense_buffer_size
     procedure :: sparse_buffer_size => r2c_float_sparse_buffer_size
     procedure :: processing_unit => r2c_float_processing_unit
@@ -655,7 +646,6 @@ module spfft
     ! forward transform.
     procedure :: backward_multiply_forward => r2c_double_multiply
     procedure :: backward_multiply_forward_ptr => r2c_double_multiply_ptr
-    procedure :: batch_size => r2c_double_batch_size
     procedure :: dim_x => r2c_double_dim_x
     procedure :: dim_y => r2c_double_dim_y
     procedure :: dim_z => r2c_double_dim_z
@@ -664,7 +654,7 @@ module spfft
     procedure :: local_z_offset => r2c_double_local_z_offset
     procedure :: num_local_elements => r2c_double_num_local_elements
     procedure :: num_global_elements => r2c_double_num_global_elements
-    ! Buffer sizes in real (dense) and complex (sparse) elements.
+    ! Buffer sizes for a batch size, in real (dense) and complex (sparse) elements.
     procedure :: dense_buffer_size => r2c_double_dense_buffer_size
     procedure :: sparse_buffer_size => r2c_double_sparse_buffer_size
     procedure :: processing_unit => r2c_double_processing_unit
@@ -765,13 +755,13 @@ contains
     if (present(scaling)) val = scaling
   end function
 
-  subroutine create_plan(c_create, c_destroy, handle, name, batch_size, dim_x, dim_y, dim_z, &
+  subroutine create_plan(c_create, c_destroy, handle, name, dim_x, dim_y, dim_z, &
                          indices, opts, ierr)
     procedure(c_plan_create_func) :: c_create
     procedure(c_handle_func) :: c_destroy
     type(c_ptr), intent(inout) :: handle
     character(len=*), intent(in) :: name
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
@@ -779,20 +769,20 @@ contains
 
     status = destroy_handle(c_destroy, handle)
     if (status == SPFFT_SUCCESS) then
-      status = c_create(handle, batch_size, dim_x, dim_y, dim_z, count_elements(indices), &
+      status = c_create(handle, dim_x, dim_y, dim_z, count_elements(indices), &
                         indices, options_or_null(opts))
     end if
     call spfft_check_status(status, create_name(name, indices), ierr)
   end subroutine
 
-  subroutine create_distributed_plan(c_create, c_destroy, handle, name, comm, batch_size, dim_x, &
+  subroutine create_distributed_plan(c_create, c_destroy, handle, name, comm, dim_x, &
                                      dim_y, dim_z, dim_z_local, indices, opts, ierr)
     procedure(c_plan_create_distributed_func) :: c_create
     procedure(c_handle_func) :: c_destroy
     type(c_ptr), intent(inout) :: handle
     character(len=*), intent(in) :: name
     type(spfft_comm), intent(in) :: comm
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z, dim_z_local
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z, dim_z_local
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
@@ -800,7 +790,7 @@ contains
 
     status = destroy_handle(c_destroy, handle)
     if (status == SPFFT_SUCCESS) then
-      status = c_create(handle, comm%handle, batch_size, dim_x, dim_y, dim_z, dim_z_local, &
+      status = c_create(handle, comm%handle, dim_x, dim_y, dim_z, dim_z_local, &
                         count_elements(indices), indices, options_or_null(opts))
     end if
     call spfft_check_status(status, create_name(name, indices), ierr)
@@ -1066,31 +1056,31 @@ contains
   ! Plan C2C float
   ! ============================================================
 
-  subroutine c2c_float_create(self, batch_size, dim_x, dim_y, dim_z, indices, opts, ierr)
+  subroutine c2c_float_create(self, dim_x, dim_y, dim_z, indices, opts, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_plan(c_c2c_float_create, c_c2c_float_destroy, self%handle, &
-                     'spfft_plan_c2c_float%create', batch_size, dim_x, dim_y, dim_z, &
+                     'spfft_plan_c2c_float%create', dim_x, dim_y, dim_z, &
                      indices, opts, ierr)
   end subroutine
 
   ! Collective over comm. dim_z_local is the number of z-slices on this rank.
-  subroutine c2c_float_create_distributed(self, comm, batch_size, dim_x, dim_y, dim_z, &
+  subroutine c2c_float_create_distributed(self, comm, dim_x, dim_y, dim_z, &
                                           dim_z_local, indices, opts, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
     type(spfft_comm), intent(in) :: comm
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z, dim_z_local
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z, dim_z_local
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_distributed_plan(c_c2c_float_create_distributed, c_c2c_float_destroy, &
                                  self%handle, 'spfft_plan_c2c_float%create_distributed', comm, &
-                                 batch_size, dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
+                                 dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
   end subroutine
 
   subroutine c2c_float_destroy(self, ierr)
@@ -1139,64 +1129,70 @@ contains
     self%handle = c_null_ptr
   end function
 
-  subroutine c2c_float_backward(self, input, output, scaling, ierr)
+  subroutine c2c_float_backward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_float), intent(in), target :: input(*)
     complex(c_float), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%backward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine c2c_float_backward_ptr(self, input, output, scaling, ierr)
+  subroutine c2c_float_backward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_c2c_float_backward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_c2c_float_backward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_c2c_float%backward', ierr)
   end subroutine
 
-  subroutine c2c_float_forward(self, input, output, scaling, ierr)
+  subroutine c2c_float_forward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_float), intent(in), target :: input(*)
     complex(c_float), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%forward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%forward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine c2c_float_forward_ptr(self, input, output, scaling, ierr)
+  subroutine c2c_float_forward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_c2c_float_forward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_c2c_float_forward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_c2c_float%forward', ierr)
   end subroutine
 
-  subroutine c2c_float_multiply(self, input, multiplier, output, scaling, ierr)
+  subroutine c2c_float_multiply(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_float), intent(in), target :: input(*)
     real(c_float), intent(in), target :: multiplier(*)
     complex(c_float), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_multiply_forward_ptr(c_loc(input), c_loc(multiplier), c_loc(output), &
-                                            scaling, ierr)
+    call self%backward_multiply_forward_ptr(batch_size, c_loc(input), c_loc(multiplier), &
+                                            c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine c2c_float_multiply_ptr(self, input, multiplier, output, scaling, ierr)
+  subroutine c2c_float_multiply_ptr(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_c2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: multiplier
     type(c_ptr), intent(in) :: output
@@ -1204,20 +1200,10 @@ contains
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_c2c_float_backward_multiply_forward(self%handle, input, multiplier, output, &
+      c_c2c_float_backward_multiply_forward(self%handle, batch_size, input, multiplier, output, &
                                            scaling_or_default(scaling)), &
       'spfft_plan_c2c_float%backward_multiply_forward', ierr)
   end subroutine
-
-  function c2c_float_batch_size(self, ierr) result(val)
-    class(spfft_plan_c2c_float), intent(in) :: self
-    integer(c_int), intent(out), optional :: ierr
-    integer(c_int32_t) :: val
-
-    val = 0
-    call spfft_check_status(c_c2c_float_batch_size(self%handle, val), &
-                            'spfft_plan_c2c_float%batch_size', ierr)
-  end function
 
   function c2c_float_dim_x(self, ierr) result(val)
     class(spfft_plan_c2c_float), intent(in) :: self
@@ -1289,23 +1275,25 @@ contains
                             'spfft_plan_c2c_float%num_global_elements', ierr)
   end function
 
-  function c2c_float_dense_buffer_size(self, ierr) result(val)
+  function c2c_float_dense_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_c2c_float), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_c2c_float_dense_buffer_size(self%handle, val), &
+    call spfft_check_status(c_c2c_float_dense_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_c2c_float%dense_buffer_size', ierr)
   end function
 
-  function c2c_float_sparse_buffer_size(self, ierr) result(val)
+  function c2c_float_sparse_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_c2c_float), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_c2c_float_sparse_buffer_size(self%handle, val), &
+    call spfft_check_status(c_c2c_float_sparse_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_c2c_float%sparse_buffer_size', ierr)
   end function
 
@@ -1343,31 +1331,31 @@ contains
   ! Plan C2C double
   ! ============================================================
 
-  subroutine c2c_double_create(self, batch_size, dim_x, dim_y, dim_z, indices, opts, ierr)
+  subroutine c2c_double_create(self, dim_x, dim_y, dim_z, indices, opts, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_plan(c_c2c_double_create, c_c2c_double_destroy, self%handle, &
-                     'spfft_plan_c2c_double%create', batch_size, dim_x, dim_y, dim_z, &
+                     'spfft_plan_c2c_double%create', dim_x, dim_y, dim_z, &
                      indices, opts, ierr)
   end subroutine
 
   ! Collective over comm. dim_z_local is the number of z-slices on this rank.
-  subroutine c2c_double_create_distributed(self, comm, batch_size, dim_x, dim_y, dim_z, &
+  subroutine c2c_double_create_distributed(self, comm, dim_x, dim_y, dim_z, &
                                            dim_z_local, indices, opts, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
     type(spfft_comm), intent(in) :: comm
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z, dim_z_local
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z, dim_z_local
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_distributed_plan(c_c2c_double_create_distributed, c_c2c_double_destroy, &
                                  self%handle, 'spfft_plan_c2c_double%create_distributed', comm, &
-                                 batch_size, dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
+                                 dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
   end subroutine
 
   subroutine c2c_double_destroy(self, ierr)
@@ -1416,64 +1404,70 @@ contains
     self%handle = c_null_ptr
   end function
 
-  subroutine c2c_double_backward(self, input, output, scaling, ierr)
+  subroutine c2c_double_backward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_double), intent(in), target :: input(*)
     complex(c_double), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%backward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine c2c_double_backward_ptr(self, input, output, scaling, ierr)
+  subroutine c2c_double_backward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_c2c_double_backward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_c2c_double_backward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_c2c_double%backward', ierr)
   end subroutine
 
-  subroutine c2c_double_forward(self, input, output, scaling, ierr)
+  subroutine c2c_double_forward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_double), intent(in), target :: input(*)
     complex(c_double), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%forward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%forward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine c2c_double_forward_ptr(self, input, output, scaling, ierr)
+  subroutine c2c_double_forward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_c2c_double_forward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_c2c_double_forward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_c2c_double%forward', ierr)
   end subroutine
 
-  subroutine c2c_double_multiply(self, input, multiplier, output, scaling, ierr)
+  subroutine c2c_double_multiply(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_double), intent(in), target :: input(*)
     real(c_double), intent(in), target :: multiplier(*)
     complex(c_double), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_multiply_forward_ptr(c_loc(input), c_loc(multiplier), c_loc(output), &
-                                            scaling, ierr)
+    call self%backward_multiply_forward_ptr(batch_size, c_loc(input), c_loc(multiplier), &
+                                            c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine c2c_double_multiply_ptr(self, input, multiplier, output, scaling, ierr)
+  subroutine c2c_double_multiply_ptr(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_c2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: multiplier
     type(c_ptr), intent(in) :: output
@@ -1481,20 +1475,10 @@ contains
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_c2c_double_backward_multiply_forward(self%handle, input, multiplier, output, &
+      c_c2c_double_backward_multiply_forward(self%handle, batch_size, input, multiplier, output, &
                                             scaling_or_default(scaling)), &
       'spfft_plan_c2c_double%backward_multiply_forward', ierr)
   end subroutine
-
-  function c2c_double_batch_size(self, ierr) result(val)
-    class(spfft_plan_c2c_double), intent(in) :: self
-    integer(c_int), intent(out), optional :: ierr
-    integer(c_int32_t) :: val
-
-    val = 0
-    call spfft_check_status(c_c2c_double_batch_size(self%handle, val), &
-                            'spfft_plan_c2c_double%batch_size', ierr)
-  end function
 
   function c2c_double_dim_x(self, ierr) result(val)
     class(spfft_plan_c2c_double), intent(in) :: self
@@ -1566,23 +1550,25 @@ contains
                             'spfft_plan_c2c_double%num_global_elements', ierr)
   end function
 
-  function c2c_double_dense_buffer_size(self, ierr) result(val)
+  function c2c_double_dense_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_c2c_double), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_c2c_double_dense_buffer_size(self%handle, val), &
+    call spfft_check_status(c_c2c_double_dense_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_c2c_double%dense_buffer_size', ierr)
   end function
 
-  function c2c_double_sparse_buffer_size(self, ierr) result(val)
+  function c2c_double_sparse_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_c2c_double), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_c2c_double_sparse_buffer_size(self%handle, val), &
+    call spfft_check_status(c_c2c_double_sparse_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_c2c_double%sparse_buffer_size', ierr)
   end function
 
@@ -1620,31 +1606,31 @@ contains
   ! Plan R2C float
   ! ============================================================
 
-  subroutine r2c_float_create(self, batch_size, dim_x, dim_y, dim_z, indices, opts, ierr)
+  subroutine r2c_float_create(self, dim_x, dim_y, dim_z, indices, opts, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_plan(c_r2c_float_create, c_r2c_float_destroy, self%handle, &
-                     'spfft_plan_r2c_float%create', batch_size, dim_x, dim_y, dim_z, &
+                     'spfft_plan_r2c_float%create', dim_x, dim_y, dim_z, &
                      indices, opts, ierr)
   end subroutine
 
   ! Collective over comm. dim_z_local is the number of z-slices on this rank.
-  subroutine r2c_float_create_distributed(self, comm, batch_size, dim_x, dim_y, dim_z, &
+  subroutine r2c_float_create_distributed(self, comm, dim_x, dim_y, dim_z, &
                                           dim_z_local, indices, opts, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
     type(spfft_comm), intent(in) :: comm
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z, dim_z_local
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z, dim_z_local
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_distributed_plan(c_r2c_float_create_distributed, c_r2c_float_destroy, &
                                  self%handle, 'spfft_plan_r2c_float%create_distributed', comm, &
-                                 batch_size, dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
+                                 dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
   end subroutine
 
   subroutine r2c_float_destroy(self, ierr)
@@ -1693,64 +1679,70 @@ contains
     self%handle = c_null_ptr
   end function
 
-  subroutine r2c_float_backward(self, input, output, scaling, ierr)
+  subroutine r2c_float_backward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_float), intent(in), target :: input(*)
     real(c_float), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%backward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine r2c_float_backward_ptr(self, input, output, scaling, ierr)
+  subroutine r2c_float_backward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_r2c_float_backward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_r2c_float_backward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_r2c_float%backward', ierr)
   end subroutine
 
-  subroutine r2c_float_forward(self, input, output, scaling, ierr)
+  subroutine r2c_float_forward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     real(c_float), intent(in), target :: input(*)
     complex(c_float), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%forward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%forward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine r2c_float_forward_ptr(self, input, output, scaling, ierr)
+  subroutine r2c_float_forward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_r2c_float_forward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_r2c_float_forward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_r2c_float%forward', ierr)
   end subroutine
 
-  subroutine r2c_float_multiply(self, input, multiplier, output, scaling, ierr)
+  subroutine r2c_float_multiply(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_float), intent(in), target :: input(*)
     real(c_float), intent(in), target :: multiplier(*)
     complex(c_float), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_multiply_forward_ptr(c_loc(input), c_loc(multiplier), c_loc(output), &
-                                            scaling, ierr)
+    call self%backward_multiply_forward_ptr(batch_size, c_loc(input), c_loc(multiplier), &
+                                            c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine r2c_float_multiply_ptr(self, input, multiplier, output, scaling, ierr)
+  subroutine r2c_float_multiply_ptr(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_r2c_float), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: multiplier
     type(c_ptr), intent(in) :: output
@@ -1758,20 +1750,10 @@ contains
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_r2c_float_backward_multiply_forward(self%handle, input, multiplier, output, &
+      c_r2c_float_backward_multiply_forward(self%handle, batch_size, input, multiplier, output, &
                                            scaling_or_default(scaling)), &
       'spfft_plan_r2c_float%backward_multiply_forward', ierr)
   end subroutine
-
-  function r2c_float_batch_size(self, ierr) result(val)
-    class(spfft_plan_r2c_float), intent(in) :: self
-    integer(c_int), intent(out), optional :: ierr
-    integer(c_int32_t) :: val
-
-    val = 0
-    call spfft_check_status(c_r2c_float_batch_size(self%handle, val), &
-                            'spfft_plan_r2c_float%batch_size', ierr)
-  end function
 
   function r2c_float_dim_x(self, ierr) result(val)
     class(spfft_plan_r2c_float), intent(in) :: self
@@ -1843,23 +1825,25 @@ contains
                             'spfft_plan_r2c_float%num_global_elements', ierr)
   end function
 
-  function r2c_float_dense_buffer_size(self, ierr) result(val)
+  function r2c_float_dense_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_r2c_float), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_r2c_float_dense_buffer_size(self%handle, val), &
+    call spfft_check_status(c_r2c_float_dense_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_r2c_float%dense_buffer_size', ierr)
   end function
 
-  function r2c_float_sparse_buffer_size(self, ierr) result(val)
+  function r2c_float_sparse_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_r2c_float), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_r2c_float_sparse_buffer_size(self%handle, val), &
+    call spfft_check_status(c_r2c_float_sparse_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_r2c_float%sparse_buffer_size', ierr)
   end function
 
@@ -1897,31 +1881,31 @@ contains
   ! Plan R2C double
   ! ============================================================
 
-  subroutine r2c_double_create(self, batch_size, dim_x, dim_y, dim_z, indices, opts, ierr)
+  subroutine r2c_double_create(self, dim_x, dim_y, dim_z, indices, opts, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_plan(c_r2c_double_create, c_r2c_double_destroy, self%handle, &
-                     'spfft_plan_r2c_double%create', batch_size, dim_x, dim_y, dim_z, &
+                     'spfft_plan_r2c_double%create', dim_x, dim_y, dim_z, &
                      indices, opts, ierr)
   end subroutine
 
   ! Collective over comm. dim_z_local is the number of z-slices on this rank.
-  subroutine r2c_double_create_distributed(self, comm, batch_size, dim_x, dim_y, dim_z, &
+  subroutine r2c_double_create_distributed(self, comm, dim_x, dim_y, dim_z, &
                                            dim_z_local, indices, opts, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
     type(spfft_comm), intent(in) :: comm
-    integer(c_int32_t), intent(in) :: batch_size, dim_x, dim_y, dim_z, dim_z_local
+    integer(c_int32_t), intent(in) :: dim_x, dim_y, dim_z, dim_z_local
     integer(c_int32_t), intent(in), contiguous :: indices(:, :)
     type(spfft_options), intent(in), optional :: opts
     integer(c_int), intent(out), optional :: ierr
 
     call create_distributed_plan(c_r2c_double_create_distributed, c_r2c_double_destroy, &
                                  self%handle, 'spfft_plan_r2c_double%create_distributed', comm, &
-                                 batch_size, dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
+                                 dim_x, dim_y, dim_z, dim_z_local, indices, opts, ierr)
   end subroutine
 
   subroutine r2c_double_destroy(self, ierr)
@@ -1970,64 +1954,70 @@ contains
     self%handle = c_null_ptr
   end function
 
-  subroutine r2c_double_backward(self, input, output, scaling, ierr)
+  subroutine r2c_double_backward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_double), intent(in), target :: input(*)
     real(c_double), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%backward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine r2c_double_backward_ptr(self, input, output, scaling, ierr)
+  subroutine r2c_double_backward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_r2c_double_backward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_r2c_double_backward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_r2c_double%backward', ierr)
   end subroutine
 
-  subroutine r2c_double_forward(self, input, output, scaling, ierr)
+  subroutine r2c_double_forward(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     real(c_double), intent(in), target :: input(*)
     complex(c_double), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%forward_ptr(c_loc(input), c_loc(output), scaling, ierr)
+    call self%forward_ptr(batch_size, c_loc(input), c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine r2c_double_forward_ptr(self, input, output, scaling, ierr)
+  subroutine r2c_double_forward_ptr(self, batch_size, input, output, scaling, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: output
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_r2c_double_forward(self%handle, input, output, scaling_or_default(scaling)), &
+      c_r2c_double_forward(self%handle, batch_size, input, output, scaling_or_default(scaling)), &
       'spfft_plan_r2c_double%forward', ierr)
   end subroutine
 
-  subroutine r2c_double_multiply(self, input, multiplier, output, scaling, ierr)
+  subroutine r2c_double_multiply(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     complex(c_double), intent(in), target :: input(*)
     real(c_double), intent(in), target :: multiplier(*)
     complex(c_double), intent(inout), target :: output(*)
     integer(c_int), intent(in), optional :: scaling
     integer(c_int), intent(out), optional :: ierr
 
-    call self%backward_multiply_forward_ptr(c_loc(input), c_loc(multiplier), c_loc(output), &
-                                            scaling, ierr)
+    call self%backward_multiply_forward_ptr(batch_size, c_loc(input), c_loc(multiplier), &
+                                            c_loc(output), scaling, ierr)
   end subroutine
 
-  subroutine r2c_double_multiply_ptr(self, input, multiplier, output, scaling, ierr)
+  subroutine r2c_double_multiply_ptr(self, batch_size, input, multiplier, output, scaling, ierr)
     class(spfft_plan_r2c_double), intent(inout) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     type(c_ptr), intent(in) :: input
     type(c_ptr), intent(in) :: multiplier
     type(c_ptr), intent(in) :: output
@@ -2035,20 +2025,10 @@ contains
     integer(c_int), intent(out), optional :: ierr
 
     call spfft_check_status( &
-      c_r2c_double_backward_multiply_forward(self%handle, input, multiplier, output, &
+      c_r2c_double_backward_multiply_forward(self%handle, batch_size, input, multiplier, output, &
                                             scaling_or_default(scaling)), &
       'spfft_plan_r2c_double%backward_multiply_forward', ierr)
   end subroutine
-
-  function r2c_double_batch_size(self, ierr) result(val)
-    class(spfft_plan_r2c_double), intent(in) :: self
-    integer(c_int), intent(out), optional :: ierr
-    integer(c_int32_t) :: val
-
-    val = 0
-    call spfft_check_status(c_r2c_double_batch_size(self%handle, val), &
-                            'spfft_plan_r2c_double%batch_size', ierr)
-  end function
 
   function r2c_double_dim_x(self, ierr) result(val)
     class(spfft_plan_r2c_double), intent(in) :: self
@@ -2120,23 +2100,25 @@ contains
                             'spfft_plan_r2c_double%num_global_elements', ierr)
   end function
 
-  function r2c_double_dense_buffer_size(self, ierr) result(val)
+  function r2c_double_dense_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_r2c_double), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_r2c_double_dense_buffer_size(self%handle, val), &
+    call spfft_check_status(c_r2c_double_dense_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_r2c_double%dense_buffer_size', ierr)
   end function
 
-  function r2c_double_sparse_buffer_size(self, ierr) result(val)
+  function r2c_double_sparse_buffer_size(self, batch_size, ierr) result(val)
     class(spfft_plan_r2c_double), intent(in) :: self
+    integer(c_int32_t), intent(in) :: batch_size
     integer(c_int), intent(out), optional :: ierr
     integer(c_size_t) :: val
 
     val = 0
-    call spfft_check_status(c_r2c_double_sparse_buffer_size(self%handle, val), &
+    call spfft_check_status(c_r2c_double_sparse_buffer_size(self%handle, batch_size, val), &
                             'spfft_plan_r2c_double%sparse_buffer_size', ierr)
   end function
 

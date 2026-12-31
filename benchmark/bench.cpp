@@ -50,15 +50,17 @@ public:
   // tuning: replaces SPFFT_BENCH_TUNE of the environment.
   PlanRunner(const spfft_bench::Problem& p, const spfft_bench::BenchConfig& cfg,
              const std::shared_ptr<const Tuning>& tuning = nullptr)
-      : plan_(create_plan(p, cfg, tuning)) {}
+      : plan_(create_plan(p, cfg, tuning)), batch_size_(cfg.batch_size) {}
 
   // Frequency -> space is backward and space -> frequency is forward.
-  void backward(const Complex* in, Space* out) { plan_.backward(in, out); }
+  void backward(const Complex* in, Space* out) { plan_.backward(batch_size_, in, out); }
 
-  void forward(const Space* in, Complex* out) { plan_.forward(in, out, spfft::ScalingType::Full); }
+  void forward(const Space* in, Complex* out) {
+    plan_.forward(batch_size_, in, out, spfft::ScalingType::Full);
+  }
 
   void combined(const Complex* in, const T* field, Complex* out) {
-    plan_.backward_multiply_forward(in, field, out, spfft::ScalingType::Full);
+    plan_.backward_multiply_forward(batch_size_, in, field, out, spfft::ScalingType::Full);
   }
 
 private:
@@ -86,16 +88,16 @@ private:
     if (p.distributed()) {
 #ifdef SPFFT_BENCH_MPI
       auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
-      return PlanT(comm, cfg.batch_size, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices,
-                   opts);
+      return PlanT(comm, p.dim_x, p.dim_y, p.dim_z, p.num_local_xy_planes, indices, opts);
 #else
       throw std::runtime_error("Distributed benchmark requires MPI build");
 #endif
     }
-    return PlanT(cfg.batch_size, p.dim_x, p.dim_y, p.dim_z, indices, opts);
+    return PlanT(p.dim_x, p.dim_y, p.dim_z, indices, opts);
   }
 
   PlanT plan_;
+  spfft::IntType batch_size_;
 };
 
 template <typename T, bool R2C>

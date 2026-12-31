@@ -267,8 +267,8 @@ contains
 
     indices = 0
     freq = 1
-    call plan%create(1, 8, 8, 8, indices, opts)
-    call plan%backward(freq, space)
+    call plan%create(8, 8, 8, indices, opts)
+    call plan%backward(1, freq, space)
     call check(maxval(abs(space - 1)) < 1e-12_c_double, 'transform with allocator')
   end subroutine
 
@@ -285,7 +285,7 @@ contains
     integer(c_int32_t) :: indices(1, 3)
 
     indices = 0
-    call plan%create(1, 8, 8, 8, indices)
+    call plan%create(8, 8, 8, indices)
     print '(a)', 'not reached'
   end subroutine
 

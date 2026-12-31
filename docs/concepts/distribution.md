@@ -30,8 +30,8 @@ and index set at plan creation:
 - `dim_z_local >= 0` on every rank, and the values sum to `dim_z` over all ranks.
 - A rank may hold no slices (`dim_z_local == 0`) or no frequencies (empty index set).
 - A z-column split over several ranks throws `spfft::InputError` on all ranks.
-- `batch_size`, `dim_x`, `dim_y` and `dim_z` must be the same on all ranks. A mismatch throws
-  `spfft::InputError`.
+- `dim_x`, `dim_y` and `dim_z` must be the same on all ranks, and so must the `batch_size` of every
+  transform call. A mismatch throws `spfft::InputError`.
 - Plan creation, `backward()`, `forward()` and `backward_multiply_forward()` are **collective**:
   every rank of the communicator has to call them, in the same order.
 

@@ -41,22 +41,22 @@ The plan types are `spfft_plan_c2c_float`, `spfft_plan_c2c_double`, `spfft_plan_
 
 | Procedure | Description |
 | --- | --- |
-| `create(batch_size, dim_x, dim_y, dim_z, indices [, opts, ierr])` | Create a local plan. |
-| `create_distributed(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local, indices [, opts, ierr])` | Create a [distributed plan](../concepts/distribution.md). |
+| `create(dim_x, dim_y, dim_z, indices [, opts, ierr])` | Create a local plan. |
+| `create_distributed(comm, dim_x, dim_y, dim_z, dim_z_local, indices [, opts, ierr])` | Create a [distributed plan](../concepts/distribution.md). |
 | `destroy([ierr])` | Release the plan. |
-| `backward(input, output [, scaling, ierr])` | Transform from sparse frequencies to the dense grid. |
-| `forward(input, output [, scaling, ierr])` | Transform from the dense grid to sparse frequencies. |
-| `backward_multiply_forward(input, multiplier, output [, scaling, ierr])` | Backward transform, multiplication by a real field and forward transform. |
+| `backward(batch_size, input, output [, scaling, ierr])` | Transform from sparse frequencies to the dense grid. |
+| `forward(batch_size, input, output [, scaling, ierr])` | Transform from the dense grid to sparse frequencies. |
+| `backward_multiply_forward(batch_size, input, multiplier, output [, scaling, ierr])` | Backward transform, multiplication by a real field and forward transform. |
 
-`scaling` is `SPFFT_NO_SCALING` (default) or `SPFFT_FULL_SCALING`.
+`batch_size` is the number of transforms of the call. `scaling` is `SPFFT_NO_SCALING` (default) or `SPFFT_FULL_SCALING`.
 
 The variants `backward_ptr`, `forward_ptr` and `backward_multiply_forward_ptr` take addresses of type
 `c_ptr` instead of arrays, for example of GPU memory.
 
-These functions return the properties of a plan, with an optional argument `ierr`: `batch_size`,
-`dim_x`, `dim_y`, `dim_z`, `dim_z_local`, `local_z_offset`, `num_local_elements`,
-`num_global_elements`, `dense_buffer_size`, `sparse_buffer_size`, `processing_unit` and
-`num_threads`. The local slice `k` of a distributed plan, counted from 1, is the global slice
+These functions return the properties of a plan, with an optional argument `ierr`: `dim_x`,
+`dim_y`, `dim_z`, `dim_z_local`, `local_z_offset`, `num_local_elements`, `num_global_elements`,
+`processing_unit` and `num_threads`. `dense_buffer_size(batch_size [, ierr])` and
+`sparse_buffer_size(batch_size [, ierr])` return the number of elements of the buffers. The local slice `k` of a distributed plan, counted from 1, is the global slice
 `local_z_offset() + k`.
 
 `get_communicator(comm, has_value [, ierr])` returns the communicator of a distributed plan.

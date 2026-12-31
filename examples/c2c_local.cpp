@@ -38,24 +38,25 @@ int main() {
     spfft::Options opts;
     opts.set_processing_unit(spfft::ProcessingUnit::Host);
 
-    const spfft::IntType batch_size = 1;
-    spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+    spfft::Plan3DSparseC2C<double> plan(dim_x, dim_y, dim_z, indices, opts);
     // [create-plan]
 
     // [execute]
-    std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
-    std::vector<std::complex<double>> space(plan.dense_buffer_size());
+    // Number of transforms per call.
+    const spfft::IntType batch_size = 1;
+    std::vector<std::complex<double>> freq(plan.sparse_buffer_size(batch_size));
+    std::vector<std::complex<double>> space(plan.dense_buffer_size(batch_size));
     for (std::size_t i = 0; i < freq.size(); ++i) {
       freq[i] = {std::cos(0.1 * static_cast<double>(i)), std::sin(0.2 * static_cast<double>(i))};
     }
 
     // Frequency -> space (backward): unscaled.
-    plan.backward(freq.data(), space.data());
+    plan.backward(batch_size, freq.data(), space.data());
 
     // Space -> frequency (forward): scaled by 1 / (dim_x * dim_y * dim_z), which makes the round
     // trip the identity.
-    std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size());
-    plan.forward(space.data(), freq_back.data(), spfft::ScalingType::Full);
+    std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size(batch_size));
+    plan.forward(batch_size, space.data(), freq_back.data(), spfft::ScalingType::Full);
     // [execute]
 
     double max_error = 0.0;

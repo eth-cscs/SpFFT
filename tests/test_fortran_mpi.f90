@@ -109,10 +109,10 @@ contains
 
     call opts%create()
     call spfft_mpi_comm_create(comm, MPI_COMM_WORLD)
-    call c2c_float%create_distributed(comm, batch_size, nx, ny, nz, dim_z_local, indices)
-    call c2c_double%create_distributed(comm, batch_size, nx, ny, nz, dim_z_local, indices, opts)
-    call r2c_float%create_distributed(comm, batch_size, nx, ny, nz, dim_z_local, indices)
-    call r2c_double%create_distributed(comm, batch_size, nx, ny, nz, dim_z_local, indices, opts)
+    call c2c_float%create_distributed(comm, nx, ny, nz, dim_z_local, indices)
+    call c2c_double%create_distributed(comm, nx, ny, nz, dim_z_local, indices, opts)
+    call r2c_float%create_distributed(comm, nx, ny, nz, dim_z_local, indices)
+    call r2c_double%create_distributed(comm, nx, ny, nz, dim_z_local, indices, opts)
     ! The plans keep the MPI communicator.
     call comm%destroy()
 
@@ -120,31 +120,31 @@ contains
     call check(c2c_double%local_z_offset() == z_offset, 'local_z_offset')
     call check(c2c_double%num_local_elements() == n, 'num_local_elements')
     call check(c2c_double%num_global_elements() == num_global, 'num_global_elements')
-    call check(c2c_double%dense_buffer_size() == size(space), 'dense_buffer_size')
+    call check(c2c_double%dense_buffer_size(batch_size) == size(space), 'dense_buffer_size')
     call c2c_double%get_communicator(plan_comm, has_value)
     call check(has_value, 'get_communicator')
     call check(plan_comm%size() == num_ranks, 'size of plan communicator')
 
-    call c2c_double%backward(freq, space)
+    call c2c_double%backward(batch_size, freq, space)
     call check(all(abs(space - expected_space()) < 1e-10_c_double), 'c2c_double backward')
-    call c2c_double%forward(space, back, SPFFT_FULL_SCALING)
+    call c2c_double%forward(batch_size, space, back, SPFFT_FULL_SCALING)
     call check(all(abs(back - freq) < 1e-10_c_double), 'c2c_double forward')
 
-    call r2c_double%backward(freq, real_space)
+    call r2c_double%backward(batch_size, freq, real_space)
     call check(all(abs(real_space - 2 * real(expected_space())) < 1e-10_c_double), &
                'r2c_double backward')
-    call r2c_double%forward(real_space, back, SPFFT_FULL_SCALING)
+    call r2c_double%forward(batch_size, real_space, back, SPFFT_FULL_SCALING)
     call check(all(abs(back - freq) < 1e-10_c_double), 'r2c_double forward')
 
-    call c2c_float%backward(freq_float, space_float)
+    call c2c_float%backward(batch_size, freq_float, space_float)
     call check(all(abs(space_float - expected_space()) < 1e-1_c_double), 'c2c_float backward')
-    call c2c_float%forward(space_float, back_float, SPFFT_FULL_SCALING)
+    call c2c_float%forward(batch_size, space_float, back_float, SPFFT_FULL_SCALING)
     call check(all(abs(back_float - freq_float) < 1e-2_c_float), 'c2c_float forward')
 
-    call r2c_float%backward(freq_float, real_space_float)
+    call r2c_float%backward(batch_size, freq_float, real_space_float)
     call check(all(abs(real_space_float - 2 * real(expected_space())) < 1e-1_c_double), &
                'r2c_float backward')
-    call r2c_float%forward(real_space_float, back_float, SPFFT_FULL_SCALING)
+    call r2c_float%forward(batch_size, real_space_float, back_float, SPFFT_FULL_SCALING)
     call check(all(abs(back_float - freq_float) < 1e-2_c_float), 'r2c_float forward')
   end subroutine
 
@@ -202,9 +202,9 @@ contains
     call spfft_mpi_comm_create(comm, MPI_COMM_WORLD)
     bad_indices = 0
     if (rank == 0) then
-      call plan%create_distributed(comm, 1, nx, ny, nz, dim_z_local, bad_indices, ierr=ierr)
+      call plan%create_distributed(comm, nx, ny, nz, dim_z_local, bad_indices, ierr=ierr)
     else
-      call plan%create_distributed(comm, 1, nx, ny, nz, dim_z_local, indices, ierr=ierr)
+      call plan%create_distributed(comm, nx, ny, nz, dim_z_local, indices, ierr=ierr)
     end if
     call check(ierr == SPFFT_INPUT_ERROR, 'invalid shape of indices on one rank')
   end subroutine

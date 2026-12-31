@@ -67,9 +67,9 @@ public:
   using Space = std::conditional_t<R2C, T, Complex>;
 
   // Local (non-MPI) constructor.
-  PlanesPlan(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-             std::span<const IntType> indices, const Options& opts)
-      : PlanesPlan(PlanSetup::make_local(R2C, batch_size, dim_x, dim_y, dim_z, indices), opts) {}
+  PlanesPlan(IntType dim_x, IntType dim_y, IntType dim_z, std::span<const IntType> indices,
+             const Options& opts)
+      : PlanesPlan(PlanSetup::make_local(R2C, dim_x, dim_y, dim_z, indices), opts) {}
 
   PlanesPlan(PlanSetup setup, const Options& opts)
       : PlanLayout(std::move(setup.layout)),
@@ -77,7 +77,8 @@ public:
         allocator_(opts.allocator() ? opts.allocator() : default_allocator()),
         scale_(static_cast<T>(scale_factor())),
         rank_stick_counts_(std::move(setup.ranks.stick_counts)) {
-    check_buffer_bytes(sizeof(Space), sizeof(Complex));
+    // Reject grids whose buffers cannot have a size in bytes before setting up the FFTs.
+    std::ignore = make_batch_layout(1, sizeof(Space), sizeof(Complex));
     simd_lanes_ = simd_complex_lanes<T>();
     init_fft_plans();
     compute_work_sizes();
@@ -90,32 +91,31 @@ public:
     } else {
       init_xy_layout_local(setup.local.sticks_row_major);
     }
-    compute_workspace_layout();
-    if (const auto default_alloc = default_allocator();
-        allocator_ == default_alloc && ws_total_bytes_ > 0) {
-      pool_user_ = HostPoolUser(default_alloc->host_pool(), ws_total_bytes_);
-    }
+    // Also fails here already if the workspace of a single transform is too large.
+    register_workspace(make_execution(1).ws_bytes);
   }
 
-  void forward(const Space* input, Complex* output, ScalingType scaling) {
+  void forward(IntType batch_size, const Space* input, Complex* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
     // agree on its outcome there.
-    RankAgreement agreement = transform_agreement(TransformDirection::Forward, scaling);
+    RankAgreement agreement = transform_agreement(TransformDirection::Forward, batch_size, scaling);
+    Execution exec;
     Workspace ws;
     agreement.run([&] {
+      exec = make_execution(batch_size);
       check_scaling(scaling);
-      if (dense_buffer_size_ > 0 && input == nullptr) {
+      if (exec.batch.dense_size > 0 && input == nullptr) {
         throw InputError("SpFFT: input pointer must not be null");
       }
-      if (sparse_buffer_size_ > 0 && output == nullptr) {
+      if (exec.batch.sparse_size > 0 && output == nullptr) {
         throw InputError("SpFFT: output pointer must not be null");
       }
-      if (buffers_overlap(input, dense_buffer_size_ * sizeof(Space), output,
-                          sparse_buffer_size_ * sizeof(Complex))) {
+      if (buffers_overlap(input, exec.batch.dense_size * sizeof(Space), output,
+                          exec.batch.sparse_size * sizeof(Complex))) {
         throw InputError("SpFFT: input and output buffers must not alias or overlap");
       }
       if (num_global_sticks_ > 0) {
-        ws = make_workspace();
+        ws = make_workspace(exec);
       }
     });
     agreement.agree();
@@ -126,59 +126,65 @@ public:
 
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      forward_local(input, output, apply_scaling, ws);
+      forward_local(exec, input, output, apply_scaling, ws);
     } else {
-      forward_mpi(input, output, apply_scaling, ws);
+      forward_mpi(exec, input, output, apply_scaling, ws);
     }
   }
 
-  void backward(const Complex* input, Space* output, ScalingType scaling) {
+  void backward(IntType batch_size, const Complex* input, Space* output, ScalingType scaling) {
     // Everything that can fail locally happens before the first collective call, and all ranks
     // agree on its outcome there.
-    RankAgreement agreement = transform_agreement(TransformDirection::Backward, scaling);
+    RankAgreement agreement =
+        transform_agreement(TransformDirection::Backward, batch_size, scaling);
+    Execution exec;
     Workspace ws;
     agreement.run([&] {
+      exec = make_execution(batch_size);
       check_scaling(scaling);
-      if (sparse_buffer_size_ > 0 && input == nullptr) {
+      if (exec.batch.sparse_size > 0 && input == nullptr) {
         throw InputError("SpFFT: input pointer must not be null");
       }
-      if (dense_buffer_size_ > 0 && output == nullptr) {
+      if (exec.batch.dense_size > 0 && output == nullptr) {
         throw InputError("SpFFT: output pointer must not be null");
       }
-      if (buffers_overlap(input, sparse_buffer_size_ * sizeof(Complex), output,
-                          dense_buffer_size_ * sizeof(Space))) {
+      if (buffers_overlap(input, exec.batch.sparse_size * sizeof(Complex), output,
+                          exec.batch.dense_size * sizeof(Space))) {
         throw InputError("SpFFT: input and output buffers must not alias or overlap");
       }
       if (num_global_sticks_ > 0) {
-        ws = make_workspace();
+        ws = make_workspace(exec);
       }
     });
     agreement.agree();
 
     if (num_global_sticks_ == 0) {
-      if (dense_buffer_size_ > 0) {
-        std::fill_n(output, dense_buffer_size_, Space{0});
+      if (exec.batch.dense_size > 0) {
+        std::fill_n(output, exec.batch.dense_size, Space{0});
       }
       return;
     }
 
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      backward_local(input, output, apply_scaling, ws);
+      backward_local(exec, input, output, apply_scaling, ws);
     } else {
-      backward_mpi(input, output, apply_scaling, ws);
+      backward_mpi(exec, input, output, apply_scaling, ws);
     }
   }
 
-  void backward_multiply_forward(const Complex* input, const T* multiplier, Complex* output,
-                                 ScalingType scaling) {
-    auto agreement = transform_agreement(TransformDirection::BackwardMultiplyForward, scaling);
+  void backward_multiply_forward(IntType batch_size, const Complex* input, const T* multiplier,
+                                 Complex* output, ScalingType scaling) {
+    auto agreement =
+        transform_agreement(TransformDirection::BackwardMultiplyForward, batch_size, scaling);
+    Execution exec;
     Workspace ws;
     agreement.run([&] {
+      exec = make_execution(batch_size);
       check_scaling(scaling);
-      check_product_buffers(input, multiplier, output);
+      check_product_buffers(exec.batch, input, multiplier, output);
       if (num_global_sticks_) {
-        ws = make_workspace();
+        ws = make_workspace(exec);
       }
     });
     agreement.agree();
@@ -188,9 +194,9 @@ public:
 
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
-      backward_multiply_forward_local(input, multiplier, output, apply_scaling, ws);
+      backward_multiply_forward_local(exec, input, multiplier, output, apply_scaling, ws);
     } else {
-      backward_multiply_forward_mpi(input, multiplier, output, apply_scaling, ws);
+      backward_multiply_forward_mpi(exec, input, multiplier, output, apply_scaling, ws);
     }
   }
 
@@ -217,81 +223,133 @@ private:
     Complex* simd_buf = nullptr;   // per-thread L1-resident SIMD FFT scratch
   };
 
-  [[nodiscard]] Workspace make_workspace() const {
+  // Position of one part of the workspace.
+  struct WorkspacePart {
+    std::size_t offset = 0;
+    std::size_t bytes = 0;
+  };
+
+  // Settings of a transform call that depend on its batch size.
+  struct Execution {
+    BatchLayout batch;
+    bool parallel_batches = false;  // assign whole batches to threads
+    IntType batch_workers = 1;      // number of these threads
+    std::size_t sticks_stride = 0;  // distance between their slices of sticks_t
+    bool stream_sticks = false;
+    bool stream_dense = false;
+    bool stream_sparse_out = false;
+    std::size_t ws_bytes = 0;
+    std::size_t ws_align = kHostAlignment;
+    WorkspacePart sticks, space, works, simd;
+  };
+
+  [[nodiscard]] Workspace make_workspace(const Execution& exec) {
     Workspace ws;
-    if (ws_total_bytes_ == 0) {
+    if (exec.ws_bytes == 0) {
       return ws;
     }
-    ws.storage = ScopedBuffer<std::byte>(allocator_, ws_total_bytes_, ws_align_);
-    std::byte* base = ws.storage.data();
-    if (ws_sticks_bytes_ > 0) {
-      ws.sticks_t = reinterpret_cast<Complex*>(base + ws_sticks_off_);
-    }
-    if (ws_space_bytes_ > 0) {
-      ws.space_buf = reinterpret_cast<Complex*>(base + ws_space_off_);
-    }
-    if (ws_works_bytes_ > 0) {
-      ws.works = reinterpret_cast<Complex*>(base + ws_works_off_);
-    }
-    if (ws_simd_bytes_ > 0) {
-      ws.simd_buf = reinterpret_cast<Complex*>(base + ws_simd_off_);
-    }
+    register_workspace(exec.ws_bytes);
+    ws.storage = ScopedBuffer<std::byte>(allocator_, exec.ws_bytes, exec.ws_align);
+    const auto pointer_to = [&](const WorkspacePart& part) {
+      return part.bytes > 0 ? reinterpret_cast<Complex*>(ws.storage.data() + part.offset) : nullptr;
+    };
+    ws.sticks_t = pointer_to(exec.sticks);
+    ws.space_buf = pointer_to(exec.space);
+    ws.works = pointer_to(exec.works);
+    ws.simd_buf = pointer_to(exec.simd);
     return ws;
   }
 
   [[nodiscard]] IntType xy_workers() const noexcept { return std::min(num_threads_, dim_z_local_); }
-  [[nodiscard]] IntType batch_workers() const noexcept {
-    return std::min(num_threads_, batch_size_);
+
+  // Validates the batch size of a transform call and chooses its settings.
+  [[nodiscard]] Execution make_execution(IntType batch_size) const {
+    Execution exec;
+    exec.batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
+    if (num_global_sticks_ == 0) {
+      return exec;
+    }
+    exec.stream_dense = simd_has_streaming_stores() &&
+                        exec.batch.dense_size * sizeof(Space) >= kStreamDenseMinBytes;
+    exec.stream_sparse_out = simd_has_streaming_stores() && use_stick_runs_ &&
+                             exec.batch.sparse_size * sizeof(Complex) >= kStreamSticksMinBytes;
+    // Write sticks_t with streaming stores when it exceeds the caches anyway: this saves reading
+    // the lines before writing them, which for lines last held by another core's cache also costs
+    // a cross-core transfer. Smaller sticks_t are better kept in cache. Streaming stores of whole
+    // cache lines need the padded rows of local plans.
+    exec.stream_sticks =
+        simd_has_streaming_stores() && !is_distributed_exchange_ && prefetch_sticks_;
+    choose_parallel_batches(exec);
+    compute_workspace_layout(exec);
+    return exec;
   }
 
-  void compute_workspace_layout() {
-    ws_total_bytes_ = 0;
-    ws_align_ = kHostAlignment;
-    if (num_global_sticks_ == 0) {
+  // When a local batch has more parallel work across batches than within either stage, assign
+  // whole batches to threads (each with its own sticks_t slice) to eliminate barriers and idle
+  // threads on thin grids.
+  void choose_parallel_batches(Execution& exec) const {
+    exec.batch_workers = std::min(num_threads_, exec.batch.size);
+    const IntType workers = exec.batch_workers;
+    if (is_distributed_exchange_ || workers <= 1 || num_local_sticks_ == 0 ||
+        workers <= std::max(dim_z_, num_blocks())) {
       return;
     }
+    constexpr const char* kOverflow = "SpFFT: Stick block size overflow";
+    constexpr std::size_t kMaxParallelBatchSticksBytes = std::size_t{64} << 20;
+    constexpr std::size_t kElemsPerLine = kHostAlignment / sizeof(Complex);
+    const std::size_t sticks_elems = checked_mul(static_cast<std::size_t>(dim_z_),
+                                                 static_cast<std::size_t>(ld_sticks_), kOverflow);
+    const std::size_t align_elems = (checked_mul(sticks_elems, sizeof(Complex), kOverflow) >= 4096)
+                                        ? (4096 / sizeof(Complex))
+                                        : kElemsPerLine;
+    const std::size_t stride_elems =
+        checked_mul(checked_add(sticks_elems, align_elems - 1, kOverflow) / align_elems,
+                    align_elems, kOverflow);
+    const std::size_t stride_bytes = checked_mul(stride_elems, sizeof(Complex), kOverflow);
+    if (stride_bytes <= kMaxParallelBatchSticksBytes / static_cast<std::size_t>(workers)) {
+      exec.parallel_batches = true;
+      exec.sticks_stride = stride_elems;
+      // Each thread immediately consumes its own sticks_t slice: keep it in cache.
+      exec.stream_sticks = false;
+    }
+  }
+
+  void compute_workspace_layout(Execution& exec) const {
     constexpr const char* kOverflow = "SpFFT: Workspace size overflow";
-    auto add_part = [&](std::size_t bytes, std::size_t& out_off, std::size_t& out_bytes) {
-      out_bytes = bytes;
-      if (bytes == 0) {
-        out_off = 0;
+    auto add_part = [&](std::size_t elems, WorkspacePart& part) {
+      part.bytes = checked_mul(elems, sizeof(Complex), kOverflow);
+      if (part.bytes == 0) {
         return;
       }
-      const std::size_t part_align = (bytes >= 4096) ? std::size_t{4096} : kHostAlignment;
-      ws_align_ = std::max(ws_align_, part_align);
-      ws_total_bytes_ = align_up(ws_total_bytes_, part_align);
-      out_off = ws_total_bytes_;
-      ws_total_bytes_ = checked_add(ws_total_bytes_, bytes, kOverflow);
+      const std::size_t part_align = (part.bytes >= 4096) ? std::size_t{4096} : kHostAlignment;
+      exec.ws_align = std::max(exec.ws_align, part_align);
+      part.offset = align_up(exec.ws_bytes, part_align);
+      exec.ws_bytes = checked_add(part.offset, part.bytes, kOverflow);
     };
+    const auto sz = [](IntType v) { return static_cast<std::size_t>(v); };
     if (num_local_sticks_ > 0) {
-      const std::size_t sticks_total_elems =
-          parallel_batches_
-              ? checked_mul(static_cast<std::size_t>(batch_workers()), sticks_stride_, kOverflow)
-              : checked_mul(static_cast<std::size_t>(dim_z_), static_cast<std::size_t>(ld_sticks_),
-                            kOverflow);
-      add_part(checked_mul(sticks_total_elems, sizeof(Complex), kOverflow), ws_sticks_off_,
-               ws_sticks_bytes_);
-    } else {
-      add_part(0, ws_sticks_off_, ws_sticks_bytes_);
+      add_part(exec.parallel_batches
+                   ? checked_mul(sz(exec.batch_workers), exec.sticks_stride, kOverflow)
+                   : checked_mul(sz(dim_z_), sz(ld_sticks_), kOverflow),
+               exec.sticks);
     }
-    add_part((is_distributed_exchange_ && dim_z_local_ > 0)
-                 ? checked_mul(checked_mul(static_cast<std::size_t>(dim_z_local_),
-                                           static_cast<std::size_t>(num_global_sticks_), kOverflow),
-                               sizeof(Complex), kOverflow)
-                 : 0,
-             ws_space_off_, ws_space_bytes_);
-    const IntType work_planes = parallel_batches_ ? batch_workers() : xy_workers();
-    add_part(work_planes > 0 ? checked_mul(checked_mul(static_cast<std::size_t>(work_planes),
-                                                       work_stride_, kOverflow),
-                                           sizeof(Complex), kOverflow)
-                             : 0,
-             ws_works_off_, ws_works_bytes_);
-    add_part(simd_thread_stride_ > 0
-                 ? checked_mul(checked_mul(static_cast<std::size_t>(num_threads_),
-                                           simd_thread_stride_, kOverflow),
-                               sizeof(Complex), kOverflow)
-                 : 0,
-             ws_simd_off_, ws_simd_bytes_);
+    if (is_distributed_exchange_) {
+      add_part(checked_mul(sz(dim_z_local_), sz(num_global_sticks_), kOverflow), exec.space);
+    }
+    const IntType work_planes = exec.parallel_batches ? exec.batch_workers : xy_workers();
+    add_part(checked_mul(sz(work_planes), work_stride_, kOverflow), exec.works);
+    add_part(checked_mul(sz(num_threads_), simd_thread_stride_, kOverflow), exec.simd);
+  }
+
+  // Tells the default host memory pool about the largest workspace of this plan so far, which keeps
+  // its blocks cached while the plan exists.
+  void register_workspace(std::size_t bytes) {
+    if (bytes <= pool_user_.workspace_bytes()) {
+      return;
+    }
+    if (const auto default_alloc = default_allocator(); allocator_ == default_alloc) {
+      pool_user_ = HostPoolUser(default_alloc->host_pool(), bytes);
+    }
   }
 
   static void check_scaling(ScalingType scaling) {
@@ -332,8 +390,6 @@ private:
                     sizeof(Complex), kOverflow);
 
     prefetch_work_ = (work_elems * sizeof(Complex) >= kPrefetchWorkMinBytes);
-    stream_dense_ =
-        simd_has_streaming_stores() && (dense_buffer_size_ * sizeof(Space) >= kStreamDenseMinBytes);
 
     const std::size_t kV = static_cast<std::size_t>(simd_lanes_);
     std::size_t max_len = 0;
@@ -384,39 +440,10 @@ private:
         checked_mul(checked_mul(static_cast<std::size_t>(dim_z_),
                                 static_cast<std::size_t>(ld_sticks_), kOverflow),
                     sizeof(Complex), kOverflow);
-    // Write sticks_t with streaming stores when it exceeds the caches anyway: this saves reading
-    // the lines before writing them, which for lines last held by another core's cache also costs
-    // a cross-core transfer. Smaller sticks_t are better kept in cache. Streaming stores of whole
-    // cache lines need the padded rows of local plans.
     prefetch_sticks_ = sticks_bytes >= kStreamSticksMinBytes;
-    stream_sticks_ = simd_has_streaming_stores() && !is_distributed_exchange_ && prefetch_sticks_;
 
     // A single cache line of sticks runs directly in L1d without needing an L2 staging block.
     block_size_ = std::min(kMinBlock, std::max<IntType>(1, num_local_sticks_));
-
-    // When a local batch has more parallel work across batches than within either stage, assign
-    // whole batches to threads (each with its own sticks_t slice) to eliminate barriers and idle
-    // threads on thin grids.
-    const IntType bworkers = batch_workers();
-    constexpr std::size_t kMaxParallelBatchSticksBytes = std::size_t{64} << 20;
-    constexpr std::size_t kElemsPerLine = kHostAlignment / sizeof(Complex);
-    if (!is_distributed_exchange_ && bworkers > 1 && num_local_sticks_ > 0 &&
-        bworkers > std::max(dim_z_, num_blocks())) {
-      const std::size_t sticks_elems = checked_mul(static_cast<std::size_t>(dim_z_),
-                                                   static_cast<std::size_t>(ld_sticks_), kOverflow);
-      const std::size_t align_elems =
-          (sticks_bytes >= 4096) ? (4096 / sizeof(Complex)) : kElemsPerLine;
-      const std::size_t stride_elems =
-          checked_mul(checked_add(sticks_elems, align_elems - 1, kOverflow) / align_elems,
-                      align_elems, kOverflow);
-      const std::size_t stride_bytes = checked_mul(stride_elems, sizeof(Complex), kOverflow);
-      if (stride_bytes <= kMaxParallelBatchSticksBytes / static_cast<std::size_t>(bworkers)) {
-        parallel_batches_ = true;
-        sticks_stride_ = stride_elems;
-        // Each thread immediately consumes its own sticks_t slice: keep it in cache.
-        stream_sticks_ = false;
-      }
-    }
 
     // Try run-length encoding of each stick's entries: contiguous runs where both sparse value
     // index and storage z index increment by 1 (standard for SIRIUS and grid-ordered inputs).
@@ -449,9 +476,6 @@ private:
         stick_runs_ = std::move(runs);
       }
     }
-
-    stream_sparse_out_ = simd_has_streaming_stores() && use_stick_runs_ &&
-                         (sparse_buffer_size_ * sizeof(Complex) >= kStreamSticksMinBytes);
 
     if constexpr (R2C) {
       // Omitted halves of the self-conjugate sticks: z missing, -z given (as symmetrize_stick of
@@ -697,7 +721,7 @@ private:
   // Order the streaming stores of this thread before later loads of other threads.
   static void stream_fence() noexcept { simd_stream_fence(); }
 
-  [[nodiscard]] SimdZContext<T> make_simd_z_context() const noexcept {
+  [[nodiscard]] SimdZContext<T> make_simd_z_context(const Execution& exec) const noexcept {
     SimdZContext<T> ctx;
     ctx.use_stick_runs = use_stick_runs_;
     ctx.stick_run_offset = stick_run_offset_;
@@ -710,9 +734,9 @@ private:
     }
     ctx.ld_sticks = static_cast<std::size_t>(ld_sticks_);
     ctx.is_distributed_exchange = is_distributed_exchange_;
-    ctx.stream_sticks = stream_sticks_;
+    ctx.stream_sticks = exec.stream_sticks;
     ctx.prefetch_sticks = prefetch_sticks_;
-    ctx.stream_sparse_out = stream_sparse_out_;
+    ctx.stream_sparse_out = exec.stream_sparse_out;
     ctx.scale = scale_;
     return ctx;
   }
@@ -727,19 +751,21 @@ private:
     }
   }
 
-  void run_z_backward_block(IntType b, const Complex* batch_in, Complex* simd_slice,
-                            Complex* sticks_t, bool apply_scaling) const noexcept {
+  void run_z_backward_block(const Execution& exec, IntType b, const Complex* batch_in,
+                            Complex* simd_slice, Complex* sticks_t,
+                            bool apply_scaling) const noexcept {
     const IntType k0 = b * block_size_;
     const IntType len = block_length(b);
-    simd_z_backward_block<T>(simd_z_, make_simd_z_context(), k0, len, batch_in, sticks_t,
+    simd_z_backward_block<T>(simd_z_, make_simd_z_context(exec), k0, len, batch_in, sticks_t,
                              apply_scaling, simd_slice, simd_buf_stride_);
   }
 
-  void run_z_forward_block(IntType b, const Complex* sticks_t, Complex* simd_slice,
-                           Complex* batch_out, bool apply_scaling) const noexcept {
+  void run_z_forward_block(const Execution& exec, IntType b, const Complex* sticks_t,
+                           Complex* simd_slice, Complex* batch_out,
+                           bool apply_scaling) const noexcept {
     const IntType k0 = b * block_size_;
     const IntType len = block_length(b);
-    simd_z_forward_block<T>(simd_z_, make_simd_z_context(), k0, len, sticks_t, batch_out,
+    simd_z_forward_block<T>(simd_z_, make_simd_z_context(exec), k0, len, sticks_t, batch_out,
                             apply_scaling, simd_slice, simd_buf_stride_);
   }
 
@@ -761,11 +787,11 @@ private:
     fft_y<+1>(work, simd_slice);
   }
 
-  void pack_local_plane(Complex* work, IntType z, Complex* sticks_t,
+  void pack_local_plane(const Execution& exec, Complex* work, IntType z, Complex* sticks_t,
                         Complex* simd_slice) const noexcept {
     fft_y<-1>(work, simd_slice);
     Complex* row = sticks_t + static_cast<std::size_t>(z) * static_cast<std::size_t>(ld_sticks_);
-    if (stream_sticks_) {
+    if (exec.stream_sticks) {
       simd_pack_segments_stream<T>(row, work, pack_segments_);
     } else {
       for (const auto& seg : pack_segments_) {
@@ -790,13 +816,14 @@ private:
     }
   }
 
-  void x_backward(Complex* work, Space* plane_out, Complex* simd_slice) const noexcept {
+  void x_backward(const Execution& exec, Complex* work, Space* plane_out,
+                  Complex* simd_slice) const noexcept {
     if constexpr (R2C) {
       simd_x_backward_r2c<T>(simd_x_r2c_, dim_y_, work, static_cast<std::size_t>(ld_work_), x_runs_,
-                             x_gaps_, plane_out, stream_dense_, simd_slice, simd_buf_stride_);
+                             x_gaps_, plane_out, exec.stream_dense, simd_slice, simd_buf_stride_);
     } else {
       simd_x_backward_c2c<T>(simd_x_c2c_, dim_y_, work, static_cast<std::size_t>(ld_work_), x_runs_,
-                             x_gaps_, plane_out, stream_dense_, simd_slice, simd_buf_stride_);
+                             x_gaps_, plane_out, exec.stream_dense, simd_slice, simd_buf_stride_);
     }
   }
 
@@ -872,22 +899,22 @@ private:
   }
 #endif
 
-  void backward_local(const Complex* input, Space* output, bool apply_scaling,
-                      Workspace& ws) const noexcept {
+  void backward_local(const Execution& exec, const Complex* input, Space* output,
+                      bool apply_scaling, Workspace& ws) const noexcept {
     Complex* sticks_t = ws.sticks_t;
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
-    if (parallel_batches_) {
-      [[maybe_unused]] const IntType workers = batch_workers();
+    if (exec.parallel_batches) {
+      [[maybe_unused]] const IntType workers = exec.batch_workers;
 #ifdef SPFFT_OMP
 #pragma omp parallel if (workers > 1) num_threads(workers)
 #endif
       {
         const IntType t = current_thread_id();
-        Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * sticks_stride_;
+        Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
         Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
         clear_work_gaps(work);
@@ -895,19 +922,20 @@ private:
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static) nowait
 #endif
-        for (IntType batch = 0; batch < batch_size_; ++batch) {
+        for (IntType batch = 0; batch < exec.batch.size; ++batch) {
           const Complex* batch_in = input + static_cast<std::size_t>(batch) *
                                                 static_cast<std::size_t>(num_local_elements_);
           Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
           for (IntType b = 0; b < n_blocks; ++b) {
-            run_z_backward_block(b, batch_in, simd_slice, my_sticks, apply_scaling);
+            run_z_backward_block(exec, b, batch_in, simd_slice, my_sticks, apply_scaling);
           }
           for (IntType z = 0; z < dim_z_; ++z) {
             unpack_local_plane(my_sticks, z, work, simd_slice);
-            x_backward(work, batch_out + static_cast<std::size_t>(z) * plane_size_, simd_slice);
+            x_backward(exec, work, batch_out + static_cast<std::size_t>(z) * plane_size_,
+                       simd_slice);
           }
         }
-        if (stream_dense_) {
+        if (exec.stream_dense) {
           stream_fence();
         }
       }
@@ -926,7 +954,7 @@ private:
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
       clear_work_gaps(work);
 
-      for (IntType batch = 0; batch < batch_size_; ++batch) {
+      for (IntType batch = 0; batch < exec.batch.size; ++batch) {
         const Complex* batch_in =
             input + static_cast<std::size_t>(batch) * static_cast<std::size_t>(num_local_elements_);
         Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
@@ -935,9 +963,9 @@ private:
 #pragma omp for schedule(static) nowait
 #endif
         for (IntType b = 0; b < n_blocks; ++b) {
-          run_z_backward_block(b, batch_in, simd_slice, sticks_t, apply_scaling);
+          run_z_backward_block(exec, b, batch_in, simd_slice, sticks_t, apply_scaling);
         }
-        if (stream_sticks_) {
+        if (exec.stream_sticks) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
@@ -949,13 +977,13 @@ private:
 #endif
         for (IntType z = 0; z < dim_z_; ++z) {
           unpack_local_plane(sticks_t, z, work, simd_slice);
-          x_backward(work, batch_out + static_cast<std::size_t>(z) * plane_size_, simd_slice);
+          x_backward(exec, work, batch_out + static_cast<std::size_t>(z) * plane_size_, simd_slice);
         }
-        if (stream_dense_) {
+        if (exec.stream_dense) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
-        if (batch + 1 < batch_size_) {
+        if (batch + 1 < exec.batch.size) {
 #pragma omp barrier
         }
 #endif
@@ -963,7 +991,7 @@ private:
     }
   }
 
-  void forward_local(const Space* input, Complex* output, bool apply_scaling,
+  void forward_local(const Execution& exec, const Space* input, Complex* output, bool apply_scaling,
                      Workspace& ws) const noexcept {
     Complex* sticks_t = ws.sticks_t;
     Complex* works = ws.works;
@@ -971,33 +999,33 @@ private:
     const IntType n_blocks = num_blocks();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
-    if (parallel_batches_) {
-      [[maybe_unused]] const IntType workers = batch_workers();
+    if (exec.parallel_batches) {
+      [[maybe_unused]] const IntType workers = exec.batch_workers;
 #ifdef SPFFT_OMP
 #pragma omp parallel if (workers > 1) num_threads(workers)
 #endif
       {
         const IntType t = current_thread_id();
-        Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * sticks_stride_;
+        Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
         Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static) nowait
 #endif
-        for (IntType batch = 0; batch < batch_size_; ++batch) {
+        for (IntType batch = 0; batch < exec.batch.size; ++batch) {
           const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
           Complex* batch_out = output + static_cast<std::size_t>(batch) *
                                             static_cast<std::size_t>(num_local_elements_);
           for (IntType z = 0; z < dim_z_; ++z) {
             x_forward(batch_in + static_cast<std::size_t>(z) * plane_size_, work, simd_slice);
-            pack_local_plane(work, z, my_sticks, simd_slice);
+            pack_local_plane(exec, work, z, my_sticks, simd_slice);
           }
           for (IntType b = 0; b < n_blocks; ++b) {
-            run_z_forward_block(b, my_sticks, simd_slice, batch_out, apply_scaling);
+            run_z_forward_block(exec, b, my_sticks, simd_slice, batch_out, apply_scaling);
           }
         }
-        if (stream_sparse_out_) {
+        if (exec.stream_sparse_out) {
           stream_fence();
         }
       }
@@ -1015,7 +1043,7 @@ private:
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
-      for (IntType batch = 0; batch < batch_size_; ++batch) {
+      for (IntType batch = 0; batch < exec.batch.size; ++batch) {
         const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
         Complex* batch_out = output + static_cast<std::size_t>(batch) *
                                           static_cast<std::size_t>(num_local_elements_);
@@ -1025,9 +1053,9 @@ private:
 #endif
         for (IntType z = 0; z < dim_z_; ++z) {
           x_forward(batch_in + static_cast<std::size_t>(z) * plane_size_, work, simd_slice);
-          pack_local_plane(work, z, sticks_t, simd_slice);
+          pack_local_plane(exec, work, z, sticks_t, simd_slice);
         }
-        if (stream_sticks_) {
+        if (exec.stream_sticks) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
@@ -1038,13 +1066,13 @@ private:
 #pragma omp for schedule(static) nowait
 #endif
         for (IntType b = 0; b < n_blocks; ++b) {
-          run_z_forward_block(b, sticks_t, simd_slice, batch_out, apply_scaling);
+          run_z_forward_block(exec, b, sticks_t, simd_slice, batch_out, apply_scaling);
         }
-        if (stream_sparse_out_) {
+        if (exec.stream_sparse_out) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
-        if (batch + 1 < batch_size_) {
+        if (batch + 1 < exec.batch.size) {
 #pragma omp barrier
         }
 #endif
@@ -1052,43 +1080,44 @@ private:
     }
   }
 
-  void backward_multiply_forward_local(const Complex* input, const T* multiplier, Complex* output,
-                                       bool apply_scaling, Workspace& ws) const noexcept {
+  void backward_multiply_forward_local(const Execution& exec, const Complex* input,
+                                       const T* multiplier, Complex* output, bool apply_scaling,
+                                       Workspace& ws) const noexcept {
     Complex* sticks_t = ws.sticks_t;
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
 
-    if (parallel_batches_) {
-      [[maybe_unused]] const IntType workers = batch_workers();
+    if (exec.parallel_batches) {
+      [[maybe_unused]] const IntType workers = exec.batch_workers;
 #ifdef SPFFT_OMP
 #pragma omp parallel if (workers > 1) num_threads(workers)
 #endif
       {
         const IntType t = current_thread_id();
-        Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * sticks_stride_;
+        Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
         Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static) nowait
 #endif
-        for (IntType batch = 0; batch < batch_size_; ++batch) {
+        for (IntType batch = 0; batch < exec.batch.size; ++batch) {
           const auto offset = static_cast<std::size_t>(batch) * num_local_elements_;
           for (IntType b = 0; b < n_blocks; ++b) {
-            run_z_backward_block(b, input + offset, simd_slice, my_sticks, false);
+            run_z_backward_block(exec, b, input + offset, simd_slice, my_sticks, false);
           }
           for (IntType z = 0; z < dim_z_; ++z) {
             unpack_local_plane(my_sticks, z, work, simd_slice);
             const T* field = multiplier + static_cast<std::size_t>(z) * plane_size_;
             x_bmf(work, field, simd_slice);
-            pack_local_plane(work, z, my_sticks, simd_slice);
+            pack_local_plane(exec, work, z, my_sticks, simd_slice);
           }
           for (IntType b = 0; b < n_blocks; ++b) {
-            run_z_forward_block(b, my_sticks, simd_slice, output + offset, apply_scaling);
+            run_z_forward_block(exec, b, my_sticks, simd_slice, output + offset, apply_scaling);
           }
         }
-        if (stream_sparse_out_) {
+        if (exec.stream_sparse_out) {
           stream_fence();
         }
       }
@@ -1106,15 +1135,15 @@ private:
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
-      for (IntType batch = 0; batch < batch_size_; ++batch) {
+      for (IntType batch = 0; batch < exec.batch.size; ++batch) {
         const auto offset = static_cast<std::size_t>(batch) * num_local_elements_;
 #ifdef SPFFT_OMP
 #pragma omp for schedule(static) nowait
 #endif
         for (IntType b = 0; b < n_blocks; ++b) {
-          run_z_backward_block(b, input + offset, simd_slice, sticks_t, false);
+          run_z_backward_block(exec, b, input + offset, simd_slice, sticks_t, false);
         }
-        if (stream_sticks_) {
+        if (exec.stream_sticks) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
@@ -1128,9 +1157,9 @@ private:
           unpack_local_plane(sticks_t, z, work, simd_slice);
           const T* field = multiplier + static_cast<std::size_t>(z) * plane_size_;
           x_bmf(work, field, simd_slice);
-          pack_local_plane(work, z, sticks_t, simd_slice);
+          pack_local_plane(exec, work, z, sticks_t, simd_slice);
         }
-        if (stream_sticks_) {
+        if (exec.stream_sticks) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
@@ -1141,13 +1170,13 @@ private:
 #pragma omp for schedule(static) nowait
 #endif
         for (IntType b = 0; b < n_blocks; ++b) {
-          run_z_forward_block(b, sticks_t, simd_slice, output + offset, apply_scaling);
+          run_z_forward_block(exec, b, sticks_t, simd_slice, output + offset, apply_scaling);
         }
-        if (stream_sparse_out_) {
+        if (exec.stream_sparse_out) {
           stream_fence();
         }
 #ifdef SPFFT_OMP
-        if (batch + 1 < batch_size_) {
+        if (batch + 1 < exec.batch.size) {
 #pragma omp barrier
         }
 #endif
@@ -1155,8 +1184,9 @@ private:
     }
   }
 
-  void backward_multiply_forward_mpi(const Complex* input, const T* multiplier, Complex* output,
-                                     bool apply_scaling, Workspace& ws) const {
+  void backward_multiply_forward_mpi(const Execution& exec, const Complex* input,
+                                     const T* multiplier, Complex* output, bool apply_scaling,
+                                     Workspace& ws) const {
 #ifdef SPFFT_MPI
     Complex* sticks = ws.sticks_t;
     Complex* exchange = ws.space_buf;
@@ -1165,7 +1195,7 @@ private:
     const IntType n_blocks = num_blocks();
     [[maybe_unused]] const IntType workers = xy_workers();
 
-    for (IntType b = 0; b < batch_size_; ++b) {
+    for (IntType b = 0; b < exec.batch.size; ++b) {
       const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
       if (num_local_sticks_ > 0) {
 #ifdef SPFFT_OMP
@@ -1178,7 +1208,7 @@ private:
 #pragma omp for schedule(static)
 #endif
           for (IntType k = 0; k < n_blocks; ++k) {
-            run_z_backward_block(k, input + offset, simd_slice, sticks, false);
+            run_z_backward_block(exec, k, input + offset, simd_slice, sticks, false);
           }
         }
       }
@@ -1214,15 +1244,16 @@ private:
 #pragma omp for schedule(static) nowait
 #endif
           for (IntType k = 0; k < n_blocks; ++k) {
-            run_z_forward_block(k, sticks, simd_slice, output + offset, apply_scaling);
+            run_z_forward_block(exec, k, sticks, simd_slice, output + offset, apply_scaling);
           }
-          if (stream_sparse_out_) {
+          if (exec.stream_sparse_out) {
             stream_fence();
           }
         }
       }
     }
 #else
+    (void)exec;
     (void)input;
     (void)multiplier;
     (void)output;
@@ -1231,7 +1262,8 @@ private:
 #endif
   }
 
-  void backward_mpi(const Complex* input, Space* output, bool apply_scaling, Workspace& ws) const {
+  void backward_mpi(const Execution& exec, const Complex* input, Space* output, bool apply_scaling,
+                    Workspace& ws) const {
 #ifdef SPFFT_MPI
     Complex* sticks_t = ws.sticks_t;
     Complex* space_buf = ws.space_buf;
@@ -1245,7 +1277,7 @@ private:
       gaps_cleared.assign(static_cast<std::size_t>(workers), 0);
     }
 
-    for (IntType batch = 0; batch < batch_size_; ++batch) {
+    for (IntType batch = 0; batch < exec.batch.size; ++batch) {
       if (num_local_sticks_ > 0) {
         const Complex* batch_in =
             input + static_cast<std::size_t>(batch) * static_cast<std::size_t>(num_local_elements_);
@@ -1259,7 +1291,7 @@ private:
 #pragma omp for schedule(static)
 #endif
           for (IntType b = 0; b < n_blocks; ++b) {
-            run_z_backward_block(b, batch_in, simd_slice, sticks_t, apply_scaling);
+            run_z_backward_block(exec, b, batch_in, simd_slice, sticks_t, apply_scaling);
           }
         }
       }
@@ -1285,15 +1317,17 @@ private:
 #endif
           for (IntType zl = 0; zl < dim_z_local_; ++zl) {
             unpack_mpi_plane(space_buf, zl, work, simd_slice);
-            x_backward(work, batch_out + static_cast<std::size_t>(zl) * plane_size_, simd_slice);
+            x_backward(exec, work, batch_out + static_cast<std::size_t>(zl) * plane_size_,
+                       simd_slice);
           }
-          if (stream_dense_) {
+          if (exec.stream_dense) {
             stream_fence();
           }
         }
       }
     }
 #else
+    (void)exec;
     (void)input;
     (void)output;
     (void)apply_scaling;
@@ -1301,7 +1335,8 @@ private:
 #endif
   }
 
-  void forward_mpi(const Space* input, Complex* output, bool apply_scaling, Workspace& ws) const {
+  void forward_mpi(const Execution& exec, const Space* input, Complex* output, bool apply_scaling,
+                   Workspace& ws) const {
 #ifdef SPFFT_MPI
     Complex* sticks_t = ws.sticks_t;
     Complex* space_buf = ws.space_buf;
@@ -1311,7 +1346,7 @@ private:
     [[maybe_unused]] const IntType workers = xy_workers();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
 
-    for (IntType batch = 0; batch < batch_size_; ++batch) {
+    for (IntType batch = 0; batch < exec.batch.size; ++batch) {
       if (dim_z_local_ > 0) {
         const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
 #ifdef SPFFT_OMP
@@ -1347,15 +1382,16 @@ private:
 #pragma omp for schedule(static) nowait
 #endif
           for (IntType b = 0; b < n_blocks; ++b) {
-            run_z_forward_block(b, sticks_t, simd_slice, batch_out, apply_scaling);
+            run_z_forward_block(exec, b, sticks_t, simd_slice, batch_out, apply_scaling);
           }
-          if (stream_sparse_out_) {
+          if (exec.stream_sparse_out) {
             stream_fence();
           }
         }
       }
     }
 #else
+    (void)exec;
     (void)input;
     (void)output;
     (void)apply_scaling;
@@ -1374,27 +1410,12 @@ private:
   IntType simd_lanes_ = 1;
   IntType block_size_ = 1;
   IntType ld_sticks_ = 0;  // leading dimension of sticks_t
-  bool stream_sticks_ = false;
   bool prefetch_sticks_ = false;
-  bool parallel_batches_ = false;
-  bool stream_dense_ = false;
-  bool stream_sparse_out_ = false;
   bool prefetch_work_ = false;
   IntType ld_work_ = 0;
-  std::size_t sticks_stride_ = 0;
   std::size_t work_stride_ = 0;
   std::size_t simd_buf_stride_ = 0;
   std::size_t simd_thread_stride_ = 0;
-  std::size_t ws_total_bytes_ = 0;
-  std::size_t ws_align_ = kHostAlignment;
-  std::size_t ws_sticks_off_ = 0;
-  std::size_t ws_sticks_bytes_ = 0;
-  std::size_t ws_space_off_ = 0;
-  std::size_t ws_space_bytes_ = 0;
-  std::size_t ws_works_off_ = 0;
-  std::size_t ws_works_bytes_ = 0;
-  std::size_t ws_simd_off_ = 0;
-  std::size_t ws_simd_bytes_ = 0;
   // R2C: conjugate copies completing the omitted halves of the self-conjugate sticks (z of local
   // stick k) and the omitted mirror sticks of the self-conjugate x columns of a work plane.
   std::vector<StickConjCopy> stick_conj_copies_;

@@ -48,7 +48,7 @@ TEST(DistributedPlan, AllocationFailureOnOneRank) {
       SpfftPlan3DSparseC2CFloat plan = nullptr;
       countdown = rank == failed ? nth : 0;
       const auto status = spfft_plan_3d_sparse_c2c_float_create_distributed(
-          &plan, comm, 1, size, 2, size, 1, 1, index, opts);
+          &plan, comm, size, 2, size, 1, 1, index, opts);
       int injected = countdown == 0;
       countdown = 0;
       const std::unique_ptr<SpfftPlan3DSparseC2CFloat_s,

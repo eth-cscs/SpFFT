@@ -33,8 +33,8 @@ public:
   using Complex = std::complex<T>;
   using Space = std::conditional_t<R2C, T, Complex>;
 
-  GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-            std::span<const IntType> indices, const Options& opts);
+  GpuEngine(IntType dim_x, IntType dim_y, IntType dim_z, std::span<const IntType> indices,
+            const Options& opts);
 
   GpuEngine(PlanSetup setup, const Options& opts);
 
@@ -45,10 +45,10 @@ public:
   GpuEngine(GpuEngine&&) noexcept;
   GpuEngine& operator=(GpuEngine&&) noexcept;
 
-  void backward(const Complex* input, Space* output, ScalingType scaling);
-  void backward_multiply_forward(const Complex* input, const T* multiplier, Complex* output,
-                                 ScalingType scaling);
-  void forward(const Space* input, Complex* output, ScalingType scaling);
+  void backward(IntType batch_size, const Complex* input, Space* output, ScalingType scaling);
+  void backward_multiply_forward(IntType batch_size, const Complex* input, const T* multiplier,
+                                 Complex* output, ScalingType scaling);
+  void forward(IntType batch_size, const Space* input, Complex* output, ScalingType scaling);
 
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept { return ProcessingUnit::GPU; }
   [[nodiscard]] IntType num_threads() const noexcept { return 1; }

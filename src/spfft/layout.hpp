@@ -134,7 +134,7 @@ public:
 
   // The next agree() throws InputError(message) on all ranks if value differs between them (and
   // no rank failed).
-  void expect_equal(int value, const char* message) noexcept {
+  void expect_equal(std::int64_t value, const char* message) noexcept {
     expected_ = value;
     expected_message_ = message;
   }
@@ -170,6 +170,15 @@ public:
 #endif
   }
 
+  // Calls agree(), which throws, if the work already failed on this rank. Must be called before
+  // choosing the following agree() calls by a value that is invalid after a failure, such as the
+  // number of batches. It matches the first agree() of the other ranks.
+  void agree_if_failed() {
+    if (error_) {
+      agree();
+    }
+  }
+
   void finish() {
     if (error_) {
       std::rethrow_exception(std::exchange(error_, nullptr));
@@ -179,7 +188,7 @@ public:
 private:
   bool active_ = false;
   std::exception_ptr error_;
-  std::optional<int> expected_;
+  std::optional<std::int64_t> expected_;
   const char* expected_message_ = "";
 #ifdef SPFFT_MPI
   MPI_Comm comm_ = MPI_COMM_NULL;
@@ -189,11 +198,17 @@ private:
 
 struct PlanSetup;
 
+// Batch size of a transform call and the resulting buffer sizes in elements.
+struct BatchLayout {
+  IntType size = 0;
+  std::size_t dense_size = 0;   // size * local_grid_size
+  std::size_t sparse_size = 0;  // size * num_local_elements
+};
+
 // Grid dimensions, element counts and buffer sizes of a plan. Backends derive from this class,
 // which provides the corresponding getters of Plan3DSparseC2C / Plan3DSparseR2C.
 class PlanLayout {
 public:
-  [[nodiscard]] IntType batch_size() const noexcept { return batch_size_; }
   [[nodiscard]] IntType dim_x() const noexcept { return dim_x_; }
   [[nodiscard]] IntType dim_y() const noexcept { return dim_y_; }
   [[nodiscard]] IntType dim_z() const noexcept { return dim_z_; }
@@ -201,23 +216,38 @@ public:
   [[nodiscard]] IntType local_z_offset() const noexcept { return local_z_offset_; }
   [[nodiscard]] IntType num_local_elements() const noexcept { return num_local_elements_; }
   [[nodiscard]] std::int64_t num_global_elements() const noexcept { return num_global_elements_; }
-  [[nodiscard]] std::size_t dense_buffer_size() const noexcept { return dense_buffer_size_; }
-  [[nodiscard]] std::size_t sparse_buffer_size() const noexcept { return sparse_buffer_size_; }
+  [[nodiscard]] std::size_t dense_buffer_size(IntType batch_size) const {
+    return make_batch_layout(batch_size).dense_size;
+  }
+  [[nodiscard]] std::size_t sparse_buffer_size(IntType batch_size) const {
+    return make_batch_layout(batch_size).sparse_size;
+  }
   [[nodiscard]] std::optional<Communicator> communicator() const noexcept { return comm_; }
 
 protected:
-  // Check that the buffers have a size in bytes, for elements of space_bytes (dense) and
-  // complex_bytes (sparse) bytes. Engines call it in their creation agreement.
-  void check_buffer_bytes(std::size_t space_bytes, std::size_t complex_bytes) const {
-    std::ignore = checked_mul(dense_buffer_size_, space_bytes, "SpFFT: Dense buffer size overflow");
-    std::ignore =
-        checked_mul(sparse_buffer_size_, complex_bytes, "SpFFT: Sparse buffer size overflow");
+  // Validates batch_size and computes the buffer sizes. Also checks that the buffers have a size in
+  // bytes, for elements of space_bytes (dense) and complex_bytes (sparse) bytes.
+  [[nodiscard]] BatchLayout make_batch_layout(IntType batch_size, std::size_t space_bytes = 1,
+                                              std::size_t complex_bytes = 1) const {
+    if (batch_size < 1) {
+      throw InputError("SpFFT: batch_size must be >= 1");
+    }
+    constexpr const char* kDense = "SpFFT: Dense buffer size overflow";
+    constexpr const char* kSparse = "SpFFT: Sparse buffer size overflow";
+    const auto count = static_cast<std::size_t>(batch_size);
+    BatchLayout batch;
+    batch.size = batch_size;
+    batch.dense_size = checked_mul(count, local_grid_size_, kDense);
+    batch.sparse_size = checked_mul(count, static_cast<std::size_t>(num_local_elements_), kSparse);
+    std::ignore = checked_mul(batch.dense_size, space_bytes, kDense);
+    std::ignore = checked_mul(batch.sparse_size, complex_bytes, kSparse);
+    return batch;
   }
 
   template <SupportedFloat T>
-  void check_product_buffers(const std::complex<T>* input, const T* multiplier,
-                             std::complex<T>* output) const {
-    const auto sparse = sparse_buffer_size_ * sizeof(std::complex<T>);
+  void check_product_buffers(const BatchLayout& batch, const std::complex<T>* input,
+                             const T* multiplier, std::complex<T>* output) const {
+    const auto sparse = batch.sparse_size * sizeof(std::complex<T>);
     const auto field = local_grid_size_ * sizeof(T);
     if ((sparse && (!input || !output)) || (field && !multiplier)) {
       throw InputError("SpFFT: Non-empty buffers must not be null");
@@ -235,13 +265,17 @@ protected:
   // plans that exchange data between ranks, also when they have no sticks at all, so that a
   // failure on one rank fails the transform on all.
   [[nodiscard]] RankAgreement transform_agreement([[maybe_unused]] TransformDirection direction,
+                                                  [[maybe_unused]] IntType batch_size,
                                                   [[maybe_unused]] ScalingType scaling) const {
 #ifdef SPFFT_MPI
     if (is_distributed_exchange_) {
       RankAgreement agreement(Access::impl(*comm_)->comm, "Distributed transform");
+      // The operation is in [0, 6), so each combination has its own value.
+      const int operation =
+          static_cast<int>(direction) * 2 + (scaling == ScalingType::Full ? 1 : 0);
       agreement.expect_equal(
-          static_cast<int>(direction) * 2 + (scaling == ScalingType::Full ? 1 : 0),
-          "SpFFT: Transform direction or scaling differs between MPI ranks");
+          static_cast<std::int64_t>(batch_size) * 6 + operation,
+          "SpFFT: Batch size, transform direction or scaling differs between MPI ranks");
       return agreement;
     }
 #endif
@@ -253,7 +287,6 @@ protected:
     return 1.0 / (static_cast<double>(plane_size_) * static_cast<double>(dim_z_));
   }
 
-  IntType batch_size_ = 0;
   IntType dim_x_ = 0;
   IntType dim_x_freq_ = 0;  // dim_x / 2 + 1 for R2C, dim_x for C2C
   IntType dim_y_ = 0;
@@ -268,8 +301,6 @@ protected:
   std::size_t freq_plane_size_ = 0;       // dim_x_freq * dim_y
   std::size_t local_grid_size_ = 0;       // dim_z_local * plane_size
   std::size_t local_freq_grid_size_ = 0;  // dim_z_local * freq_plane_size
-  std::size_t dense_buffer_size_ = 0;     // batch_size * local_grid_size
-  std::size_t sparse_buffer_size_ = 0;    // batch_size * num_local_elements
   std::optional<Communicator> comm_;
   // R2C: local indices of the self-conjugate sticks (see LocalStickData::self_conjugate_sticks).
   std::vector<IntType> self_conjugate_local_k_;
@@ -279,18 +310,13 @@ protected:
 private:
   friend struct PlanSetup;
 
-  void init_dims(bool r2c, IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-                 IntType dim_z_local) {
-    if (batch_size < 1) {
-      throw InputError("SpFFT: batch_size must be >= 1");
-    }
+  void init_dims(bool r2c, IntType dim_x, IntType dim_y, IntType dim_z, IntType dim_z_local) {
     if (dim_x < 1 || dim_y < 1 || dim_z < 1) {
       throw InputError("SpFFT: Grid dimensions must be >= 1");
     }
     if (dim_z_local < 0) {
       throw InputError("SpFFT: dim_z_local must be >= 0");
     }
-    batch_size_ = batch_size;
     dim_x_ = dim_x;
     dim_x_freq_ = r2c ? (dim_x / 2 + 1) : dim_x;
     dim_y_ = dim_y;
@@ -304,7 +330,7 @@ private:
     self_conjugate_local_k_ = local.self_conjugate_sticks;
   }
 
-  void init_buffer_sizes() {
+  void init_grid_sizes() {
     const auto sz = [](IntType v) { return static_cast<std::size_t>(v); };
     plane_size_ = checked_mul(sz(dim_x_), sz(dim_y_), "SpFFT: Grid plane size overflow");
     freq_plane_size_ =
@@ -313,10 +339,6 @@ private:
         checked_mul(sz(dim_z_local_), plane_size_, "SpFFT: Local grid size overflow");
     local_freq_grid_size_ =
         checked_mul(sz(dim_z_local_), freq_plane_size_, "SpFFT: Frequency grid size overflow");
-    dense_buffer_size_ =
-        checked_mul(sz(batch_size_), local_grid_size_, "SpFFT: Dense buffer size overflow");
-    sparse_buffer_size_ =
-        checked_mul(sz(batch_size_), sz(num_local_elements_), "SpFFT: Sparse buffer size overflow");
   }
 };
 
@@ -337,25 +359,24 @@ struct PlanSetup {
   LocalStickData local;
   RankDistribution ranks;  // empty for local plans
 
-  [[nodiscard]] static PlanSetup make_local(bool r2c, IntType batch_size, IntType dim_x,
-                                            IntType dim_y, IntType dim_z,
+  [[nodiscard]] static PlanSetup make_local(bool r2c, IntType dim_x, IntType dim_y, IntType dim_z,
                                             std::span<const IntType> indices) {
     PlanSetup setup;
     PlanLayout& layout = setup.layout;
-    layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z);
+    layout.init_dims(r2c, dim_x, dim_y, dim_z, dim_z);
     setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
     layout.init_local_counts(setup.local);
     layout.num_global_elements_ = static_cast<std::int64_t>(setup.local.num_elements);
     layout.num_global_sticks_ = setup.local.num_sticks;
-    layout.init_buffer_sizes();
+    layout.init_grid_sizes();
     return setup;
   }
 
   [[nodiscard]] static PlanSetup make_distributed(
       [[maybe_unused]] bool r2c, [[maybe_unused]] const Communicator& comm,
-      [[maybe_unused]] IntType batch_size, [[maybe_unused]] IntType dim_x,
-      [[maybe_unused]] IntType dim_y, [[maybe_unused]] IntType dim_z,
-      [[maybe_unused]] IntType dim_z_local, [[maybe_unused]] std::span<const IntType> indices) {
+      [[maybe_unused]] IntType dim_x, [[maybe_unused]] IntType dim_y,
+      [[maybe_unused]] IntType dim_z, [[maybe_unused]] IntType dim_z_local,
+      [[maybe_unused]] std::span<const IntType> indices) {
 #ifndef SPFFT_MPI
     throw NotImplementedError("SpFFT: Library was built without MPI support");
 #else
@@ -368,28 +389,23 @@ struct PlanSetup {
     const IntType comm_size = comm.size();
     const auto num_ranks = static_cast<std::size_t>(comm_size);
 
-    using RankParams = std::array<IntType, 7>;
-    static_assert(sizeof(RankParams) == 7 * sizeof(IntType));
+    using RankParams = std::array<IntType, 6>;
+    static_assert(sizeof(RankParams) == 6 * sizeof(IntType));
 
     // Allocate the receive buffer before agreeing to enter Allgather.
     RankAgreement agreement(mpi_comm, "Distributed plan creation");
     std::vector<RankParams> all_params;
     agreement.run([&] {
-      layout.init_dims(r2c, batch_size, dim_x, dim_y, dim_z, dim_z_local);
+      layout.init_dims(r2c, dim_x, dim_y, dim_z, dim_z_local);
       layout.comm_ = comm;
       setup.local = parse_local_indices(r2c, dim_x, dim_y, dim_z, indices);
       layout.init_local_counts(setup.local);
       all_params.resize(num_ranks);
     });
     agreement.agree();
-    const RankParams local_params{batch_size,
-                                  dim_x,
-                                  dim_y,
-                                  dim_z,
-                                  dim_z_local,
-                                  layout.num_local_sticks_,
-                                  layout.num_local_elements_};
-    mpi_check(MPI_Allgather(local_params.data(), 7, MPI_INT32_T, all_params.data(), 7, MPI_INT32_T,
+    const RankParams local_params{
+        dim_x, dim_y, dim_z, dim_z_local, layout.num_local_sticks_, layout.num_local_elements_};
+    mpi_check(MPI_Allgather(local_params.data(), 6, MPI_INT32_T, all_params.data(), 6, MPI_INT32_T,
                             mpi_comm),
               "MPI_Allgather");
 
@@ -404,18 +420,18 @@ struct PlanSetup {
 
       for (std::size_t r = 0; r < num_ranks; ++r) {
         const auto& p = all_params[r];
-        if (p[0] != batch_size || p[1] != dim_x || p[2] != dim_y || p[3] != dim_z) {
+        if (p[0] != dim_x || p[1] != dim_y || p[2] != dim_z) {
           throw InputError("SpFFT: Distributed plan parameters mismatch across MPI ranks");
         }
         if (total_z > dim_z) {
           throw InputError("SpFFT: Sum of dim_z_local across MPI ranks must equal dim_z");
         }
         ranks.z_offsets[r] = static_cast<IntType>(total_z);
-        ranks.z_per_rank[r] = p[4];
-        ranks.stick_counts[r] = p[5];
-        total_z += p[4];
-        total_sticks += p[5];
-        total_elems += p[6];
+        ranks.z_per_rank[r] = p[3];
+        ranks.stick_counts[r] = p[4];
+        total_z += p[3];
+        total_sticks += p[4];
+        total_elems += p[5];
       }
 
       if (total_z != dim_z) {
@@ -433,7 +449,7 @@ struct PlanSetup {
       layout.local_z_offset_ = ranks.z_offsets[static_cast<std::size_t>(comm_rank)];
       layout.num_global_sticks_ = static_cast<IntType>(total_sticks);
       layout.num_global_elements_ = total_elems;
-      layout.init_buffer_sizes();
+      layout.init_grid_sizes();
 
       layout.is_distributed_exchange_ = comm_size > 1;
       if (!layout.is_distributed_exchange_) {

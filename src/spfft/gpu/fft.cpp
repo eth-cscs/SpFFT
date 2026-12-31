@@ -1,0 +1,928 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Planner and execution of the GPU FFT (see gpu/fft.hpp and the kernels in gpu/fft_kernels.cuh).
+//
+// A backward transform runs three passes. The z pass gathers the sparse values of each stick,
+// transforms it, and writes it directly into its column of the dense [z][y][x] grid (local plans)
+// or into the exchange buffer (distributed plans). The y pass transforms the occupied x columns of
+// each plane in place (distributed plans: from the exchange buffer into the grid), and the x pass
+// the rows of the grid. Missing sticks and x frequencies are zeros on load, so the grid is never
+// cleared, and the caller's output is the grid itself where it is large enough. The forward
+// transform runs the passes in reverse: the x pass stores only the occupied x frequencies, the y
+// pass only the occupied sticks, and the z pass scatters the scaled values to the output.
+//
+// Each pass uses a direct Stockham FFT for lengths with prime factors up to 31 and Rader or
+// Bluestein otherwise, in one block per line (or a few lines) where the line fits in shared memory,
+// and in a sequence of multi-block Cooley-Tukey stages through a scratch buffer otherwise. Kernels
+// of common lengths are precompiled (gpu/fft_aot.cuh); the others are compiled at plan creation.
+
+#include "spfft/gpu/fft.hpp"
+
+#include <spfft/exceptions.hpp>
+
+#include "spfft/gpu/fft_aot.hpp"
+#include "spfft/gpu/fft_common.hpp"
+#include "spfft/gpu/fft_rtc.hpp"
+#include "spfft/gpu/tuning/registry.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace spfft::detail {
+
+namespace {
+
+using gpu_fft::Factors;
+
+using gpu_fft::Kernel;
+using gpu_fft::Shape;
+
+// Rader's convolution stores x[g^j] at j, and reads output g^(-j) at j.
+// Store both permutations in a complex pair after the convolution kernel.
+template <typename T>
+void append_rader(int p, int generator, std::vector<std::complex<T>>& roots) {
+  const int l = p - 1;
+  const auto base = roots.size();
+  roots.resize(base + 2 * l);
+  int power = 1;
+  for (int j = 0; j < l; ++j) {
+    const int inverse = j ? l - j : 0;
+    const auto w = sincos_turns(-power, p);
+    roots[base + inverse] = {static_cast<T>(w.c), static_cast<T>(w.s)};
+    roots[base + l + power - 1] = {static_cast<T>(j), static_cast<T>(inverse)};
+    power = power * generator % p;
+  }
+}
+
+template <typename T>
+void append_stage_twiddles(int m, int r, std::vector<std::complex<T>>& roots) {
+  for (int j = 1; j < r; ++j) {
+    for (int k = 0; k < m; ++k) {
+      const auto w = sincos_turns(1LL * j * k, 1LL * m * r);
+      roots.emplace_back(static_cast<T>(w.c), static_cast<T>(w.s));
+    }
+  }
+}
+
+// Stage twiddles of the Stockham FFT of length n, in the order the kernels read them.
+template <typename T>
+void append_twiddles(const Factors& factors, std::vector<std::complex<T>>& roots, int m = 1) {
+  for (int stage = 0; stage < factors.count; ++stage) {
+    const int r = factors.radix[stage];
+    if (m > 1) {
+      append_stage_twiddles(m, r, roots);
+    }
+    m *= r;
+  }
+}
+
+// Represent each stick by its zero gap [0, lo) U [hi, n) and the input index of its first value:
+// possible where the values of each stick are consecutive in the input, z ascending.
+bool pack_z(int n, const std::vector<int>& value_indices, const std::vector<int>& rank,
+            std::vector<int>& z) {
+  if (n <= 3) {
+    return false;
+  }
+  z.assign(4 * rank.size(), -1);  // the last quarter holds the plane offsets
+  const int num = static_cast<int>(value_indices.size());
+  for (int i = 0; i < num;) {
+    const int stick = value_indices[i] / n;
+    const int base = stick * n;
+    int* r = z.data() + 3 * static_cast<std::size_t>(rank[stick]);
+    if (r[2] >= 0) {
+      return false;  // revisiting a stick
+    }
+    r[2] = i;
+    int k = 0;
+    while (i < num && k < n && value_indices[i] == base + k) {
+      ++k;
+      ++i;
+    }
+    r[0] = k;
+    r[1] = n;
+    if (i < num && value_indices[i] / n == stick) {
+      r[1] = value_indices[i] - base;
+      if (r[1] <= k) {
+        return false;
+      }
+      for (int j = r[1]; j < n; ++j, ++i) {
+        if (i == num || value_indices[i] != base + j) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// Represent each y line by the bounds of its missing frequencies and its dense x: possible where
+// no line has more than one gap.
+bool pack_y(int nx, int ny, std::vector<int>& y) {
+  if (ny <= 2) {
+    return false;
+  }
+  std::vector<int> ranges(3 * static_cast<std::size_t>(nx));
+  for (int x = 0; x < nx; ++x) {
+    int lo = 0;
+    int hi = ny;
+    while (lo < ny && y[static_cast<std::size_t>(lo) * nx + x] >= 0) {
+      ++lo;
+    }
+    while (hi > lo && y[static_cast<std::size_t>(hi - 1) * nx + x] >= 0) {
+      --hi;
+    }
+    for (int i = lo; i < hi; ++i) {
+      if (y[static_cast<std::size_t>(i) * nx + x] >= 0) {
+        return false;
+      }
+    }
+    ranges[3 * static_cast<std::size_t>(x)] = lo;
+    ranges[3 * static_cast<std::size_t>(x) + 1] = hi;
+    ranges[3 * static_cast<std::size_t>(x) + 2] = y[static_cast<std::size_t>(ny) * nx + x];
+  }
+  y.swap(ranges);
+  return true;
+}
+
+using MapBuffer = std::shared_ptr<GpuBuffer<int>>;
+
+// A kernel of a pass and its launch configuration.
+struct KernelPart {
+  Kernel kernel;
+  std::string expression;       // name expression for runtime compilation
+  std::size_t root_offset = 0;  // of its twiddles in the roots table
+  int blocks = 0;
+  int threads = 0;
+  int shared = 0;
+};
+
+// One axis of a transform direction: a single-block kernel or a sequence of multi-block parts.
+struct Pass : KernelPart {
+  int axis = 0;
+  bool forward = false;
+  Shape shape{};
+  MapBuffer map;
+  int planes = 1;  // y pass: planes of the launch grid
+  bool paired = false;
+  // Convolution kernel and spectrum in the roots table.
+  std::optional<std::size_t> chirp_offset;
+  std::optional<std::size_t> spectrum_offset;
+  // Multi-block passes.
+  std::vector<KernelPart> parts;
+  int length = 0;
+  int batch = 0;  // lines per launch sequence
+
+  [[nodiscard]] int transforms(int rows) const { return paired ? rows / 2 + rows % 2 : rows; }
+};
+
+// One transform direction.
+struct Direction {
+  Pass pass[3];               // x, y, z
+  int stride = 0;             // grid row length in complex elements
+  std::size_t grid_size = 0;  // complex elements of the local planes of the grid
+};
+
+}  // namespace
+
+template <SupportedFloat T, bool R2C>
+struct GpuFft<T, R2C>::Impl : private PlanLayout {
+  Impl(const GpuContext& context, const PlanLayout& layout, const LocalStickData& local,
+       const GpuExchangeLayout* exchange)
+      : PlanLayout(layout), ctx(context), limits(gpu_fft::device_limits(context.device_id)) {
+    // Both the column key and the flattened local stick index are stored as int.
+    // Validate their full ranges before building any maps or narrowing the keys.
+    if (freq_plane_size_ > INT_MAX || std::int64_t{dim_y_} * dim_z_local_ > INT_MAX ||
+        std::int64_t{num_local_sticks_} * dim_z_ > INT_MAX) {
+      throw NotImplementedError("SpFFT: GPU grid exceeds 32-bit indexing");
+    }
+    init_sticks(local, exchange);
+    std::vector<Complex> roots_host;
+    GpuBuffer<Complex> scratch;
+    GpuStreamSyncGuard uploads(ctx.stream, ctx.device_id);
+    build(bwd, false, roots_host);
+    build(fwd, true, roots_host);
+    compile();
+
+    // R2C backward: the half spectrum fits in the real output where its rows have the same size.
+    separate_spectrum =
+        R2C && 2 * static_cast<std::size_t>(bwd.stride) != static_cast<std::size_t>(dim_x_);
+
+    roots = ctx.alloc_gpu<Complex>(roots_host.size());
+    // Normalized spectra for the Rader and Bluestein convolutions.
+    scratch = ctx.alloc_gpu<Complex>(scratch_size);
+    gpu_memcpy_async(roots.data(), roots_host.data(), roots.bytes(), kMemcpyH2D, ctx.stream);
+    for (Direction* d : {&bwd, &fwd}) {
+      for (const Pass& pass : d->pass) {
+        if (pass.spectrum_offset.has_value()) {
+          run_pass(pass, nullptr, roots.data() + *pass.spectrum_offset, scratch.data(), 1.0);
+        }
+      }
+    }
+    uploads.synchronize();
+    host_maps.clear();
+    requests.clear();
+  }
+
+  // Sticks of this rank and their (x, y) columns.
+  void init_sticks(const LocalStickData& local, const GpuExchangeLayout* exchange) {
+    ns = num_local_sticks_;
+    planes = static_cast<int>(dim_z_local_);
+    auto column = [&](std::int64_t row_major) {
+      const auto y = static_cast<int>(row_major / dim_x_freq_);
+      const auto x = static_cast<int>(row_major - static_cast<std::int64_t>(y) * dim_x_freq_);
+      return static_cast<int>(std::int64_t{x} * dim_y_ + y);
+    };
+    if (exchange) {
+      distributed = true;
+      rank = static_cast<int>(comm_->rank());
+      const RankDistribution& ranks = exchange->ranks;
+      indices.reserve(ranks.sticks_by_rank.size());
+      for (std::int64_t s : ranks.sticks_by_rank) {
+        indices.push_back(column(s));
+      }
+      counts.assign(ranks.stick_counts.begin(), ranks.stick_counts.end());
+      begin.assign(ranks.stick_displs.begin(), ranks.stick_displs.end());
+    } else {
+      indices.reserve(local.sticks_row_major.size());
+      for (std::int64_t s : local.sticks_row_major) {
+        indices.push_back(column(s));
+      }
+    }
+    value_indices.resize(static_cast<std::size_t>(num_local_elements_));
+    for (IntType k = 0; k < ns; ++k) {
+      for (IntType e = local.entry_offset[static_cast<std::size_t>(k)];
+           e < local.entry_offset[static_cast<std::size_t>(k) + 1]; ++e) {
+        value_indices[static_cast<std::size_t>(local.entry_value[static_cast<std::size_t>(e)])] =
+            static_cast<int>(std::int64_t{k} * dim_z_ + local.entry_z[static_cast<std::size_t>(e)]);
+      }
+    }
+    if constexpr (R2C) {
+      self_conjugate.assign(local.self_conjugate_sticks.begin(), local.self_conjugate_sticks.end());
+    }
+  }
+
+  // Upload a map, or share the buffer of an equal one.
+  MapBuffer upload_map(const std::vector<int>& map) {
+    for (const auto& [host, buffer] : host_maps) {
+      if (host == map) {
+        return buffer;
+      }
+    }
+    auto buffer = std::make_shared<GpuBuffer<int>>(ctx.alloc_gpu<int>(map.size()));
+    host_maps.emplace_back(map, buffer);
+    // Keep the host copy in host_maps alive until the single uploads.synchronize() at setup end.
+    gpu_memcpy_async(buffer->data(), host_maps.back().first.data(), buffer->bytes(), kMemcpyH2D,
+                     ctx.stream);
+    return buffer;
+  }
+
+  void build(Direction& d, bool forward, std::vector<Complex>& roots_host) {
+    const int dim_x = static_cast<int>(dim_x_);
+    const int dim_y = static_cast<int>(dim_y_);
+    const int dim_z = static_cast<int>(dim_z_);
+    constexpr std::size_t complex_bytes = sizeof(Complex);
+
+    const int dims[] = {dim_x, dim_y, dim_z};
+    std::vector<gpu_fft::Selection> selections;
+
+    // Compact the occupied x columns in storage order.
+    std::vector<int> x(static_cast<std::size_t>(dim_x), -1);
+    int nx = 0;
+    for (int xy : indices) {
+      x[static_cast<std::size_t>(xy / dim_y)] = 0;
+    }
+    for (int& col : x) {
+      if (col >= 0) {
+        col = nx++;
+      }
+    }
+    // A single frequency gap covers the sphere and cylinder patterns. Its bounds let the
+    // compiler eliminate entire zero operands.
+    int lo = 0;
+    int hi = dim_x;
+    while (lo < hi && x[static_cast<std::size_t>(lo)] >= 0) {
+      ++lo;
+    }
+    while (hi > lo && x[static_cast<std::size_t>(hi - 1)] >= 0) {
+      --hi;
+    }
+    const bool gap = nx == lo + (dim_x - hi);
+    const int active_x = nx;
+    if (nx >= 32 && nx <= INT_MAX - 7) {
+      nx = (nx + 7) / 8 * 8;
+    }
+    // For typical wave functions, use the alignment padding to center the zero gap: empty
+    // columns of the y map produce exact zeros.
+    int x_band = 0;
+    if (!R2C && !forward && dim_x >= 64) {
+      const int half = gpu_fft::half_band(dim_x);
+      const int left = nx == 2 * half ? half : dim_x / 4 + 1;
+      const int right = nx == 2 * half ? half : dim_x / 4;
+      if (gap && left + right <= nx && lo <= left && dim_x - hi <= right) {
+        for (int i = hi; i < dim_x; ++i) {
+          x[static_cast<std::size_t>(i)] += left + right - (lo + (dim_x - hi));
+        }
+        x_band = nx == 2 * half ? 1 : 2;
+        lo = left;
+        hi = dim_x - right;
+      }
+    }
+    // In-place y transforms must own disjoint dense columns: process the full band consumed by
+    // x, including any zero columns at its edges.
+    nx = gap ? lo + (dim_x - hi) : active_x;
+
+    // R2C: even real rows without a Nyquist column have the size of their half spectra.
+    // Forward keeps only the occupied columns.
+    int stride = dim_x;
+    if constexpr (R2C) {
+      int used = static_cast<int>(dim_x_freq_);
+      while (used > 1 && x[static_cast<std::size_t>(used - 1)] < 0) {
+        --used;
+      }
+      stride = forward ? used : std::max(used, dim_x / 2 + dim_x % 2);
+    }
+    const long long plane = static_cast<long long>(stride) * dim_y;
+    d.stride = stride;
+    d.grid_size = static_cast<std::size_t>(plane) * static_cast<std::size_t>(planes);
+
+    // y map [y][column] of the stick of each column (-1: none), followed by the dense x of each
+    // column; MPI plans append the stride of the sender's block.
+    const std::size_t y_rows = static_cast<std::size_t>(nx) * static_cast<std::size_t>(dim_y);
+    std::vector<int> y(y_rows + static_cast<std::size_t>(nx), -1);
+    std::vector<int> z_rank(static_cast<std::size_t>(ns));
+    for (std::size_t s = 0; s < indices.size(); ++s) {
+      const int xy = indices[s];
+      y[static_cast<std::size_t>(xy % dim_y) * nx + x[static_cast<std::size_t>(xy / dim_y)]] =
+          static_cast<int>(s);
+    }
+    std::size_t steps = 0;
+    if (!distributed) {
+      // Number the sticks in y-major order, so neighboring y lanes write consecutive sticks.
+      int next = 0;
+      for (std::size_t i = 0; i < y_rows; ++i) {
+        if (y[i] >= 0) {
+          z_rank[static_cast<std::size_t>(y[i])] = next;
+          y[i] = next++;
+        }
+      }
+    } else {
+      // Each peer block is [plane][stick]. Number each owner's sticks in y-major order for
+      // adjacent x lanes in the y FFT. Entries refer to the receive buffer.
+      const std::size_t num_ranks = counts.size();
+      std::vector<int> owner(indices.size());
+      std::vector<int> next(num_ranks, 0);
+      for (std::size_t r = 0; r < num_ranks; ++r) {
+        std::fill_n(owner.begin() + begin[r], counts[r], static_cast<int>(r));
+      }
+      steps = y.size();
+      y.resize(steps + y_rows);
+      for (std::size_t i = 0; i < y_rows; ++i) {
+        const int stick = y[i];
+        if (stick < 0) {
+          continue;
+        }
+        const auto r = static_cast<std::size_t>(owner[static_cast<std::size_t>(stick)]);
+        const int slot = next[r]++;
+        if (static_cast<int>(r) == rank) {
+          z_rank[static_cast<std::size_t>(stick - begin[r])] = slot;
+        }
+        y[i] = begin[r] * planes + slot;
+        y[steps + i] = counts[r];
+      }
+    }
+
+    // R2C backward: an omitted mirror column (x, -y) of a given column (x, y) on a
+    // self-conjugate x plane (or vice versa) is the conjugate of it after the z FFT. Local plans
+    // write it in the z pass (flagged in the plane offsets of the z map), distributed plans read
+    // the conjugate in the y pass (a negative stride).
+    std::vector<char> mirrored;
+    std::vector<std::size_t> mirrors;
+    if (R2C && !forward) {
+      mirrored.assign(static_cast<std::size_t>(ns), 0);
+      for (IntType xs : self_conjugate_xs(dim_x_)) {
+        const int col = x[static_cast<std::size_t>(xs)];
+        if (col < 0) {
+          continue;
+        }
+        for (int j = 1; j < dim_y - dim_y / 2; ++j) {
+          const std::size_t pos = static_cast<std::size_t>(j) * nx + col;
+          const std::size_t neg = static_cast<std::size_t>(dim_y - j) * nx + col;
+          const bool has_pos = y[pos] >= 0;
+          if (has_pos == (y[neg] >= 0)) {
+            continue;
+          }
+          const std::size_t src = has_pos ? pos : neg;
+          const std::size_t dst = has_pos ? neg : pos;
+          if (distributed) {
+            y[dst] = y[src];
+            y[steps + dst] = -y[steps + src];
+          } else {
+            mirrored[static_cast<std::size_t>(y[src])] = 1;
+            mirrors.push_back(dst);
+          }
+        }
+      }
+    }
+
+    // z map: [stick][z] of the value index (-1: none), or the compact gaps (pack_z), followed by
+    // the plane offset of each stick in the grid (local plans).
+    std::vector<int> z;
+    const bool z_ranges = pack_z(dim_z, value_indices, z_rank, z);
+    const std::size_t z_offsets = static_cast<std::size_t>(ns) * (z_ranges ? 3 : dim_z);
+    if (!z_ranges) {
+      z.assign(static_cast<std::size_t>(ns) * (static_cast<std::size_t>(dim_z) + 1), -1);
+      for (std::size_t i = 0; i < value_indices.size(); ++i) {
+        const int v = value_indices[i];
+        z[static_cast<std::size_t>(z_rank[static_cast<std::size_t>(v / dim_z)]) * dim_z +
+          v % dim_z] = static_cast<int>(i);
+      }
+    }
+    int* dense_x = y.data() + y_rows;
+    if (gap) {
+      for (int col = 0; col < nx; ++col) {
+        dense_x[col] = col < lo ? col : col - lo + hi;
+      }
+    } else {
+      for (int i = 0; i < dim_x; ++i) {
+        if (x[static_cast<std::size_t>(i)] >= 0) {
+          dense_x[x[static_cast<std::size_t>(i)]] = i;
+        }
+      }
+    }
+    if (!distributed) {
+      // Replace the stick numbers with their offsets in a plane, for both sides of the z -> y
+      // handoff.
+      for (int j = 0; j < dim_y; ++j) {
+        for (int col = 0; col < nx; ++col) {
+          int& stick = y[static_cast<std::size_t>(j) * nx + col];
+          if (stick < 0) {
+            continue;
+          }
+          const int offset = j * stride + dense_x[col];
+          const bool mirror = !mirrored.empty() && mirrored[static_cast<std::size_t>(stick)];
+          z[z_offsets + static_cast<std::size_t>(stick)] = mirror ? -1 - offset : offset;
+          stick = offset;
+        }
+      }
+      for (std::size_t dst : mirrors) {
+        y[dst] = static_cast<int>(dst / nx) * stride + dense_x[dst % nx];
+      }
+    }
+    const bool y_ranges = !distributed && pack_y(nx, dim_y, y);
+
+    // Lines of the self-conjugate sticks (R2C backward z).
+    int conj_lines[4] = {-1, -1, -1, -1};
+    if (R2C && !forward) {
+      for (std::size_t i = 0; i < self_conjugate.size() && i < 4; ++i) {
+        conj_lines[i] = z_rank[static_cast<std::size_t>(self_conjugate[i])];
+      }
+    }
+
+    const int lines[] = {dim_y * planes, nx, static_cast<int>(ns)};
+    const auto& profile = gpu_fft::active_profile(limits, ctx.tuning.get());
+    for (int a = 0; a < 3; ++a) {
+      const int band = a == 0 ? x_band : 0;
+      const gpu_fft::PassRequest request{a,   dims[a], int(complex_bytes), lines[a], planes, band,
+                                         R2C, forward};
+      requests.push_back(request);
+      selections.push_back(gpu_fft::select_pass(limits, request, profile, ctx.tuning.get()));
+      const auto& selection = selections.back();
+      const auto& plan = selection.algorithm;
+      const int n = selection.n;
+      const bool multi = selection.multi;
+      const int length = plan.length;
+      const int radix = plan.radix;
+      const bool rader = plan.generator != 0;
+      const bool real_packed = selection.packed;
+      const bool convolved = length != n;
+
+      Pass& pass = d.pass[a];
+      pass.axis = a;
+      pass.forward = forward;
+      pass.paired = selection.paired;
+      pass.map = upload_map(a == 0 ? x : a == 1 ? y : z);
+      const bool plane_grid = a == 1;
+      const int num_lines = multi && plane_grid ? nx * planes : lines[a];
+      pass.shape.lines = num_lines;
+      pass.shape.nx = nx;
+      pass.shape.ny = dim_y;
+      pass.shape.ns = static_cast<int>(ns);
+      pass.shape.pitch = distributed && a != 0 ? 0 : static_cast<int>(plane);
+      pass.shape.dim_x = stride;
+      pass.shape.lo = lo;
+      pass.shape.hi = hi;
+      pass.shape.gap = gap;
+      pass.shape.ranges = (a == 1 && y_ranges) || (a == 2 && z_ranges);
+      pass.shape.scale = 1;
+      if (a == 2) {
+        std::copy(std::begin(conj_lines), std::end(conj_lines), pass.shape.self_conjugate);
+      }
+      const int prev = static_cast<int>(std::find(selections.begin(), selections.end(), selection) -
+                                        selections.begin());
+      const bool reuse = prev < a;
+      if (multi) {
+        pass.length = length;
+        for (const auto& stage : selection.stages) {
+          KernelPart part;
+          const int r = stage.length;
+          const int group = stage.params.batch;
+          part.expression = gpu_fft::kernel_expression(request, selection, pass.parts.size());
+          part.blocks = 1 + (length / r - 1) / group;
+          part.threads = group * stage.params.threads;
+          part.shared = stage.shared;
+          if (reuse) {
+            part.root_offset = d.pass[prev].parts[pass.parts.size()].root_offset;
+          } else {
+            part.root_offset = roots_host.size();
+            append_twiddles<T>(stage.params.order, roots_host);
+          }
+          // Only the first stage reads the original space-domain samples.
+          if (forward && a == 0 && pass.parts.empty()) {
+            multiply_x.shared = part.shared;
+            multiply_x.expression = gpu_fft::kernel_expression(request, selection, 0, true);
+          }
+          pass.parts.push_back(part);
+        }
+        pass.batch = selection.scratch_batch;
+        scratch_size = std::max(scratch_size, selection.scratch_elements);
+      } else {
+        const auto& stage = selection.stages.front();
+        const auto& geometry = stage.params;
+        if (plane_grid) pass.planes = planes;
+        pass.threads = geometry.threads * geometry.batch;
+        pass.shared = stage.shared;
+        pass.blocks = static_cast<int>(
+            (std::int64_t{pass.transforms(num_lines)} + geometry.batch - 1) / geometry.batch);
+        auto select_kernel = [&](KernelPart& part, bool multiply) {
+          if (const void* fn =
+                  precompiled_kernel(profile, ctx.tuning.get(), request, selection, multiply)) {
+            part.kernel = Kernel{fn, false};
+          } else {
+            part.expression = gpu_fft::kernel_expression(request, selection, 0, multiply);
+          }
+        };
+        select_kernel(pass, false);
+        if (forward && a == 0) {
+          multiply_x.shared = pass.shared;
+          select_kernel(multiply_x, true);
+        }
+        pass.root_offset = reuse ? d.pass[prev].root_offset : roots_host.size();
+        if (!reuse) {
+          append_twiddles<T>(geometry.order, roots_host);
+        }
+        if (real_packed) {
+          for (int k = 0; k < n; ++k) {
+            const auto w = sincos_turns(k, 2LL * n);  // exp(i pi k / n)
+            roots_host.emplace_back(static_cast<T>(w.c), static_cast<T>(w.s));
+          }
+        }
+      }
+      if (ctx.tuning && ctx.tuning->trace)
+        ctx.tuning->trace(limits, request, selection, bool(pass.kernel));
+      if (reuse) {
+        pass.chirp_offset = d.pass[prev].chirp_offset;
+        continue;
+      }
+      if (convolved) {
+        pass.chirp_offset = roots_host.size();
+        const int p = n / radix;
+        if (rader) {
+          append_rader(p, plan.generator, roots_host);
+        } else {
+          // exp(i pi k^2 / p) = exp(2 pi i k^2 / (2p)).
+          for (int k = 0; k < p; ++k) {
+            const auto w = sincos_turns(1LL * k * k, 2LL * p);
+            roots_host.emplace_back(static_cast<T>(w.c), static_cast<T>(w.s));
+          }
+        }
+        pass.spectrum_offset = roots_host.size();
+        roots_host.resize(roots_host.size() + static_cast<std::size_t>(length / radix));
+        if (radix > gpu_fft::max_outer_butterfly) {
+          append_twiddles(selection.stages.front().params.outer, roots_host, p);
+        } else {
+          append_stage_twiddles(p, radix, roots_host);
+        }
+      }
+    }
+  }
+
+  // The precompiled kernel of a pass or nullptr. The catalog holds the configurations of the
+  // targeted architecture profiles. Other passes (multi-block, convolved, unpacked even real x, or
+  // batch-reduced) use RTC.
+  const void* precompiled_kernel(const gpu_fft::Profile& profile, const gpu_fft::Tuning* tuning,
+                                 const gpu_fft::PassRequest& request,
+                                 const gpu_fft::Selection& selection, bool multiply) const {
+    if (tuning && tuning->force_rtc) {
+      return nullptr;
+    }
+    return gpu_fft::precompiled(profile.id, ctx.device_id, request, selection, multiply);
+  }
+
+  // Fill the kernel cache for this plan and the other candidates of a tuning sweep.
+  void compile_candidates() const {
+    std::set<std::string> unique;
+    const auto add = [&](const gpu_fft::Tuning* tuning) {
+      std::vector<std::string> kernels;
+      const auto& profile = gpu_fft::active_profile(limits, tuning);
+      for (const auto& request : requests) {
+        const auto selection = gpu_fft::select_pass(limits, request, profile, tuning);
+        for (std::size_t stage = 0; stage < selection.stages.size(); ++stage) {
+          for (bool multiply : {false, true}) {
+            if (multiply && !(request.forward && request.axis == 0 && stage == 0)) {
+              continue;
+            }
+            if (!precompiled_kernel(profile, tuning, request, selection, multiply)) {
+              kernels.push_back(gpu_fft::kernel_expression(request, selection, stage, multiply));
+            }
+          }
+        }
+      }
+      unique.insert(kernels.begin(), kernels.end());
+    };
+    add(ctx.tuning.get());
+    for (const auto& candidate : ctx.tuning->candidates) {
+      try {
+        add(candidate.get());
+      } catch (const GenericError&) {
+        // Rejected by the planner.
+      }
+    }
+    const std::vector<std::string> expressions(unique.begin(), unique.end());
+    ctx.tuning->parallel_for(expressions.size(), [&](std::size_t i) {
+      try {
+        static_cast<void>(
+            gpu_fft::compile_kernels({&expressions[i], 1}, ctx.device_id, limits.target));
+      } catch (const std::exception&) {
+        // The plan that needs this kernel compiles it again and reports the error.
+      }
+    });
+  }
+
+  // Compile the kernels without precompiled versions, all in one program.
+  void compile() {
+    if (ctx.tuning && ctx.tuning->parallel_for) {
+      compile_candidates();
+    }
+    std::vector<std::string> expressions;
+    std::vector<KernelPart*> targets;
+    std::vector<KernelPart*> all;
+    for (Direction* d : {&bwd, &fwd}) {
+      for (Pass& pass : d->pass) {
+        if (pass.parts.empty()) {
+          all.push_back(&pass);
+        }
+        for (KernelPart& part : pass.parts) {
+          all.push_back(&part);
+        }
+      }
+    }
+    all.push_back(&multiply_x);
+    for (KernelPart* k : all) {
+      if (!k->kernel) {
+        expressions.push_back(k->expression);
+        targets.push_back(k);
+      }
+    }
+    const std::vector<Kernel> kernels =
+        gpu_fft::compile_kernels(expressions, ctx.device_id, limits.target);
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+      targets[i]->kernel = kernels[i];
+    }
+    for (KernelPart* k : all) {
+      if (static_cast<std::size_t>(k->shared) > limits.shared_per_block) {
+        gpu_fft::set_max_dynamic_shared(k->kernel, k->shared, ctx.device_id);
+      }
+    }
+  }
+
+  void launch_single(const Pass& pass, const void* in, void* out, double scale,
+                     const T* multiplier) const {
+    const void* indices = pass.map ? pass.map->data() : nullptr;
+    const void* twiddles = roots.data() + pass.root_offset;
+    Shape layout = pass.shape;
+    layout.scale = scale;
+    layout.multiplier = multiplier;
+    void* args[] = {&in, &out, &indices, &twiddles, &layout};
+    // A long z dimension can exceed the grid y limit of the y pass.
+    const int max_planes = limits.grid_y;
+    int remaining = in ? pass.planes : 1;
+    while (true) {
+      const int height = std::min(remaining, max_planes);
+      gpu_fft::launch(multiplier ? multiply_x.kernel : pass.kernel,
+                      in ? static_cast<unsigned>(pass.blocks) : 1u, static_cast<unsigned>(height),
+                      static_cast<unsigned>(pass.threads), static_cast<unsigned>(pass.shared),
+                      ctx.stream, args);
+      remaining -= height;
+      if (remaining == 0) {
+        break;
+      }
+      layout.first_plane += height;
+    }
+  }
+
+  void launch_multi(const Pass& pass, const void* in, void* out, Complex* scratch, double scale,
+                    const T* multiplier) const {
+    const void* indices = pass.map ? pass.map->data() : nullptr;
+    Shape layout = pass.shape;
+    layout.scale = scale;
+    layout.multiplier = multiplier;
+    const void* chirp = pass.chirp_offset.has_value() ? roots.data() + *pass.chirp_offset : nullptr;
+    const int lines = in ? pass.transforms(layout.lines) : 1;
+    for (int first = 0; first < lines;) {
+      const int count = std::min(pass.batch, lines - first);
+      const void* src = in;
+      int buffer = 0;
+      // Complete all reads of a batch before scattering back to the grid. Batches own disjoint
+      // lines, also of the in-place y pass.
+      const int end = !in ? -1 : chirp ? 2 : 0;
+      for (int phase = !in ? -1 : chirp ? 1 : 0; phase <= end; ++phase) {
+        for (const KernelPart& part : pass.parts) {
+          const bool last = phase == end && &part == &pass.parts.back();
+          void* dst = last ? out
+                           : static_cast<void*>(scratch + static_cast<std::size_t>(buffer) *
+                                                              pass.batch * pass.length);
+          const void* twiddles = roots.data() + part.root_offset;
+          void* args[] = {&src, &dst, &indices, &twiddles, &chirp, &layout, &first, &phase};
+          // Bluestein revisits the first stage for its inverse FFT on scratch.
+          const bool multiply = multiplier && phase != 2 && &part == &pass.parts.front();
+          gpu_fft::launch(multiply ? multiply_x.kernel : part.kernel,
+                          static_cast<unsigned>(count * part.blocks), 1,
+                          static_cast<unsigned>(part.threads), static_cast<unsigned>(part.shared),
+                          ctx.stream, args);
+          src = dst;
+          buffer ^= 1;
+        }
+      }
+      first += count;
+    }
+  }
+
+  // Run a pass from in to out (setup: in == nullptr computes the convolution spectrum into out).
+  void run_pass(const Pass& pass, const void* in, void* out, Complex* scratch, double scale,
+                const T* multiplier = nullptr) const {
+    if (in && (pass.shape.lines == 0 || pass.planes == 0)) {
+      return;
+    }
+    const auto run = [&] {
+      if (pass.parts.empty()) {
+        launch_single(pass, in, out, scale, multiplier);
+      } else {
+        launch_multi(pass, in, out, scratch, scale, multiplier);
+      }
+    };
+    if (in && ctx.tuning && ctx.tuning->launch) {
+      ctx.tuning->launch({pass.axis, pass.forward, in == out, run});
+    } else {
+      run();
+    }
+  }
+
+  [[nodiscard]] double scale(bool scaled) const noexcept { return scaled ? scale_factor() : 1.0; }
+
+  // Work buffer parts: the grid (if needed), then the scratch of the multi-block passes.
+  [[nodiscard]] static std::size_t aligned(std::size_t count) noexcept {
+    constexpr std::size_t step = kGpuAlignment / sizeof(Complex);
+    return (count + step - 1) / step * step;
+  }
+  [[nodiscard]] std::size_t backward_grid() const noexcept {
+    return separate_spectrum ? aligned(bwd.grid_size) : 0;
+  }
+  [[nodiscard]] std::size_t forward_grid() const noexcept { return aligned(fwd.grid_size); }
+
+  GpuContext ctx;
+  gpu_fft::DeviceLimits limits;
+
+  // Sticks: x * dim_y + y of the sticks of all ranks (distributed plans, in rank order) or of
+  // this rank, and the stick * dim_z + z of each local value.
+  IntType ns = 0;
+  int planes = 0;
+  bool distributed = false;
+  int rank = 0;
+  std::vector<int> indices;
+  std::vector<int> value_indices;
+  std::vector<int> counts;  // sticks per rank
+  std::vector<int> begin;   // first stick of each rank
+  std::vector<IntType> self_conjugate;
+
+  std::vector<std::pair<std::vector<int>, MapBuffer>> host_maps;  // during construction
+  std::vector<gpu_fft::PassRequest> requests;                     // during construction
+  Direction bwd;
+  Direction fwd;
+  // Alternative input kernel for forward x. Shares launch geometry and twiddles with fwd.
+  KernelPart multiply_x;
+  bool separate_spectrum = false;
+  std::size_t scratch_size = 0;
+  GpuBuffer<Complex> roots;
+};
+
+template <SupportedFloat T, bool R2C>
+GpuFft<T, R2C>::GpuFft(const GpuContext& ctx, const PlanLayout& layout, const LocalStickData& local,
+                       const GpuExchangeLayout* exchange)
+    : impl_(std::make_unique<Impl>(ctx, layout, local, exchange)) {}
+
+template <SupportedFloat T, bool R2C>
+GpuFft<T, R2C>::~GpuFft() = default;
+
+template <SupportedFloat T, bool R2C>
+std::size_t GpuFft<T, R2C>::backward_work_size() const noexcept {
+  return impl_->backward_grid() + impl_->scratch_size;
+}
+
+template <SupportedFloat T, bool R2C>
+void GpuFft<T, R2C>::backward(const Complex* input, Space* output, Complex* work, bool scaled) {
+  const Impl& m = *impl_;
+  const auto& pass = m.bwd.pass;
+  Complex* grid = m.separate_spectrum ? work : reinterpret_cast<Complex*>(output);
+  Complex* scratch = work ? work + m.backward_grid() : nullptr;
+  m.run_pass(pass[2], input, grid, scratch, m.scale(scaled));
+  m.run_pass(pass[1], grid, grid, scratch, 1.0);
+  m.run_pass(pass[0], grid, output, scratch, 1.0);
+}
+
+template <SupportedFloat T, bool R2C>
+std::size_t GpuFft<T, R2C>::forward_work_size() const noexcept {
+  return impl_->forward_grid() + impl_->scratch_size;
+}
+
+template <SupportedFloat T, bool R2C>
+void GpuFft<T, R2C>::forward(const Space* input, Complex* output, Complex* work, bool scaled,
+                             const T* multiplier) {
+  const Impl& m = *impl_;
+  const auto& pass = m.fwd.pass;
+  Complex* grid = work;
+  Complex* scratch = work + m.forward_grid();
+  m.run_pass(pass[0], input, grid, scratch, 1.0, multiplier);
+  m.run_pass(pass[1], grid, grid, scratch, 1.0);
+  m.run_pass(pass[2], grid, output, scratch, m.scale(scaled));
+}
+
+template <SupportedFloat T, bool R2C>
+std::size_t GpuFft<T, R2C>::backward_z_work_size() const noexcept {
+  return impl_->scratch_size;
+}
+
+template <SupportedFloat T, bool R2C>
+void GpuFft<T, R2C>::backward_z(const Complex* input, Complex* freq_buf, Complex* work,
+                                bool scaled) {
+  const Impl& m = *impl_;
+  m.run_pass(m.bwd.pass[2], input, freq_buf, work, m.scale(scaled));
+}
+
+template <SupportedFloat T, bool R2C>
+std::size_t GpuFft<T, R2C>::backward_xy_work_size() const noexcept {
+  return backward_work_size();
+}
+
+template <SupportedFloat T, bool R2C>
+void GpuFft<T, R2C>::backward_xy(const Complex* space_buf, Space* output, Complex* work) {
+  const Impl& m = *impl_;
+  const auto& pass = m.bwd.pass;
+  Complex* grid = m.separate_spectrum ? work : reinterpret_cast<Complex*>(output);
+  Complex* scratch = work ? work + m.backward_grid() : nullptr;
+  m.run_pass(pass[1], space_buf, grid, scratch, 1.0);
+  m.run_pass(pass[0], grid, output, scratch, 1.0);
+}
+
+template <SupportedFloat T, bool R2C>
+std::size_t GpuFft<T, R2C>::forward_xy_work_size() const noexcept {
+  return forward_work_size();
+}
+
+template <SupportedFloat T, bool R2C>
+void GpuFft<T, R2C>::forward_xy(const Space* input, Complex* space_buf, Complex* work,
+                                const T* multiplier) {
+  const Impl& m = *impl_;
+  const auto& pass = m.fwd.pass;
+  Complex* grid = work;
+  Complex* scratch = work + m.forward_grid();
+  m.run_pass(pass[0], input, grid, scratch, 1.0, multiplier);
+  m.run_pass(pass[1], grid, space_buf, scratch, 1.0);
+}
+
+template <SupportedFloat T, bool R2C>
+std::size_t GpuFft<T, R2C>::forward_z_work_size() const noexcept {
+  return impl_->scratch_size;
+}
+
+template <SupportedFloat T, bool R2C>
+void GpuFft<T, R2C>::forward_z(const Complex* freq_buf, Complex* output, Complex* work,
+                               bool scaled) {
+  const Impl& m = *impl_;
+  m.run_pass(m.fwd.pass[2], freq_buf, output, work, m.scale(scaled));
+}
+
+template class GpuFft<float, false>;
+template class GpuFft<double, false>;
+template class GpuFft<float, true>;
+template class GpuFft<double, true>;
+
+}  // namespace spfft::detail

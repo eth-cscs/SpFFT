@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+@PACKAGE_INIT@
+
+set(SPFFT_MPI @SPFFT_MPI@)
+set(SPFFT_OMP @SPFFT_OMP@)
+set(SPFFT_GPU @SPFFT_GPU@)
+set(SPFFT_CUDA @SPFFT_CUDA@)
+set(SPFFT_ROCM @SPFFT_ROCM@)
+set(SPFFT_GPU_DIRECT @SPFFT_GPU_DIRECT@)
+set(SPFFT_MULTI_ARCH @SPFFT_MULTI_ARCH@)
+set(SPFFT_FORTRAN @SPFFT_FORTRAN@)
+set(SPFFT_STATIC @SPFFT_IS_STATIC@)
+
+# Component availability for find_package(SpFFT COMPONENTS ...). CMake requires the exact package name
+# as prefix here.
+set(SpFFT_MPI_FOUND @SPFFT_MPI@)
+set(SpFFT_OMP_FOUND @SPFFT_OMP@)
+set(SpFFT_GPU_FOUND @SPFFT_GPU@)
+set(SpFFT_CUDA_FOUND @SPFFT_CUDA@)
+set(SpFFT_ROCM_FOUND @SPFFT_ROCM@)
+set(SpFFT_FORTRAN_FOUND @SPFFT_FORTRAN@)
+
+include(CMakeFindDependencyMacro)
+
+# The targets refer to MPI::MPI_CXX and OpenMP::OpenMP_CXX. SpFFT uses only the C API of MPI, so
+# a consumer that enables C but not C++ gets them as aliases of MPI::MPI_C and OpenMP::OpenMP_C
+# (the C++ components need a C++ compiler), and a Fortran-only consumer as aliases of the Fortran
+# components.
+get_property(_spfft_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+if("CXX" IN_LIST _spfft_languages)
+  set(_spfft_language CXX)
+elseif("C" IN_LIST _spfft_languages OR NOT "Fortran" IN_LIST _spfft_languages)
+  set(_spfft_language C)
+else()
+  set(_spfft_language Fortran)
+endif()
+unset(_spfft_languages)
+
+macro(_spfft_cxx_alias package component)
+  if(NOT _spfft_language STREQUAL "CXX" AND NOT TARGET ${package}::${component}_CXX
+     AND TARGET ${package}::${component}_${_spfft_language})
+    add_library(${package}::${component}_CXX INTERFACE IMPORTED)
+    set_target_properties(${package}::${component}_CXX PROPERTIES
+      INTERFACE_LINK_LIBRARIES ${package}::${component}_${_spfft_language})
+  endif()
+endmacro()
+
+# SpFFT::mpi carries MPI as a public usage requirement (its headers include <mpi.h>), and static
+# builds link MPI privately.
+if(SPFFT_MPI)
+  find_dependency(MPI COMPONENTS ${_spfft_language})
+  _spfft_cxx_alias(MPI MPI)
+endif()
+
+# Private dependencies are only required transitively when linking a static library.
+if(SPFFT_STATIC)
+  if(@SPFFT_EXTERNAL_HIGHWAY@)
+    find_dependency(hwy CONFIG)
+  endif()
+
+  if(SPFFT_OMP)
+    find_dependency(OpenMP COMPONENTS ${_spfft_language})
+    _spfft_cxx_alias(OpenMP OpenMP)
+  endif()
+
+  if(SPFFT_CUDA)
+    find_dependency(CUDAToolkit 12.8)
+  elseif(SPFFT_ROCM)
+    find_dependency(hip CONFIG)
+    find_dependency(hiprtc CONFIG)
+  endif()
+endif()
+
+unset(_spfft_language)
+
+include("${CMAKE_CURRENT_LIST_DIR}/SpFFTTargets.cmake")
+
+check_required_components(SpFFT)

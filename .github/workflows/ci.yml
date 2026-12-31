@@ -1,138 +1,312 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [develop, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a branch or pull request cancels its runs still in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  #########################
-  # Build and test with GCC
-  #########################
-  CPU:
-    # The type of runner that the job will run on
-    runs-on: ubuntu-22.04
+  ##############################
+  # CPU: build, test and install
+  ##############################
+  cpu:
+    name: CPU ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        build_type: [release, debug]
-        compiler: [g++]
-        use_omp: [true]
-        use_mpi: [true, false]
-        use_float: [true]
         include:
-          - build_type: debug
-            compiler: clang++
-            use_omp: false
-            use_mpi: true
-            use_float: false
+          - name: GCC Debug
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Debug
+            shared: ON
+            mpi: ON
+            omp: ON
+            fortran: ON
+          - name: GCC Release static
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: OFF
+            mpi: ON
+            omp: ON
+            fortran: ON
+          - name: GCC Release without MPI and OpenMP
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: ON
+            mpi: OFF
+            omp: OFF
+            fortran: ON
+          - name: GCC Release single architecture (x86-64-v3)
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: ON
+            mpi: ON
+            omp: ON
+            cmake_args: -DSPFFT_MULTI_ARCH=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3
+          - name: Clang Release
+            os: ubuntu-24.04
+            compiler: clang
+            build_type: Release
+            shared: ON
+            mpi: ON
+            omp: ON
+          - name: GCC Release arm64
+            os: ubuntu-24.04-arm
+            compiler: gcc
+            build_type: Release
+            shared: ON
+            mpi: ON
+            omp: ON
+            fortran: ON
+          # GitHub is out of capacity for macOS runners - December 2026
+          # - name: AppleClang Release macOS arm64
+          #   os: macos-latest
+          #   compiler: appleclang
+          #   build_type: Release
+          #   shared: ON
+          #   mpi: ON
+          #   # AppleClang has no OpenMP.
+          #   omp: OFF
 
     env:
-      USE_OMP: ${{ matrix.use_omp }}
-      USE_MPI: ${{ matrix.use_mpi }}
-      USE_FLOAT: ${{ matrix.use_float }}
-      BUILD_TYPE: ${{ matrix.build_type }}
-      COMPILER: ${{ matrix.compiler }}
+      # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores.
+      OMP_NUM_THREADS: 2
+      # Open MPI: single-copy shared memory transfers (CMA) can be blocked on CI machines.
+      OMPI_MCA_btl_vader_single_copy_mechanism: none
 
     steps:
-    # Checks-out your repository under $GITHUB_WORKSPACE
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          packages="ninja-build"
+          if [ "${{ matrix.mpi }}" = ON ]; then packages="$packages libopenmpi-dev openmpi-bin"; fi
+          if [ "${{ matrix.compiler }}" = clang ]; then
+            packages="$packages clang"
+            if [ "${{ matrix.omp }}" = ON ]; then packages="$packages libomp-dev"; fi
+          fi
+          if [ "${{ matrix.fortran }}" = ON ]; then packages="$packages gfortran"; fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $packages
 
-    - name: Print build config
-      run: |
-        echo "Compiler: ${COMPILER}, Build type: ${BUILD_TYPE}, OpenMP: ${USE_OMP}, MPI: ${USE_MPI}, FLOAT: ${USE_FLOAT}"
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          packages="ninja"
+          if [ "${{ matrix.mpi }}" = ON ]; then packages="$packages open-mpi"; fi
+          brew install $packages
+          # Open MPI fails to create its session directory under the long default TMPDIR.
+          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
 
-    - name: Install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y libfftw3-dev make g++ clang wget git make cmake
+      - name: Select compiler
+        run: |
+          case "${{ matrix.compiler }}" in
+            gcc) echo "CC=gcc" >> "$GITHUB_ENV"; echo "CXX=g++" >> "$GITHUB_ENV" ;;
+            clang|appleclang) echo "CC=clang" >> "$GITHUB_ENV"; echo "CXX=clang++" >> "$GITHUB_ENV" ;;
+          esac
+          if [ "${{ runner.os }}" = macOS ]; then
+            echo "NPROC=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
+          else
+            echo "NPROC=$(nproc)" >> "$GITHUB_ENV"
+          fi
 
-    - name: Install MPI
-      if: ${{ matrix.use_mpi }}
-      run: |
-        sudo apt-get install -y mpi-default-dev
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+          -DSPFFT_MPI=${{ matrix.mpi }}
+          -DSPFFT_OMP=${{ matrix.omp }}
+          -DSPFFT_FORTRAN=${{ matrix.fortran || 'OFF' }}
+          -DSPFFT_BUILD_TESTS=ON
+          -DSPFFT_BUILD_EXAMPLES=ON
+          -DSPFFT_BUILD_BENCHMARKS=ON
+          ${{ matrix.cmake_args }}
 
-    - name: Build and install
-      run: |
-        mkdir -p build
-        cd build
-        mkdir -p install_dir
-        export INSTALL_DIR=$(pwd)/install_dir
-        CXX=${COMPILER} cmake .. -DSPFFT_BUILD_TESTS=OFF -DSPFFT_OMP=${USE_OMP} -DSPFFT_MPI=${USE_MPI} -DSPFFT_SINGLE_PRECISION=${USE_FLOAT} -DCMAKE_BUILD_TYPE=${BUILD_TYPE} -DCMAKE_INSTALL_PREFIX=${INSTALL_DIR}
-        make -j2
-        make VERBOSE=1 install
-        test -f ${INSTALL_DIR}/lib/libspfft.so
-        test -f ${INSTALL_DIR}/include/spfft/spfft.hpp
-        test -f ${INSTALL_DIR}/include/spfft/spfft.h
+      - name: Build
+        run: cmake --build build --parallel "$NPROC"
 
-    - name: Build tests
-      run: |
-        cd ${GITHUB_WORKSPACE}
-        rm -rf build
-        mkdir -p build
-        cd build
-        CXX=${COMPILER} cmake .. -DSPFFT_BUILD_TESTS=ON -DSPFFT_OMP=${USE_OMP} -DSPFFT_MPI=${USE_MPI} -DSPFFT_SINGLE_PRECISION=${USE_FLOAT} -DCMAKE_BUILD_TYPE=${BUILD_TYPE} -DCMAKE_CXX_FLAGS="-Wno-error=maybe-uninitialized"
-        make -j2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel "$NPROC" --timeout 900
 
-    - name: Run tests
-      env:
-        OMPI_MCA_btl_vader_single_copy_mechanism: none
-      run: ${GITHUB_WORKSPACE}/build/tests/run_local_tests
+      - name: Install
+        run: cmake --install build
 
-    - name: Run tests with MPI
-      if: ${{ matrix.use_mpi }}
-      env:
-        OMPI_MCA_btl_vader_single_copy_mechanism: none
-      run: mpirun -n 2 ${GITHUB_WORKSPACE}/build/tests/run_mpi_tests
+      - name: Build and run examples against the installed package
+        run: |
+          cmake -S .github/ci/consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer --parallel "$NPROC"
+          ./build-consumer/c2c_local
+          ./build-consumer/c_api
 
+      - name: Build and run Fortran examples against the installed package
+        if: matrix.fortran == 'ON'
+        run: |
+          # Linking a static SpFFT needs the C++ runtime.
+          cmake -S .github/ci/consumer_fortran -B build-consumer-fortran -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DENABLE_CXX=${{ matrix.shared == 'OFF' && 'ON' || 'OFF' }} \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer-fortran --parallel "$NPROC"
+          ./build-consumer-fortran/fortran_c2c_local
 
-  #################
-  # Build with CUDA
-  #################
-  CUDA:
-    runs-on: ubuntu-22.04
-    container: nvidia/cuda:11.0.3-devel-ubuntu20.04
+  ##################################################
+  # CUDA: build only (hosted runners have no GPU)
+  ##################################################
+  cuda:
+    name: CUDA ${{ matrix.cuda }}
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported CUDA version (12.8; 12.8.0 has no image) and the latest.
+        cuda: ["12.8.1", "13.4.3"]
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
 
     steps:
-    # Checks-out your repository under $GITHUB_WORKSPACE
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Install dependencies
-      run: |
-        apt-get update
-        DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC apt-get install -y libfftw3-dev make g++ mpi-default-dev wget git make
-        cd ${HOME} && wget https://github.com/Kitware/CMake/releases/download/v3.18.0/cmake-3.18.0-Linux-x86_64.tar.gz && tar -xzvf cmake-3.18.0-Linux-x86_64.tar.gz
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cmake g++ gfortran ninja-build libopenmpi-dev openmpi-bin
 
-    - name: Build
-      run: |
-        cd ${GITHUB_WORKSPACE}
-        mkdir -p build
-        cd build
-        ${HOME}/cmake-3.18.0-Linux-x86_64/bin/cmake .. -DSPFFT_BUILD_TESTS=ON -DSPFFT_GPU_BACKEND=CUDA -DSPFFT_OMP=OFF
-        make -j2
+      # The container has no GPU driver. libspfft links the driver stub (file libcuda.so, SONAME
+      # libcuda.so.1), so linking executables against libspfft needs a libcuda.so.1 for the linker
+      # to resolve. -rpath-link points it there without embedding the path; nothing is run.
+      - name: Provide the CUDA driver stub as libcuda.so.1
+        run: |
+          mkdir -p /opt/cuda-stubs
+          ln -s /usr/local/cuda/lib64/stubs/libcuda.so /opt/cuda-stubs/libcuda.so.1
+          echo "STUB_LINKER_FLAGS=-Wl,-rpath-link,/opt/cuda-stubs" >> "$GITHUB_ENV"
 
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DCMAKE_EXE_LINKER_FLAGS="$STUB_LINKER_FLAGS"
+          -DSPFFT_GPU_BACKEND=CUDA
+          -DCMAKE_CUDA_ARCHITECTURES="80;90"
+          -DSPFFT_FORTRAN=ON
+          -DSPFFT_BUILD_TESTS=ON
+          -DSPFFT_BUILD_EXAMPLES=ON
+          -DSPFFT_BUILD_BENCHMARKS=ON
 
-  #################
-  # Build with ROCm
-  #################
-  ROCM:
-    runs-on: ubuntu-22.04
-    container: rocm/dev-ubuntu-22.04:5.3-complete
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Build examples against the installed package
+        run: |
+          cmake -S .github/ci/consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install" \
+            -DCMAKE_EXE_LINKER_FLAGS="$STUB_LINKER_FLAGS"
+          cmake --build build-consumer --parallel "$(nproc)"
+
+  ##################################################
+  # ROCm: build only (hosted runners have no GPU)
+  ##################################################
+  rocm:
+    name: ROCm ${{ matrix.rocm }}
+    runs-on: ubuntu-24.04
+    # The base image has HIP, hipRTC and the ROCm compiler (rocm-dev); "-complete" adds the
+    # math libraries, which SpFFT does not use.
+    container: rocm/dev-ubuntu-24.04:${{ matrix.rocm }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        rocm: ["6.4.4", "7.2.4"]
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CMAKE_PREFIX_PATH: /opt/rocm
 
     steps:
-    # Checks-out your repository under $GITHUB_WORKSPACE
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Install dependencies
-      run: |
-        apt-get update
-        DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC apt-get install -y libfftw3-dev make g++ mpi-default-dev wget git make
-        cd ${HOME} && wget https://github.com/Kitware/CMake/releases/download/v3.21.0/cmake-3.21.0-linux-x86_64.tar.gz && tar -xzvf cmake-3.21.0-linux-x86_64.tar.gz
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build libopenmpi-dev openmpi-bin
 
-    - name: Build
-      run: |
-        cd ${GITHUB_WORKSPACE}
-        mkdir -p build
-        cd build
-        ${HOME}/cmake-3.21.0-linux-x86_64/bin/cmake .. -DSPFFT_BUILD_TESTS=ON -DSPFFT_GPU_BACKEND=ROCM -DCMAKE_PREFIX_PATH=/opt/rocm
-        make -j2
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
+          -DSPFFT_GPU_BACKEND=ROCM
+          -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++
+          -DCMAKE_HIP_ARCHITECTURES="gfx90a;gfx942"
+          -DSPFFT_BUILD_TESTS=ON
+          -DSPFFT_BUILD_EXAMPLES=ON
+          -DSPFFT_BUILD_BENCHMARKS=ON
 
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
 
+      - name: Install
+        run: cmake --install build
+
+      - name: Build examples against the installed package
+        run: |
+          cmake -S .github/ci/consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install;/opt/rocm"
+          cmake --build build-consumer --parallel "$(nproc)"
+
+  ##################################################
+  # Documentation: warnings are errors
+  ##################################################
+  docs:
+    name: Documentation
+    runs-on: ubuntu-24.04
+    # Same OS as in .readthedocs.yaml, for the same Doxygen version.
+    container: ubuntu:26.04
+    timeout-minutes: 15
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates doxygen python3 python3-venv
+          python3 -m venv .venv
+          .venv/bin/pip install -r docs/requirements.txt
+
+      - name: Build
+        run: .venv/bin/sphinx-build -b html -W --keep-going docs docs/_build/html

@@ -1,0 +1,424 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="900" height="376" viewBox="0 0 900 376" font-family="Helvetica, Arial, sans-serif" text-anchor="middle" fill="#182e45">
+<title>Distributed 3D FFT</title>
+<desc>Each color represents one MPI rank. Each z-column belongs to one rank, which can own columns anywhere in the x-y plane. The backward transform maps sparse frequency columns to dense spatial slabs. The forward transform reverses this mapping.</desc>
+<rect width="900" height="376" rx="14" fill="#f7f9fc"/>
+<defs>
+<g id="column" stroke="white" stroke-width=".7" stroke-linejoin="round">
+  <path d="M-14 -6 0 0 0 20 -14 14Z M0 0 14 -6 14 14 0 20Z M-14 -6 0 -12 14 -6 0 0Z"/>
+  <path d="M0 0 14 -6 14 14 0 20Z" fill="black" opacity=".18"/>
+  <path d="M-14 -6 0 -12 14 -6 0 0Z" fill="white" opacity=".24"/>
+</g>
+<path id="arrow" d="M-83 0H83 M73 -8 83 0 73 8" fill="none" stroke="#405870" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+</defs>
+<g font-size="22" font-weight="bold">
+  <text x="174" y="35">Sparse frequencies</text>
+  <text x="726" y="35">Dense spatial grid</text>
+</g>
+<g font-size="17" fill="#465e76">
+  <text x="174" y="58">z-columns</text>
+  <text x="726" y="58">z-slabs</text>
+  <text x="450" y="148">Backward</text>
+  <use xlink:href="#arrow" transform="translate(450 165)"/>
+  <use xlink:href="#arrow" transform="translate(450 230) rotate(180)"/>
+  <text x="450" y="259">Forward</text>
+</g>
+<text x="450" y="206" font-size="24" font-weight="bold">3D FFT</text>
+<g transform="translate(174 75)" stroke="#aabfd3" stroke-linejoin="round" fill="none">
+  <path d="M0 0V180L-126 234M0 180L126 234" stroke-dasharray="4 4"/>
+  <path d="M0 180 126 234 0 288 -126 234Z" fill="#dae6f3" fill-opacity=".5"/>
+  <path d="M0 0 126 54V234L0 288 -126 234V54Z"/>
+</g>
+<g transform="translate(160 105)" fill="#54A24B">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(188 105)" fill="#F58518">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(118 111)" fill="#54A24B">
+  <use xlink:href="#column" y="80"/>
+</g>
+<g transform="translate(146 111)" fill="#4C78A8">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(174 111)" fill="#F58518">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(202 111)" fill="#4C78A8">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(230 111)" fill="#4C78A8">
+  <use xlink:href="#column" y="80"/>
+</g>
+<g transform="translate(132 117)" fill="#F58518">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(160 117)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(188 117)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(216 117)" fill="#54A24B">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(118 123)" fill="#54A24B">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(146 123)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(174 123)" fill="#4C78A8">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(202 123)" fill="#4C78A8">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(230 123)" fill="#54A24B">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(104 129)" fill="#F58518">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(132 129)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(160 129)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(188 129)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(216 129)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(244 129)" fill="#4C78A8">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(118 135)" fill="#4C78A8">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(146 135)" fill="#4C78A8">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(174 135)" fill="#4C78A8">
+  <use xlink:href="#column" y="160"/>
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+  <use xlink:href="#column" y="0"/>
+</g>
+<g transform="translate(202 135)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(230 135)" fill="#F58518">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(104 141)" fill="#54A24B">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(132 141)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(160 141)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(188 141)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(216 141)" fill="#4C78A8">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(244 141)" fill="#4C78A8">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(118 147)" fill="#F58518">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(146 147)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(174 147)" fill="#54A24B">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(202 147)" fill="#4C78A8">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(230 147)" fill="#54A24B">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(132 153)" fill="#4C78A8">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(160 153)" fill="#4C78A8">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(188 153)" fill="#F58518">
+  <use xlink:href="#column" y="140"/>
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+  <use xlink:href="#column" y="20"/>
+</g>
+<g transform="translate(216 153)" fill="#F58518">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(118 159)" fill="#54A24B">
+  <use xlink:href="#column" y="80"/>
+</g>
+<g transform="translate(146 159)" fill="#4C78A8">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(174 159)" fill="#F58518">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(202 159)" fill="#54A24B">
+  <use xlink:href="#column" y="120"/>
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+  <use xlink:href="#column" y="40"/>
+</g>
+<g transform="translate(230 159)" fill="#F58518">
+  <use xlink:href="#column" y="80"/>
+</g>
+<g transform="translate(160 165)" fill="#54A24B">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<g transform="translate(188 165)" fill="#4C78A8">
+  <use xlink:href="#column" y="100"/>
+  <use xlink:href="#column" y="80"/>
+  <use xlink:href="#column" y="60"/>
+</g>
+<path d="M48 129 174 183 300 129 M174 183V363" fill="none" stroke="#859eb8" stroke-dasharray="4 4"/>
+<g transform="translate(726 75)">
+  <path fill="#4C78A8" d="M-126 174l126 54 126 -54v60l-126 54 -126 -54Z"/>
+  <path fill="#F58518" d="M-126 114l126 54 126 -54v60l-126 54 -126 -54Z"/>
+  <path fill="#54A24B" d="M-126 54l126 54 126 -54v60l-126 54 -126 -54Z"/>
+  <path fill="black" opacity=".18" d="M0 108 126 54V234L0 288Z"/>
+  <path fill="#54A24B" d="M0 0 126 54 0 108 -126 54Z"/>
+  <path fill="white" opacity=".24" d="M0 0 126 54 0 108 -126 54Z"/>
+  <g fill="none" stroke="white" stroke-opacity=".45" stroke-width=".8">
+    <path d="M-126 54l126 54v180 M126 54l-126 54v180"/>
+    <path d="M-126 54l126 54 126 -54" stroke-width="2"/>
+    <path d="M-112 48l126 54v180 M112 48l-126 54v180"/>
+    <path d="M-126 74l126 54 126 -54" stroke-width="0.8"/>
+    <path d="M-98 42l126 54v180 M98 42l-126 54v180"/>
+    <path d="M-126 94l126 54 126 -54" stroke-width="0.8"/>
+    <path d="M-84 36l126 54v180 M84 36l-126 54v180"/>
+    <path d="M-126 114l126 54 126 -54" stroke-width="2"/>
+    <path d="M-70 30l126 54v180 M70 30l-126 54v180"/>
+    <path d="M-126 134l126 54 126 -54" stroke-width="0.8"/>
+    <path d="M-56 24l126 54v180 M56 24l-126 54v180"/>
+    <path d="M-126 154l126 54 126 -54" stroke-width="0.8"/>
+    <path d="M-42 18l126 54v180 M42 18l-126 54v180"/>
+    <path d="M-126 174l126 54 126 -54" stroke-width="2"/>
+    <path d="M-28 12l126 54v180 M28 12l-126 54v180"/>
+    <path d="M-126 194l126 54 126 -54" stroke-width="0.8"/>
+    <path d="M-14 6l126 54v180 M14 6l-126 54v180"/>
+    <path d="M-126 214l126 54 126 -54" stroke-width="0.8"/>
+    <path d="M0 0l126 54v180 M0 0l-126 54v180"/>
+    <path d="M-126 234l126 54 126 -54" stroke-width="2"/>
+  </g>
+</g>
+<text x="450" y="311" font-weight="bold" font-size="16">MPI rank</text>
+<rect x="363" y="326" width="18" height="18" rx="4" fill="#4C78A8"/>
+<text x="396" y="342" font-size="18">0</text>
+<rect x="429" y="326" width="18" height="18" rx="4" fill="#F58518"/>
+<text x="462" y="342" font-size="18">1</text>
+<rect x="495" y="326" width="18" height="18" rx="4" fill="#54A24B"/>
+<text x="528" y="342" font-size="18">2</text>
+</svg>

@@ -248,7 +248,9 @@ targets. A `pkg-config` file (`spfft.pc`) is installed as well.
 | `<spfft/spfft.hpp>` | C++ API: plans, options, allocator, exceptions. Never includes MPI or GPU headers. |
 | `<spfft/mpi.hpp>` | Communicator creation from an `MPI_Comm` (MPI builds only). |
 | `<spfft/gpu.hpp>` | Query of the GPU backend, CUDA or ROCm (GPU builds only). |
-| `<spfft/spfft.h>`, `<spfft/spfft_mpi.h>`, `<spfft/spfft_gpu.h>` | The C API equivalents. |
+| `<spfft/spfft.h>` | C API: plans, options, allocator, errors. |
+| `<spfft/spfft_mpi.h>` | C API for communicators (MPI builds only). |
+| `<spfft/spfft_gpu.h>` | C API for GPU options, plan queries and backend (GPU builds only). |
 
 The Fortran modules are `spfft`, `spfft_mpi` and `spfft_gpu`.
 

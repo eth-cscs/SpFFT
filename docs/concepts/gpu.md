@@ -130,6 +130,6 @@ does not wait for the transform to finish. A custom allocator can provide the me
 
 ## C API
 
-The same options are available in C from `<spfft/spfft_gpu.h>`:
-`spfft_gpu_options_set_device_id()`, `spfft_gpu_options_set_stream()`,
+The same options and plan queries are available in C from `<spfft/spfft_gpu.h>` (only installed in
+builds with GPU support): `spfft_gpu_options_set_device_id()`, `spfft_gpu_options_set_stream()`,
 `spfft_gpu_options_set_gpu_direct()` and the matching getters.

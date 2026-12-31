@@ -129,7 +129,7 @@ is harmless, as only an empty object is finalized, but it is an error with `-Wer
 | `<spfft/gpu.hpp>` | Query of the GPU backend (CUDA or ROCm). Only installed in builds with GPU support. |
 | `<spfft/spfft.h>` | C API. |
 | `<spfft/spfft_mpi.h>` | C API for communicators. Only installed in builds with MPI. |
-| `<spfft/spfft_gpu.h>` | C API for GPU options. Only installed in builds with GPU support. |
+| `<spfft/spfft_gpu.h>` | C API for GPU options, plan queries and backend. Only installed in builds with GPU support. |
 
 Including a feature header from a build without that feature fails at compile time. Code that
 should work with any build can check the features at runtime with `spfft::has_mpi()`,

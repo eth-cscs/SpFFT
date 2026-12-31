@@ -315,8 +315,6 @@ public:
   [[nodiscard]] std::optional<bool> gpu_direct() const noexcept;
 
 private:
-  friend struct detail::Access;
-
   struct SPFFT_NO_EXPORT Impl;
   std::unique_ptr<Impl> impl_;
 };

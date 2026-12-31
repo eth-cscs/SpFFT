@@ -8,7 +8,6 @@
 
 #ifdef SPFFT_GPU
 #include <spfft/spfft_gpu.h>
-#include <spfft/gpu.hpp>
 #if defined(SPFFT_CUDA)
 #include <cuda_runtime.h>
 #define MPI_TEST_GPU_PREFIX(val) cuda##val

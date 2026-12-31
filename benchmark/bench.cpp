@@ -7,7 +7,6 @@
 #include <spfft/mpi.hpp>
 #endif
 #ifdef SPFFT_BENCH_GPU
-#include <spfft/gpu.hpp>
 #include "multiply.hpp"
 #include "tuning.hpp"
 #endif

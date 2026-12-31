@@ -4,10 +4,6 @@
 
 #include <spfft/spfft.hpp>
 
-#ifdef SPFFT_GPU
-#include <spfft/gpu.hpp>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cmath>

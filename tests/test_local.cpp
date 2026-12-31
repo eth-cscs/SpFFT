@@ -1207,6 +1207,53 @@ TEST(OptionsAndErrors, OptionsCopyMoveAssignmentAndAllocatorReset) {
   EXPECT_EQ(c.num_threads(), std::optional<spfft::IntType>(3));
 }
 
+// The GPU options and plan queries exist in every build and are ignored by host plans.
+TEST(OptionsAndErrors, GpuOptionsWithHostPlans) {
+  static_assert(spfft::StreamHandle<void*>);
+  static_assert(!spfft::StreamHandle<void**>);
+  static_assert(!spfft::StreamHandle<const void*>);
+  static_assert(!spfft::StreamHandle<int*>);
+
+  spfft::Options opts;
+  EXPECT_FALSE(opts.gpu_device_id().has_value());
+  EXPECT_FALSE(opts.gpu_stream().has_value());
+  EXPECT_FALSE(opts.gpu_direct().has_value());
+  EXPECT_THROW(opts.set_gpu_device_id(-1), spfft::InputError);
+  EXPECT_FALSE(opts.gpu_device_id().has_value());
+
+  // Not a valid stream, but only host plans are created with it.
+  int dummy = 0;
+  void* const stream = &dummy;
+  opts.set_processing_unit(spfft::ProcessingUnit::Host)
+      .set_gpu_device_id(3)
+      .set_gpu_stream(stream)
+      .set_gpu_direct(false);
+  const spfft::Options copy = opts;
+  EXPECT_EQ(copy.gpu_device_id(), std::optional<spfft::IntType>(3));
+  EXPECT_EQ(copy.gpu_stream(), std::optional<void*>(stream));
+  EXPECT_EQ(copy.gpu_direct(), std::optional<bool>(false));
+
+  const std::vector<spfft::IntType> idx = {0, 0, 0, 1, 1, 1};
+  const auto expect_host_plan = [](const auto& plan) {
+    EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::Host);
+    EXPECT_FALSE(plan.gpu_device_id().has_value());
+    EXPECT_FALSE(plan.gpu_stream().has_value());
+    EXPECT_FALSE(plan.gpu_direct().has_value());
+  };
+  expect_host_plan(spfft::Plan3DSparseC2C<float>(1, 4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseR2C<float>(1, 4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseR2C<double>(1, 4, 4, 4, idx, opts));
+
+  // The default stream is a set value, distinct from no stream.
+  opts.set_gpu_stream(nullptr);
+  EXPECT_EQ(opts.gpu_stream(), std::optional<void*>(nullptr));
+  opts.clear_gpu_device_id().clear_gpu_stream().clear_gpu_direct();
+  EXPECT_FALSE(opts.gpu_device_id().has_value());
+  EXPECT_FALSE(opts.gpu_stream().has_value());
+  EXPECT_FALSE(opts.gpu_direct().has_value());
+}
+
 TEST(OptionsAndErrors, PlanKeepsAllocatorAlive) {
   std::weak_ptr<TrackingAllocator> weak;
   {

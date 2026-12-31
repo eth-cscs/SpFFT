@@ -1,5 +1,8 @@
 # SpFFT
 
+[![CI](https://github.com/eth-cscs/SpFFT/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/eth-cscs/SpFFT/actions/workflows/ci.yml?query=branch%3Adevelop)
+[![conda-forge](https://img.shields.io/conda/vn/conda-forge/spfft.svg?style=flat)](https://anaconda.org/conda-forge/spfft)
+[![Documentation](https://readthedocs.org/projects/spfft/badge/?version=latest)](https://spfft.readthedocs.io/en/latest/)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 
 SpFFT is a library for 3D Fast Fourier Transforms between a **sparse set of frequencies** and a
@@ -277,9 +280,11 @@ The programs in [`examples/`](examples/) are compiled and run as tests:
 
 ## Documentation
 
-The documentation in [`docs/`](docs/) covers the transform definitions, index formats, data
-layout, real-to-complex transforms, MPI distribution, GPU streams, memory and errors, and has the
-full C++, C and Fortran API reference. See [`docs/README.md`](docs/README.md) to build it.
+The documentation is available at
+[spfft.readthedocs.io](https://spfft.readthedocs.io/en/latest/). It covers the transform
+definitions, index formats, data layout, real-to-complex transforms, MPI distribution, GPU streams,
+memory and errors, and has the full C++, C and Fortran API reference. The sources are in
+[`docs/`](docs/); see [`docs/README.md`](docs/README.md) to build it locally.
 
 ## Migrating from SpFFT 1.x
 

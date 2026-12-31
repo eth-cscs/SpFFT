@@ -36,6 +36,10 @@ if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
   # Let an installed libspfft find dependencies (MPI, GPU libraries, ...) outside system directories.
   set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 endif()
+if(NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
+  # Let a static libspfft be linked into shared libraries.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 include(CMakeDependentOption)
 

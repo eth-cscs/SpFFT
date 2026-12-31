@@ -94,6 +94,22 @@ SpFFT can also be added with `add_subdirectory()` or
 [FetchContent](https://cmake.org/cmake/help/latest/module/FetchContent.html), which provide the
 same targets.
 
+SpFFT is a shared library by default. To build only SpFFT as a static library, set
+`BUILD_SHARED_LIBS` in a [`block()`](https://cmake.org/cmake/help/latest/command/block.html) (CMake
+3.25 or newer) or a function:
+
+```cmake
+block()
+  set(BUILD_SHARED_LIBS OFF)
+  add_subdirectory(SpFFT)
+endblock()
+
+target_link_libraries(my_app PRIVATE SpFFT::spfft)
+```
+
+A static SpFFT can be linked into shared libraries, because it is compiled as position-independent
+code unless `CMAKE_POSITION_INDEPENDENT_CODE` is `OFF`.
+
 A `pkg-config` file (`spfft.pc`) is installed as well.
 
 ## Using SpFFT from Fortran

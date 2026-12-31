@@ -23,6 +23,10 @@ if(PROJECT_IS_TOP_LEVEL)
   if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
   endif()
+elseif(NOT DEFINED BUILD_SHARED_LIBS)
+  # Build a shared library by default as a subproject as well. A normal variable, so the default does
+  # not leak into the parent project.
+  set(BUILD_SHARED_LIBS ON)
 endif()
 
 # Directory-scoped defaults for all SpFFT targets. Normal variables, so they do not leak into a
@@ -349,7 +353,13 @@ if(SPFFT_FETCH_HIGHWAY)
       URL_HASH SHA256=e72241ac9524bb653ae52ced768b508045d4438726a303f10181a38f764a453c
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
+    # Highway asks for CMake 3.10 policies, with which its option() and mark_as_advanced() calls would
+    # put BUILD_SHARED_LIBS=OFF into the cache and change the library type on the next configure.
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    set(CMAKE_POLICY_DEFAULT_CMP0102 NEW)
     FetchContent_MakeAvailable(hwy)
+    unset(CMAKE_POLICY_DEFAULT_CMP0077)
+    unset(CMAKE_POLICY_DEFAULT_CMP0102)
     if(TARGET hwy)
       set_target_properties(hwy PROPERTIES COMPILE_WARNING_AS_ERROR OFF)
     endif()

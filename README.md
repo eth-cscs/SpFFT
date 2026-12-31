@@ -175,6 +175,7 @@ objects holding a communicator before `MPI_Finalize()`.
 - Optional:
   - MPI, for distributed plans
   - OpenMP, for multi-threaded host execution
+  - A Fortran 2008 compiler, for the Fortran interface
   - CUDA 12.8 or newer, or ROCm with HIP and hipRTC, for GPU execution. GPU builds need the
     NVRTC (or hipRTC) library at runtime.
 
@@ -222,11 +223,12 @@ ctest --preset default
 To build offline without downloading dependencies, pass `-DSPFFT_FETCH_DEPS=OFF` and point CMake
 at installed packages via `CMAKE_PREFIX_PATH`, `hwy_ROOT`, or `GTest_ROOT`.
 
-For CUDA, SpFFT defaults to `CMAKE_CUDA_ARCHITECTURES=native`, targeting the GPUs visible
-during configuration. When building without a GPU or targeting other machines, set the target
-architectures explicitly, for example `-DCMAKE_CUDA_ARCHITECTURES="80;90"`. Each additional
-architecture increases build time and library size because common FFT lengths are compiled
-ahead of time. Other lengths are compiled with NVRTC at plan creation.
+For CUDA (and ROCm on CMake 3.28 or newer), SpFFT defaults to targeting the GPUs visible
+during configuration (`CMAKE_CUDA_ARCHITECTURES=native` / `CMAKE_HIP_ARCHITECTURES=native`).
+When building without a GPU or targeting other machines, set the target architectures explicitly,
+for example `-DCMAKE_CUDA_ARCHITECTURES="80;90"` or `-DCMAKE_HIP_ARCHITECTURES=gfx942`. Each
+additional architecture increases build time and library size because common FFT lengths are
+compiled ahead of time. Other lengths are compiled with NVRTC or hipRTC at plan creation.
 
 The GPU backend computes a transform in three passes of 1D FFTs along z, y and x, each fused with
 the scatter or gather of its pass: the z pass reads the sparse values and writes each stick into
@@ -243,7 +245,8 @@ target_link_libraries(my_app PRIVATE SpFFT::fortran)  # Fortran modules (SPFFT_F
 ```
 
 SpFFT can also be included with `add_subdirectory()` or `FetchContent`, which provide the same
-targets. A `pkg-config` file (`spfft.pc`) is installed as well.
+targets. `pkg-config` files (`spfft.pc`, and `spfft_fortran.pc` when `SPFFT_FORTRAN=ON`) are
+installed as well.
 
 ### Headers
 

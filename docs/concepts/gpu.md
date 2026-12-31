@@ -21,10 +21,11 @@ works unchanged with any build.
 
 ## Host and device pointers
 
-On a GPU, the `input` and `output` pointers of a transform may each point to host or device
-memory. SpFFT detects the location of each pointer and copies host data as needed. Device memory
-avoids these copies; pinned host memory makes them faster. Device memory must belong to the plan's
-device (or be managed memory): device memory of another GPU throws `spfft::InputError`.
+On a GPU, the buffer pointers of a transform (`input`, `output`, and `multiplier` in
+`backward_multiply_forward()`) may each point to host or device memory. SpFFT detects the location
+of each pointer and copies host data as needed. Device memory avoids these copies; pinned host
+memory makes them faster. Device memory must belong to the plan's device (or be managed memory):
+device memory of another GPU throws `spfft::InputError`.
 
 ## Streams and synchronization
 
@@ -45,8 +46,8 @@ spfft::Plan3DSparseC2C<double> plan(batch_size, dim_x, dim_y, dim_z, indices, op
 
 **No stream set (default).**
 : The plan uses its own stream, which first waits for work previously submitted to the default
-  stream. `backward()` and `forward()` return only after the transform has
-  finished.
+  stream. `backward()`, `forward()` and `backward_multiply_forward()` return only after the
+  transform has finished.
 
 **Stream set** (including `nullptr` for the default stream).
 : Work on device pointers is submitted to that stream and the call returns without waiting. Device
@@ -121,7 +122,8 @@ Stockham lengths in backward transforms.
 Plans allocate GPU scratch memory during each transform, and may allocate persistent buffers at
 plan creation. The default allocator serves device memory from a pool of `cudaMalloc` /
 `hipMalloc` blocks per device. Freed blocks are reused in stream order, without blocking the host,
-and are returned to the GPU runtime once no plan on the device exists. Unlike stream-ordered
+and are returned to the GPU runtime once no GPU plan on the device that uses the default allocator
+and has sticks exists. Unlike stream-ordered
 allocations (`cudaMallocAsync` / `hipMallocAsync`), these blocks can be shared through CUDA / HIP
 IPC, which GPU-aware MPI uses between processes on a node. Pinned host memory, used to stage MPI
 exchanges without GPU-direct, is pooled the same way, so releasing it at the end of a transform

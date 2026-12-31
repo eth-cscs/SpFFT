@@ -78,10 +78,10 @@ namespace spfft {
  *
  * ## GPU execution
  *
- * When executing on GPU, `input` and `output` pointers passed to `backward()` /
- * `forward()` may reside in either host or device memory (automatically detected by the
- * library). Device memory must be memory of the plan's device or managed memory; device memory of
- * another GPU throws @c InputError.
+ * When executing on GPU, buffer pointers passed to `backward()`, `forward()`, or
+ * `backward_multiply_forward()` may reside in either host or device memory (automatically detected
+ * by the library). Device memory must be memory of the plan's device or managed memory; device
+ * memory of another GPU throws @c InputError.
  * - If no stream is configured in `Options`, the library manages its own stream and
  * all transforms synchronize before returning.
  * - If a stream is explicitly configured (including `nullptr` for the default stream 0), execution
@@ -128,7 +128,7 @@ public:
    *                             support.
    * @throws MemoryAllocError    If internal buffer allocation fails.
    * @throws GPUError            If a GPU runtime error occurs.
-   * @throws GPUFFTError         If GPU FFT plan creation fails.
+   * @throws GPUFFTError         If runtime compilation of GPU FFT kernels fails.
    */
   Plan3DSparseC2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
                   std::span<const IntType> indices, const Options& opts);
@@ -166,7 +166,7 @@ public:
    * @throws MemoryAllocError    If internal buffer allocation fails.
    * @throws MPIError            If an MPI call fails.
    * @throws GPUError            If a GPU runtime error occurs.
-   * @throws GPUFFTError         If GPU FFT plan creation fails.
+   * @throws GPUFFTError         If runtime compilation of GPU FFT kernels fails.
    */
   Plan3DSparseC2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
                   IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
@@ -196,7 +196,6 @@ public:
    * @throws MemoryAllocError If scratch workspace allocation fails.
    * @throws MPIError         If an MPI call fails.
    * @throws GPUError         If a GPU runtime error occurs.
-   * @throws GPUFFTError      If GPU FFT execution fails.
    */
   void backward(const std::complex<T>* input, std::complex<T>* output,
                 ScalingType scaling = ScalingType::None);
@@ -217,7 +216,6 @@ public:
    * @throws MemoryAllocError If scratch workspace allocation fails.
    * @throws MPIError         If an MPI call fails.
    * @throws GPUError         If a GPU runtime error occurs.
-   * @throws GPUFFTError      If GPU FFT execution fails.
    */
   void forward(const std::complex<T>* input, std::complex<T>* output,
                ScalingType scaling = ScalingType::None);
@@ -237,7 +235,6 @@ public:
    * @throws MemoryAllocError If scratch allocation fails.
    * @throws MPIError If an MPI call fails.
    * @throws GPUError If a GPU runtime error occurs.
-   * @throws GPUFFTError If GPU FFT execution fails.
    */
   void backward_multiply_forward(const std::complex<T>* input, const T* multiplier,
                                  std::complex<T>* output, ScalingType scaling = ScalingType::None);

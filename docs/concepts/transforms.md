@@ -69,6 +69,24 @@ Both transforms take an optional `spfft::ScalingType`. `ScalingType::Full` scale
 $1 / (N_x N_y N_z)$; the default `ScalingType::None` leaves it unscaled. A round trip
 `backward()` followed by `forward(..., ScalingType::Full)` reproduces the input.
 
+## Applying a real field in space
+
+Both plan types provide `backward_multiply_forward(input, multiplier, output, scaling)`, which
+performs an unscaled backward transform, multiplies the dense grid pointwise by a real field, and
+executes a forward transform with `scaling`:
+
+```cpp
+std::vector<double> field(plan.dense_buffer_size() / plan.batch_size(), 1.0);
+std::vector<std::complex<double>> result(plan.sparse_buffer_size());
+plan.backward_multiply_forward(freq.data(), field.data(), result.data(), spfft::ScalingType::Full);
+```
+
+- `multiplier` holds one real value per local grid point (`dim_z_local() * dim_y() * dim_x()`
+  elements) in `[z][y][x]` order and is shared across all transforms in a batch.
+- The intermediate dense grid is managed by the plan. On the CPU, each worker processes one plane at
+  a time; on the GPU, the forward x pass applies the multiplication as it loads each sample.
+- `input`, `multiplier` and `output` must be disjoint. `scaling` applies once to the forward output.
+
 ## Batches
 
 The `batch_size` given at plan creation is the number of transforms executed together by every
@@ -90,7 +108,8 @@ See [GPU execution](gpu.md).
 
 ## Rules for executing transforms
 
-- Transforms are **out-of-place**: `input` and `output` must not overlap.
+- Transforms are **out-of-place**: `input` and `output` (and `multiplier` in
+  `backward_multiply_forward()`) must not overlap.
 - A pointer may be `nullptr` if its buffer size is 0, for example on a rank without local data.
 - Calls on the **same plan** must not run concurrently. Different plans may run concurrently on
   different threads. Distributed plans that run concurrently need separate communicators, and an
@@ -103,11 +122,15 @@ A plan reports everything needed to allocate and interpret buffers:
 
 | Function | Meaning |
 | --- | --- |
-| `dense_buffer_size()` | Elements in the dense buffer (complex for C2C, real for R2C). |
-| `sparse_buffer_size()` | Complex elements in the sparse buffer. |
+| `batch_size()` | Number of transforms executed in each batch. |
+| `dim_x()`, `dim_y()`, `dim_z()` | Global grid dimensions. |
+| `dim_z_local()`, `local_z_offset()` | This rank's z-slab of the dense grid. |
 | `num_local_elements()` | Sparse frequencies per transform on this rank. |
 | `num_global_elements()` | Sparse frequencies per transform on all ranks. |
-| `dim_z_local()`, `local_z_offset()` | This rank's z-slab of the dense grid. |
+| `dense_buffer_size()` | Elements in the dense buffer (complex for C2C, real for R2C). |
+| `sparse_buffer_size()` | Complex elements in the sparse buffer. |
 | `processing_unit()` | `Host` or `GPU` (resolved, never `Auto`). |
 | `num_threads()` | CPU threads used by the plan. |
 | `communicator()` | Communicator of a distributed plan, `std::nullopt` for local plans. |
+| `gpu_device_id()`, `gpu_stream()` | GPU device and stream of a GPU plan, `std::nullopt` for host plans. |
+| `gpu_direct()` | Whether a distributed GPU plan uses GPU-aware MPI, `std::nullopt` for host and local plans. |

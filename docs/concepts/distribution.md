@@ -32,8 +32,8 @@ and index set at plan creation:
 - A z-column split over several ranks throws `spfft::InputError` on all ranks.
 - `batch_size`, `dim_x`, `dim_y` and `dim_z` must be the same on all ranks. A mismatch throws
   `spfft::InputError`.
-- Plan creation, `backward()` and `forward()` are **collective**: every rank of the
-  communicator has to call them, in the same order.
+- Plan creation, `backward()`, `forward()` and `backward_multiply_forward()` are **collective**:
+  every rank of the communicator has to call them, in the same order.
 
 For load balance, give every rank about the same number of slices and about the same number of
 frequencies. Space-domain work scales with `dim_z_local`, frequency-domain work with the number

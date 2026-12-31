@@ -90,7 +90,8 @@ single, process-wide default allocator. This holds even when the plans are creat
 
 - **GPU and pinned memory** come from one pool per device, shared by all plans on that device.
   Memory released by one plan is reused by the others, in stream order (see [GPU execution](gpu.md)).
-  The pooled memory is returned to the GPU runtime once no plan on the device exists.
+  The pooled memory is returned to the GPU runtime once no GPU plan on the device that uses the
+  default allocator and has sticks exists.
 - **Host memory** comes from a process-wide pool shared by all host plans using the default
   allocator. Released scratch memory stays cached and is reused across transforms. The cache holds
   at most 64 blocks and about twice the peak scratch memory in use at a time (at least 1 MiB, and

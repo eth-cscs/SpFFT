@@ -73,7 +73,7 @@ use the defaults.
 | `processing_unit([ierr])` | Return the processing unit. |
 | `set_num_threads(num_threads [, ierr])`, `clear_num_threads([ierr])` | Number of CPU threads. |
 | `get_num_threads(num_threads, has_value [, ierr])` | Get the number of CPU threads. |
-| `set_allocator(allocate_fn, deallocate_fn [, user_data, ierr])`, `clear_allocator([ierr])` | [Custom allocator](../concepts/memory.md), with the interfaces `spfft_alloc_func` and `spfft_dealloc_func`. |
+| `set_allocator(allocate_fn, deallocate_fn [, user_data, ierr])`, `clear_allocator([ierr])` | [Custom allocator](../concepts/memory.md), with the interfaces `spfft_alloc_func` and `spfft_dealloc_func` and memory-type constants `SPFFT_MEM_HOST`, `SPFFT_MEM_PINNED` and `SPFFT_MEM_GPU`. |
 | `get_allocator(allocate_fn, deallocate_fn, user_data, has_value [, ierr])` | Get the custom allocator. |
 
 ## MPI
@@ -114,7 +114,7 @@ type `c_ptr`. The getters set `has_value` to `.false.` if there is no value.
 
 | Function | Description |
 | --- | --- |
-| `spfft_version()` | Library version, with the components `major`, `minor` and `patch`. |
+| `spfft_version()` | Library version (`type(spfft_version_type)`), with the components `major`, `minor` and `patch`. |
 | `spfft_has_mpi()`, `spfft_has_gpu()`, `spfft_has_gpu_device()` | Features of the library, and whether a GPU is available. |
 | `spfft_error_string(err)` | Short description of an error code. |
 | `spfft_last_error_message()` | Detailed message of the last SpFFT call on the calling thread. |

@@ -82,9 +82,10 @@ target_link_libraries(my_app PRIVATE SpFFT::spfft)
 target_link_libraries(my_app PRIVATE SpFFT::mpi)
 ```
 
-The package sets `SPFFT_MPI`, `SPFFT_OMP`, `SPFFT_GPU`, `SPFFT_CUDA`, `SPFFT_ROCM`, `SPFFT_FORTRAN`
-and `SPFFT_GPU_DIRECT` to describe the installed build. Use components (`MPI`, `OMP`, `GPU`, `CUDA`,
-`ROCM`, `FORTRAN`) to require a feature:
+The package sets `SPFFT_MPI`, `SPFFT_OMP`, `SPFFT_GPU`, `SPFFT_CUDA`, `SPFFT_ROCM`,
+`SPFFT_GPU_DIRECT`, `SPFFT_MULTI_ARCH`, `SPFFT_FORTRAN` and `SPFFT_STATIC` to describe the
+installed build. Use components (`MPI`, `OMP`, `GPU`, `CUDA`, `ROCM`, `FORTRAN`) to require a
+feature:
 
 ```cmake
 find_package(SpFFT 2 REQUIRED COMPONENTS MPI)

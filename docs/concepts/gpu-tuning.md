@@ -373,13 +373,13 @@ with its match rule (`default`, `exact:<arch>`, `family:<arch>`, or `prefix:<p1,
 example, `gfx942:sramecc+:xnack-` matches `family:gfx942`, and `gfx1100` matches `rocm_wave32`
 (`prefix:gfx10,gfx11,gfx12`). The runtime compiler still receives the full target. Every table of
 a profile may be empty. Editing an existing profile header recompiles only that profile's AOT
-object library and the host planner without reconfiguring CMake. The `sm_90` algorithm table
-restricts rules by direction, transform kind, precision, length and line count:
+object library and the host planner without reconfiguring CMake. The first entries of the `sm_90` algorithm table restrict rules by direction, transform kind,
+precision, length and line count:
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles/sm_90.hpp
 :language: cpp
 :start-at: inline constexpr AlgorithmEntry kSm90Algorithms
-:end-before: inline constexpr ParameterEntry kSm90Parameters
+:end-before: // FP64 sizes that were slower
 ```
 
 Each table is searched in order and the first matching entry wins, so put narrow entries
@@ -434,8 +434,9 @@ takes the shortest one that is long enough.
 ### Replace entries with a policy
 
 If many entries of a profile point the same way, a `Policy` knob is shorter and also covers
-lengths that nobody tuned. In the `sm_90` profile, four knobs and 32 remaining entries replaced
-202 direct FFT entries for lengths 16-128:
+lengths that nobody tuned. In the `sm_90` profile, five policy knobs (`compact_wide`, `two_stage`,
+`wide_last`, `whole_warps` and `max_single_radix_x_batch`) and 32 remaining entries replaced 202
+direct FFT entries for lengths 16-128:
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles/sm_90.hpp
 :language: cpp
@@ -443,8 +444,9 @@ lengths that nobody tuned. In the `sm_90` profile, four knobs and 32 remaining e
 :end-before: inline constexpr Profile sm_90
 ```
 
-In the `gfx942` profile, two knobs and 28 remaining entries replaced about 2,300 entries for
-lengths 16-1024:
+In the `gfx942` profile, three policy knobs (`balanced`, `convolution` and
+`max_single_radix_x_batch`) and 28 remaining entries replaced about 2,300 entries for lengths
+16-1024:
 
 ```{literalinclude} ../../src/spfft/gpu/tuning/profiles/gfx942.hpp
 :language: cpp

@@ -14,7 +14,7 @@ by `error_code()`:
 | `NotImplementedError` | `SPFFT_NOT_IMPLEMENTED_ERROR` | A feature is missing from this build, e.g. `ProcessingUnit::GPU` without GPU support. |
 | `MPIError` | `SPFFT_MPI_ERROR` | An MPI call failed. |
 | `GPUError` | `SPFFT_GPU_ERROR` | A GPU runtime call failed. |
-| `GPUFFTError` | `SPFFT_GPU_FFT_ERROR` | GPU FFT planning or execution failed. Derives from `GPUError`. |
+| `GPUFFTError` | `SPFFT_GPU_FFT_ERROR` | Runtime compilation of GPU FFT kernels failed. Derives from `GPUError`. |
 | `InternalError` | `SPFFT_INTERNAL_ERROR` | An internal error occurred. Please report it. |
 
 Each function's reference documentation lists the exceptions it can throw. Functions marked
@@ -44,7 +44,8 @@ the detailed message of the last failed call on the calling thread:
 :end-before: "/* [error-check] */"
 ```
 
-C functions never throw; exceptions are converted to error codes at the API boundary.
+C functions never throw; exceptions are converted to error codes at the API boundary (an unexpected
+non-SpFFT exception maps to `SPFFT_UNKNOWN_ERROR`).
 
 ## Fortran: optional error codes
 

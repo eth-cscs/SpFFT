@@ -68,7 +68,7 @@ int main(void) {
 #endif
 
   SpfftPlan3DSparseC2CDouble plan = NULL;
-  err = spfft_plan_3d_sparse_c2c_double_create(&plan, 1, 4, 4, 4, 2, indices, opts);
+  err = spfft_plan_3d_sparse_c2c_double_create(&plan, 4, 4, 4, 2, indices, opts);
   spfft_options_destroy(opts);
   if (err != SPFFT_SUCCESS || plan == NULL) {
     fprintf(stderr, "C compat create failed: %s\n", spfft_last_error_message());
@@ -92,7 +92,7 @@ int main(void) {
 #endif
 
   size_t space_sz = 0;
-  spfft_plan_3d_sparse_c2c_double_dense_buffer_size(plan, &space_sz);
+  spfft_plan_3d_sparse_c2c_double_dense_buffer_size(plan, 1, &space_sz);
   double* space = (double*)calloc(2 * space_sz, sizeof(double));
   double* field = (double*)malloc(space_sz * sizeof(double));
   for (size_t i = 0; i < space_sz; ++i) {
@@ -101,7 +101,7 @@ int main(void) {
   const double sparse_in[4] = {2.0, 0.0, 1.0, -0.5};
   double sparse_out[4] = {0.0, 0.0, 0.0, 0.0};
 
-  err = spfft_plan_3d_sparse_c2c_double_backward(plan, sparse_in, space, SPFFT_NO_SCALING);
+  err = spfft_plan_3d_sparse_c2c_double_backward(plan, 1, sparse_in, space, SPFFT_NO_SCALING);
   if (err != SPFFT_SUCCESS) {
     fprintf(stderr, "C compat backward failed: %s\n", spfft_last_error_message());
     free(field);
@@ -110,7 +110,7 @@ int main(void) {
     return 1;
   }
 
-  err = spfft_plan_3d_sparse_c2c_double_forward(plan, space, sparse_out, SPFFT_FULL_SCALING);
+  err = spfft_plan_3d_sparse_c2c_double_forward(plan, 1, space, sparse_out, SPFFT_FULL_SCALING);
   if (err != SPFFT_SUCCESS) {
     fprintf(stderr, "C compat forward failed: %s\n", spfft_last_error_message());
     free(field);
@@ -129,7 +129,7 @@ int main(void) {
     }
   }
 
-  err = spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(plan, sparse_in, field,
+  err = spfft_plan_3d_sparse_c2c_double_backward_multiply_forward(plan, 1, sparse_in, field,
                                                                   sparse_out, SPFFT_FULL_SCALING);
   if (err != SPFFT_SUCCESS) {
     fprintf(stderr, "C compat backward_multiply_forward failed: %s\n", spfft_last_error_message());

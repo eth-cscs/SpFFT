@@ -40,7 +40,7 @@ program fortran_c2c_local
   call opts%create()
   call opts%set_processing_unit(SPFFT_PU_AUTO)
 
-  call plan%create(1, dim_x, dim_y, dim_z, indices(:, 1:n), opts, ierr)
+  call plan%create(dim_x, dim_y, dim_z, indices(:, 1:n), opts, ierr)
   if (ierr /= SPFFT_SUCCESS) then
     print '(4a)', 'Plan creation failed: ', spfft_error_string(ierr), ': ', &
       spfft_last_error_message()
@@ -54,8 +54,8 @@ program fortran_c2c_local
   freq = [(cmplx(1, 0.01_c_double * x, c_double), x=1, n)]
 
   ! Frequency -> space (unscaled), and back with 1 / (dim_x * dim_y * dim_z) scaling.
-  call plan%backward(freq, space)
-  call plan%forward(space, freq_back, SPFFT_FULL_SCALING)
+  call plan%backward(1, freq, space)
+  call plan%forward(1, space, freq_back, SPFFT_FULL_SCALING)
   ! [execute]
 
   max_error = maxval(abs(freq - freq_back))

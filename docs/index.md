@@ -21,14 +21,15 @@ electronic-structure codes.
 std::vector<spfft::IntType> indices = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
 const spfft::Options opts;
-spfft::Plan3DSparseC2C<double> plan(/*batch_size=*/1, 16, 16, 16, indices, opts);
+spfft::Plan3DSparseC2C<double> plan(16, 16, 16, indices, opts);
 
-std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
-std::vector<std::complex<double>> space(plan.dense_buffer_size());
+const spfft::IntType batch_size = 1;  // number of transforms per call
+std::vector<std::complex<double>> freq(plan.sparse_buffer_size(batch_size));
+std::vector<std::complex<double>> space(plan.dense_buffer_size(batch_size));
 
 // Frequency -> space, and back with 1 / (16 * 16 * 16) scaling.
-plan.backward(freq.data(), space.data());
-plan.forward(space.data(), freq.data(), spfft::ScalingType::Full);
+plan.backward(batch_size, freq.data(), space.data());
+plan.forward(batch_size, space.data(), freq.data(), spfft::ScalingType::Full);
 ```
 
 Start with [Installation](installation.md), then read [Transforms](concepts/transforms.md) and

@@ -188,6 +188,7 @@ struct BenchConfig {
   ProblemConfig problem;
   Precision precision = Precision::Double;
   Direction direction = Direction::Both;
+  int batch_size = 1;  // transforms per call
   int num_threads = 1;
   int warmup = 2;
   int iters = 10;
@@ -239,6 +240,7 @@ inline void print_usage(const char* prog) {
       << "  -t <type>            c2c | r2c (default: c2c)\n"
       << "  -P <prec>            double | float (default: double)\n"
       << "  -D <dir>             both | backward | forward (default: both)\n"
+      << "  -b <batch size>      Transforms per call (default: 1). Times are for the whole call\n"
       << "  -T <threads>         OpenMP threads per rank (default: 1)\n"
       << "  -w <warmup>          Warmup iterations (default: 2)\n"
       << "  -n <iters>           Timed iterations (default: 10)\n"
@@ -394,6 +396,8 @@ inline BenchConfig parse_args(int argc, const char* const* argv, BenchConfig cfg
       } else {
         throw std::runtime_error("Unknown direction: " + std::string(v));
       }
+    } else if (arg == "-b" || arg == "--batch-size") {
+      cfg.batch_size = std::stoi(std::string(need_val(i, arg)));
     } else if (arg == "-T" || arg == "--threads") {
       cfg.num_threads = std::stoi(std::string(need_val(i, arg)));
     } else if (arg == "-w" || arg == "--warmup") {
@@ -435,6 +439,12 @@ inline BenchConfig parse_args(int argc, const char* const* argv, BenchConfig cfg
   if (cfg.iters < 1) {
     throw std::runtime_error("-n must be at least 1");
   }
+  if (cfg.batch_size < 1) {
+    throw std::runtime_error("-b must be at least 1");
+  }
+  if (cfg.batch_size > 1 && (!cfg.tune_list.empty() || cfg.tune_serve)) {
+    throw std::runtime_error("--tune-list and --tune-serve support a batch size of 1 only");
+  }
   if (cfg.rounds < 1) {
     throw std::runtime_error("--rounds must be at least 1");
   }
@@ -470,6 +480,12 @@ inline BenchConfig parse_args(int argc, const char* const* argv, BenchConfig cfg
   // Top 24 bits -> float in [-1, 1), identical across single- and double-precision runs.
   const float u = static_cast<float>(z >> 40) * (2.0f / 16777216.0f) - 1.0f;
   return static_cast<double>(u);
+}
+
+// Factor for the input values of a batch. It differs between batches, so that the roundtrip check
+// notices mixed up batches, and is real to keep the symmetry of R2C values.
+[[nodiscard]] inline double batch_factor(int batch, int batch_size) noexcept {
+  return 1.0 + static_cast<double>(batch) / batch_size;
 }
 
 [[nodiscard]] inline double mpi_sum_double(double local_val, int num_ranks) {
@@ -512,11 +528,11 @@ inline void mpi_barrier_if_needed(int num_ranks) {
 
 template <typename T>
 double roundtrip_rel_l2(const std::complex<T>* actual, const std::complex<T>* expected,
-                        const Problem& p) {
+                        const Problem& p, int batch_size = 1) {
   double diff_sq = 0.0;
   double ref_sq = 0.0;
-  const int n = p.num_values();
-  for (int i = 0; i < n; ++i) {
+  const std::size_t n = static_cast<std::size_t>(p.num_values()) * batch_size;
+  for (std::size_t i = 0; i < n; ++i) {
     const double dr =
         static_cast<double>(actual[i].real()) - static_cast<double>(expected[i].real());
     const double di =
@@ -553,6 +569,7 @@ struct BenchResult {
   double fill_pct = 0.0;
   bool r2c = false;
   Precision precision = Precision::Double;
+  int batch_size = 1;
   int num_ranks = 1;
   int num_threads = 1;
   bool flush_cache = false;
@@ -660,6 +677,7 @@ inline BenchResult make_result(const BenchConfig& cfg, const Problem& p,
   res.fill_pct = 100.0 * static_cast<double>(p.num_global_values) / domain_size;
   res.r2c = cfg.problem.r2c;
   res.precision = cfg.precision;
+  res.batch_size = cfg.batch_size;
   res.num_ranks = p.num_ranks;
   res.num_threads = cfg.use_gpu ? 1 : cfg.num_threads;
   res.flush_cache = cfg.flush_cache;
@@ -675,18 +693,23 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
   using Space = std::conditional_t<R2C, T, Complex>;
 
   auto res = make_result(cfg, p, lib_name);
-  const std::size_t num_freq = static_cast<std::size_t>(p.num_values());
-  const std::size_t num_space = static_cast<std::size_t>(p.num_local_xy_planes) *
-                                static_cast<std::size_t>(p.dim_y) *
-                                static_cast<std::size_t>(p.dim_x);
+  const std::size_t batch_freq = static_cast<std::size_t>(p.num_values());
+  const std::size_t batch_space = static_cast<std::size_t>(p.num_local_xy_planes) *
+                                  static_cast<std::size_t>(p.dim_y) *
+                                  static_cast<std::size_t>(p.dim_x);
+  const std::size_t num_freq = batch_freq * cfg.batch_size;
+  const std::size_t num_space = batch_space * cfg.batch_size;
 
   AlignedBuffer<Complex> freq_in(num_freq);
   AlignedBuffer<Complex> freq_out(num_freq);
   AlignedBuffer<Space> space_in(num_space);
   AlignedBuffer<Space> space_out(cfg.use_gpu ? 0 : num_space);
 
-  for (std::size_t i = 0; i < num_freq; ++i) {
-    freq_in[i] = Complex(static_cast<T>(p.values[i].real()), static_cast<T>(p.values[i].imag()));
+  for (int b = 0; b < cfg.batch_size; ++b) {
+    const double factor = batch_factor(b, cfg.batch_size);
+    for (std::size_t i = 0; i < batch_freq; ++i) {
+      freq_in[b * batch_freq + i] = static_cast<Complex>(factor * p.values[i]);
+    }
   }
 
   // Deterministic space input for forward timing.
@@ -702,6 +725,12 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
         dst[i] = Complex(static_cast<T>(det_unit_val(2 * (base + i))),
                          static_cast<T>(det_unit_val(2 * (base + i) + 1)));
       }
+    }
+  }
+  for (int b = 1; b < cfg.batch_size; ++b) {
+    const T factor = static_cast<T>(batch_factor(b, cfg.batch_size));
+    for (std::size_t i = 0; i < batch_space; ++i) {
+      space_in[b * batch_space + i] = factor * space_in[i];
     }
   }
 
@@ -724,7 +753,7 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
     plan.backward(d_freq_in.data(), d_space_out.data());
     plan.forward(d_space_out.data(), d_freq_out.data());
     d_freq_out.download(freq_out.data());
-    res.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq_in.data(), p);
+    res.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq_in.data(), p, cfg.batch_size);
 
     std::optional<BenchEvent> start, stop;
     if (cfg.gpu_events) {
@@ -785,7 +814,7 @@ BenchResult execute_benchmark(const BenchConfig& cfg, const Problem& p, std::str
   // Roundtrip check: backward(freq_in -> space_out), then forward(space_out -> freq_out).
   plan.backward(freq_in.data(), space_out.data());
   plan.forward(space_out.data(), freq_out.data());
-  res.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq_in.data(), p);
+  res.roundtrip_err = roundtrip_rel_l2(freq_out.data(), freq_in.data(), p, cfg.batch_size);
 
   CacheFlusher flusher(cfg.flush_cache);
 
@@ -844,6 +873,7 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
               << "\"type\":\"" << (r.r2c ? "r2c" : "c2c") << "\","
               << "\"precision\":\"" << (r.precision == Precision::Double ? "double" : "float")
               << "\","
+              << "\"batch_size\":" << r.batch_size << ","
               << "\"ranks\":" << r.num_ranks << ","
               << "\"threads\":" << r.num_threads << ","
               << "\"flush\":" << (r.flush_cache ? "true" : "false") << "," << std::setprecision(6);
@@ -868,7 +898,8 @@ inline void print_result(const BenchResult& r, bool json_output, int rank) {
   std::cout << "[" << r.library << "] " << r.case_name << " (" << r.dim_x << "x" << r.dim_y << "x"
             << r.dim_z << ", " << std::setprecision(2) << r.fill_pct << "% fill, "
             << (r.r2c ? "R2C" : "C2C") << ", "
-            << (r.precision == Precision::Double ? "double" : "float") << ", ranks=" << r.num_ranks
+            << (r.precision == Precision::Double ? "double" : "float")
+            << ", batch size=" << r.batch_size << ", ranks=" << r.num_ranks
             << ", threads=" << r.num_threads << ")\n";
   if (r.product_iters) {
     std::cout << std::setprecision(5) << "  median over " << r.product_iters

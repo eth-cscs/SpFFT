@@ -408,6 +408,11 @@ public:
     return *this;
   }
 
+  // Size of the registered workspace, or 0 without one.
+  [[nodiscard]] std::size_t workspace_bytes() const noexcept {
+    return pool_ ? workspace_bytes_ : 0;
+  }
+
 private:
   void reset() noexcept {
     if (pool_) {

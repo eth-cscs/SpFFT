@@ -16,7 +16,7 @@ Here `z` is the local slice index, `0 <= z < dim_z_local`. For local plans `dim_
 for distributed plans the local slice `z` is the global slice `local_z_offset() + z` (see
 [MPI distribution](distribution.md)).
 
-| Plan | Element type | Elements (`dense_buffer_size()`) |
+| Plan | Element type | Elements (`dense_buffer_size(batch_size)`) |
 | --- | --- | --- |
 | `Plan3DSparseC2C<T>` | `std::complex<T>` | `batch_size * dim_z_local * dim_y * dim_x` |
 | `Plan3DSparseR2C<T>` | `T` | `batch_size * dim_z_local * dim_y * dim_x` |
@@ -34,8 +34,8 @@ offset = b * num_local_elements + i;
 ```
 
 Element `i` holds the value of the frequency given by triplet `i` of the index array (see
-[Frequency indices](indexing.md)). `sparse_buffer_size()` is
-`batch_size * num_local_elements`.
+[Frequency indices](indexing.md)). `sparse_buffer_size(batch_size)`
+is `batch_size * num_local_elements`.
 
 ## C API
 

@@ -62,7 +62,7 @@ contains
     ! [distribute]
 
     ! [create-plan]
-    call plan%create_distributed(comm, 1, dim_x, dim_y, dim_z, dim_z_local, indices(:, 1:n))
+    call plan%create_distributed(comm, dim_x, dim_y, dim_z, dim_z_local, indices(:, 1:n))
     ! [create-plan]
 
     ! [execute]
@@ -70,8 +70,8 @@ contains
     freq = [(cmplx(1 + rank, 0.01_c_double * x, c_double), x=1, n)]
 
     ! Collective over the communicator: all ranks must call the transforms in the same order.
-    call plan%backward(freq, slab)
-    call plan%forward(slab, freq_back, SPFFT_FULL_SCALING)
+    call plan%backward(1, freq, slab)
+    call plan%forward(1, slab, freq_back, SPFFT_FULL_SCALING)
     ! [execute]
 
     local_error = 0

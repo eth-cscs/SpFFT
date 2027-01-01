@@ -76,9 +76,10 @@ performs an unscaled backward transform, multiplies the dense grid pointwise by 
 executes a forward transform with `scaling`:
 
 ```cpp
-std::vector<double> field(plan.dense_buffer_size() / plan.batch_size(), 1.0);
-std::vector<std::complex<double>> result(plan.sparse_buffer_size());
-plan.backward_multiply_forward(freq.data(), field.data(), result.data(), spfft::ScalingType::Full);
+std::vector<double> field(plan.dense_buffer_size(1), 1.0);
+std::vector<std::complex<double>> result(plan.sparse_buffer_size(batch_size));
+plan.backward_multiply_forward(batch_size, freq.data(), field.data(), result.data(),
+                               spfft::ScalingType::Full);
 ```
 
 - `multiplier` holds one real value per local grid point (`dim_z_local() * dim_y() * dim_x()`
@@ -89,10 +90,15 @@ plan.backward_multiply_forward(freq.data(), field.data(), result.data(), spfft::
 
 ## Batches
 
-The `batch_size` given at plan creation is the number of transforms executed together by every
-call. All transforms of a batch share the grid and the index set, and their data is stored one
-after another in the buffers (see [Data layout](layout.md)). Use a batch rather than separate
-calls when several data sets share a grid and an index set, for example several wave functions.
+The `batch_size` given to every call is the number of transforms executed together. It is not a
+property of the plan, so one plan can be used with different batch sizes. All ranks of a distributed
+plan have to pass the same `batch_size`; a mismatch throws `spfft::InputError` on all ranks. All
+transforms of a batch share the grid and the index set, and their data is stored one after another
+in the buffers (see [Data layout](layout.md)). Use a batch rather than separate calls when several
+data sets share a grid and an index set, for example several wave functions.
+
+Distributed GPU plans overlap MPI communication and FFTs within a batch, at the cost of more scratch
+memory (see [Batches on GPUs](distribution.md#batches-on-gpus)).
 
 ## Local and distributed plans
 
@@ -122,13 +128,12 @@ A plan reports everything needed to allocate and interpret buffers:
 
 | Function | Meaning |
 | --- | --- |
-| `batch_size()` | Number of transforms executed in each batch. |
 | `dim_x()`, `dim_y()`, `dim_z()` | Global grid dimensions. |
 | `dim_z_local()`, `local_z_offset()` | This rank's z-slab of the dense grid. |
 | `num_local_elements()` | Sparse frequencies per transform on this rank. |
 | `num_global_elements()` | Sparse frequencies per transform on all ranks. |
-| `dense_buffer_size()` | Elements in the dense buffer (complex for C2C, real for R2C). |
-| `sparse_buffer_size()` | Complex elements in the sparse buffer. |
+| `dense_buffer_size(batch_size)` | Elements in the dense buffer of `batch_size` transforms (complex for C2C, real for R2C). |
+| `sparse_buffer_size(batch_size)` | Complex elements in the sparse buffer of `batch_size` transforms. |
 | `processing_unit()` | `Host` or `GPU` (resolved, never `Auto`). |
 | `num_threads()` | CPU threads used by the plan. |
 | `communicator()` | Communicator of a distributed plan, `std::nullopt` for local plans. |

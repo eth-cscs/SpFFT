@@ -33,7 +33,8 @@ namespace {
 
 template <typename Plan>
 constexpr bool requires_local_options =
-    !std::is_constructible_v<Plan, int, int, int, int, std::span<const spfft::IntType>>;
+    std::is_constructible_v<Plan, int, int, int, std::span<const spfft::IntType>, spfft::Options> &&
+    !std::is_constructible_v<Plan, int, int, int, std::span<const spfft::IntType>>;
 
 static_assert(requires_local_options<spfft::Plan3DSparseC2C<float>>);
 static_assert(requires_local_options<spfft::Plan3DSparseC2C<double>>);
@@ -173,12 +174,11 @@ void verify_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
       .set_num_threads(num_threads)
       .set_allocator(alloc);
 
-  spfft::Plan3DSparseC2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+  spfft::Plan3DSparseC2C<T> plan(dim_x, dim_y, dim_z, indices, opts);
 
   const std::size_t num_elems = indices.size() / 3;
   const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
 
-  EXPECT_EQ(plan.batch_size(), batch_size);
   EXPECT_EQ(plan.dim_x(), dim_x);
   EXPECT_EQ(plan.dim_y(), dim_y);
   EXPECT_EQ(plan.dim_z(), dim_z);
@@ -186,8 +186,8 @@ void verify_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
   EXPECT_EQ(plan.local_z_offset(), 0);
   EXPECT_EQ(plan.num_local_elements(), static_cast<spfft::IntType>(num_elems));
   EXPECT_EQ(plan.num_global_elements(), static_cast<std::int64_t>(num_elems));
-  EXPECT_EQ(plan.dense_buffer_size(), static_cast<std::size_t>(batch_size) * grid_size);
-  EXPECT_EQ(plan.sparse_buffer_size(), static_cast<std::size_t>(batch_size) * num_elems);
+  EXPECT_EQ(plan.dense_buffer_size(batch_size), static_cast<std::size_t>(batch_size) * grid_size);
+  EXPECT_EQ(plan.sparse_buffer_size(batch_size), static_cast<std::size_t>(batch_size) * num_elems);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::Host);
   EXPECT_FALSE(plan.communicator().has_value());
 #ifdef SPFFT_OMP
@@ -202,16 +202,18 @@ void verify_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
   const std::complex<T> sentinel{T{99}, T{-99}};
 
   // Backward tests (None and Full scaling, with optional unaligned pointer shift).
-  GuardedBuffer<std::complex<T>> sparse_in(plan.sparse_buffer_size(), ptr_offset, sentinel);
+  GuardedBuffer<std::complex<T>> sparse_in(plan.sparse_buffer_size(batch_size), ptr_offset,
+                                           sentinel);
   for (std::size_t i = 0; i < sparse_in.size(); ++i) {
     sparse_in[i] = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
   }
   const auto sparse_in_copy = sparse_in.payload();
-  GuardedBuffer<std::complex<T>> space_out(plan.dense_buffer_size(), ptr_offset, sentinel);
+  GuardedBuffer<std::complex<T>> space_out(plan.dense_buffer_size(batch_size), ptr_offset,
+                                           sentinel);
 
   for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
     space_out.fill(std::complex<T>{T{42}, T{-42}});
-    plan.backward(sparse_in.data(), space_out.data(), scaling);
+    plan.backward(batch_size, sparse_in.data(), space_out.data(), scaling);
     EXPECT_EQ(alloc->live_count(), 0u);
     EXPECT_TRUE(space_out.guards_intact());
     EXPECT_TRUE(sparse_in.guards_intact());
@@ -229,16 +231,17 @@ void verify_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
   }
 
   // Forward tests (None and Full scaling), reusing same plan on fresh buffers.
-  GuardedBuffer<std::complex<T>> space_in(plan.dense_buffer_size(), ptr_offset, sentinel);
+  GuardedBuffer<std::complex<T>> space_in(plan.dense_buffer_size(batch_size), ptr_offset, sentinel);
   for (std::size_t i = 0; i < space_in.size(); ++i) {
     space_in[i] = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
   }
   const auto space_in_copy = space_in.payload();
-  GuardedBuffer<std::complex<T>> sparse_out(plan.sparse_buffer_size(), ptr_offset, sentinel);
+  GuardedBuffer<std::complex<T>> sparse_out(plan.sparse_buffer_size(batch_size), ptr_offset,
+                                            sentinel);
 
   for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
     sparse_out.fill(std::complex<T>{T{-77}, T{77}});
-    plan.forward(space_in.data(), sparse_out.data(), scaling);
+    plan.forward(batch_size, space_in.data(), sparse_out.data(), scaling);
     EXPECT_EQ(alloc->live_count(), 0u);
     EXPECT_TRUE(sparse_out.guards_intact());
     EXPECT_TRUE(space_in.guards_intact());
@@ -272,29 +275,30 @@ void verify_r2c_problem(int batch_size, int dim_x, int dim_y, int dim_z,
       .set_num_threads(num_threads)
       .set_allocator(alloc);
 
-  spfft::Plan3DSparseR2C<T> plan(batch_size, dim_x, dim_y, dim_z, indices, opts);
+  spfft::Plan3DSparseR2C<T> plan(dim_x, dim_y, dim_z, indices, opts);
 
   const std::size_t num_elems = indices.size() / 3;
   const std::size_t grid_size = static_cast<std::size_t>(dim_x) * dim_y * dim_z;
 
   EXPECT_EQ(plan.num_local_elements(), static_cast<spfft::IntType>(num_elems));
   EXPECT_EQ(plan.num_global_elements(), static_cast<std::int64_t>(num_elems));
-  EXPECT_EQ(plan.dense_buffer_size(), static_cast<std::size_t>(batch_size) * grid_size);
-  EXPECT_EQ(plan.sparse_buffer_size(), static_cast<std::size_t>(batch_size) * num_elems);
-  ASSERT_EQ(values.size(), plan.sparse_buffer_size());
+  EXPECT_EQ(plan.dense_buffer_size(batch_size), static_cast<std::size_t>(batch_size) * grid_size);
+  EXPECT_EQ(plan.sparse_buffer_size(batch_size), static_cast<std::size_t>(batch_size) * num_elems);
+  ASSERT_EQ(values.size(), plan.sparse_buffer_size(batch_size));
 
   const std::complex<T> complex_sentinel{T{99}, T{-99}};
   const T real_sentinel{-99};
 
   // Backward tests (None and Full scaling).
-  GuardedBuffer<std::complex<T>> sparse_in(plan.sparse_buffer_size(), ptr_offset, complex_sentinel);
+  GuardedBuffer<std::complex<T>> sparse_in(plan.sparse_buffer_size(batch_size), ptr_offset,
+                                           complex_sentinel);
   for (std::size_t i = 0; i < sparse_in.size(); ++i) {
     sparse_in[i] = values[i];
   }
-  GuardedBuffer<T> space_out(plan.dense_buffer_size(), ptr_offset, real_sentinel);
+  GuardedBuffer<T> space_out(plan.dense_buffer_size(batch_size), ptr_offset, real_sentinel);
   for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
     space_out.fill(T{42});
-    plan.backward(sparse_in.data(), space_out.data(), scaling);
+    plan.backward(batch_size, sparse_in.data(), space_out.data(), scaling);
     EXPECT_EQ(alloc->live_count(), 0u);
     EXPECT_TRUE(space_out.guards_intact());
     EXPECT_TRUE(sparse_in.guards_intact());
@@ -314,17 +318,17 @@ void verify_r2c_problem(int batch_size, int dim_x, int dim_y, int dim_z,
   // Forward tests (None and Full scaling).
   std::mt19937 rng(static_cast<unsigned>(dim_x * 73 + dim_y * 29 + dim_z));
   std::uniform_real_distribution<double> dist(-1.0, 1.0);
-  GuardedBuffer<T> space_in(plan.dense_buffer_size(), ptr_offset, real_sentinel);
+  GuardedBuffer<T> space_in(plan.dense_buffer_size(batch_size), ptr_offset, real_sentinel);
   for (std::size_t i = 0; i < space_in.size(); ++i) {
     space_in[i] = static_cast<T>(dist(rng));
   }
   const auto space_in_copy = space_in.payload();
-  GuardedBuffer<std::complex<T>> sparse_out(plan.sparse_buffer_size(), ptr_offset,
+  GuardedBuffer<std::complex<T>> sparse_out(plan.sparse_buffer_size(batch_size), ptr_offset,
                                             complex_sentinel);
 
   for (auto scaling : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
     sparse_out.fill(std::complex<T>{T{-77}, T{77}});
-    plan.forward(space_in.data(), sparse_out.data(), scaling);
+    plan.forward(batch_size, space_in.data(), sparse_out.data(), scaling);
     EXPECT_EQ(alloc->live_count(), 0u);
     EXPECT_TRUE(sparse_out.guards_intact());
     EXPECT_TRUE(space_in.guards_intact());
@@ -392,10 +396,10 @@ TYPED_TEST(LocalTransformTest, ForwardMaskedStickTails) {
     for (int x = 0; x < sticks; ++x) {
       indices.insert(indices.end(), {x, 0, 0});
     }
-    spfft::Plan3DSparseC2C<T> plan(1, 16, 1, nz, indices, opts);
-    std::vector<C> in(plan.dense_buffer_size(), C{1, 0}), out(plan.sparse_buffer_size());
+    spfft::Plan3DSparseC2C<T> plan(16, 1, nz, indices, opts);
+    std::vector<C> in(plan.dense_buffer_size(1), C{1, 0}), out(plan.sparse_buffer_size(1));
     std::feclearexcept(FE_ALL_EXCEPT);
-    plan.forward(in.data(), out.data());
+    plan.forward(1, in.data(), out.data());
     const int flags = std::fetestexcept(FE_INVALID | FE_OVERFLOW);
     EXPECT_EQ(flags, 0) << "sticks = " << sticks;
     EXPECT_EQ(out.front(), C(16 * nz, 0));
@@ -409,25 +413,47 @@ TYPED_TEST(LocalTransformTest, BackwardMultiplyForward) {
   opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(3);
   const std::vector<spfft::IntType> idx{0, 0, 0, 1, 1, 1, 3, 0, 1, 1, 1, 2};
   for (int x : {9, 12}) {
-    spfft::Plan3DSparseC2C<T> complex_plan(2, x, 5, 7, idx, opts);
-    spfft::Plan3DSparseR2C<T> real_plan(2, x, 5, 7, idx, opts);
+    spfft::Plan3DSparseC2C<T> complex_plan(x, 5, 7, idx, opts);
+    spfft::Plan3DSparseR2C<T> real_plan(x, 5, 7, idx, opts);
     for (auto scale : {spfft::ScalingType::None, spfft::ScalingType::Full}) {
-      EXPECT_LT(test_util::product_error<T>(complex_plan, scale), test_util::default_tol<T>());
-      EXPECT_LT(test_util::product_error<T>(real_plan, scale), test_util::default_tol<T>());
+      EXPECT_LT(test_util::product_error<T>(complex_plan, 2, scale), test_util::default_tol<T>());
+      EXPECT_LT(test_util::product_error<T>(real_plan, 2, scale), test_util::default_tol<T>());
     }
   }
-  spfft::Plan3DSparseR2C<T> empty(1, 2, 2, 2, {}, opts);
+  spfft::Plan3DSparseR2C<T> empty(2, 2, 2, {}, opts);
   T field[8]{};
-  empty.backward_multiply_forward(nullptr, field, nullptr);
-  spfft::Plan3DSparseC2C<T> plan(1, 2, 2, 2, std::vector<spfft::IntType>{0, 0, 0}, opts);
+  empty.backward_multiply_forward(1, nullptr, field, nullptr);
+  spfft::Plan3DSparseC2C<T> plan(2, 2, 2, std::vector<spfft::IntType>{0, 0, 0}, opts);
   std::complex<T> in{}, out{};
-  EXPECT_THROW(plan.backward_multiply_forward(&in, nullptr, &out), spfft::InputError);
-  EXPECT_THROW(plan.backward_multiply_forward(&in, field, &in), spfft::InputError);
+  EXPECT_THROW(plan.backward_multiply_forward(1, &in, nullptr, &out), spfft::InputError);
+  EXPECT_THROW(plan.backward_multiply_forward(1, &in, field, &in), spfft::InputError);
   EXPECT_THROW(
-      plan.backward_multiply_forward(&in, field, reinterpret_cast<std::complex<T>*>(field)),
+      plan.backward_multiply_forward(1, &in, field, reinterpret_cast<std::complex<T>*>(field)),
       spfft::InputError);
-  EXPECT_THROW(plan.backward_multiply_forward(&in, field, &out, static_cast<spfft::ScalingType>(9)),
-               spfft::InputError);
+  EXPECT_THROW(
+      plan.backward_multiply_forward(1, &in, field, &out, static_cast<spfft::ScalingType>(9)),
+      spfft::InputError);
+}
+
+// One plan executed with varying batch sizes, compared to its transforms one at a time. The thin
+// grid runs whole batches in parallel for the larger batch sizes only, with a larger workspace.
+TYPED_TEST(LocalTransformTest, VaryingBatchSize) {
+  using T = TypeParam;
+  for (const bool default_allocator : {true, false}) {
+    auto alloc = std::make_shared<TrackingAllocator>();
+    spfft::Options opts;
+    opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(8);
+    if (!default_allocator) opts.set_allocator(alloc);
+    for (int dim_z : {3, 18}) {
+      const auto indices = test_util::make_c2c_sphere_indices(12, 10, dim_z, 0.7, true, true);
+      spfft::Plan3DSparseC2C<T> c2c(12, 10, dim_z, indices, opts);
+      EXPECT_EQ(test_util::varying_batch_size_error<T>(c2c, 16), 0.0);
+      const std::vector<spfft::IntType> r2c_indices{0, 0, 0, 1, 2, 1, 1, 2, 2, 3, -1, 1, 5, 4, 0};
+      spfft::Plan3DSparseR2C<T> r2c(12, 10, dim_z, r2c_indices, opts);
+      EXPECT_EQ(test_util::varying_batch_size_error<T>(r2c, 16), 0.0);
+    }
+    EXPECT_TRUE(alloc->ok());
+  }
 }
 
 TYPED_TEST(LocalTransformTest, C2CSmallAndUnitDimensions) {
@@ -556,17 +582,17 @@ TYPED_TEST(LocalTransformTest, LargeStreamingAndPrefetchPaths) {
         }
       }
     }
-    spfft::Plan3DSparseC2C<T> plan(batch, dx, dy, dz, idx, opts);
+    spfft::Plan3DSparseC2C<T> plan(dx, dy, dz, idx, opts);
     const C sentinel{T{99}, T{-99}};
-    GuardedBuffer<C> sparse_in(plan.sparse_buffer_size(), 1, sentinel);
-    GuardedBuffer<C> space(plan.dense_buffer_size(), 1, sentinel);
-    GuardedBuffer<C> sparse_out(plan.sparse_buffer_size(), 1, sentinel);
+    GuardedBuffer<C> sparse_in(plan.sparse_buffer_size(batch), 1, sentinel);
+    GuardedBuffer<C> space(plan.dense_buffer_size(batch), 1, sentinel);
+    GuardedBuffer<C> sparse_out(plan.sparse_buffer_size(batch), 1, sentinel);
     for (std::size_t i = 0; i < sparse_in.size(); ++i) {
       const auto k = static_cast<double>((i * 1315423911ULL) & 0xFFU) / 256.0 - 0.5;
       const auto m = static_cast<double>(((i + 17) * 2654435761ULL) & 0xFFU) / 256.0 - 0.5;
       sparse_in[i] = {static_cast<T>(k), static_cast<T>(m)};
     }
-    plan.backward(sparse_in.data(), space.data());
+    plan.backward(batch, sparse_in.data(), space.data());
     EXPECT_TRUE(space.guards_intact());
     EXPECT_TRUE(sparse_in.guards_intact());
 
@@ -590,7 +616,7 @@ TYPED_TEST(LocalTransformTest, LargeStreamingAndPrefetchPaths) {
       EXPECT_LT(std::abs(space_e - expected_e) / expected_e, tol);
     }
 
-    plan.forward(space.data(), sparse_out.data(), spfft::ScalingType::Full);
+    plan.forward(batch, space.data(), sparse_out.data(), spfft::ScalingType::Full);
     EXPECT_TRUE(sparse_out.guards_intact());
     EXPECT_LT(rel_l2(sparse_out.data(), sparse_in.data(), sparse_in.size()), tol);
   }
@@ -611,18 +637,18 @@ TYPED_TEST(LocalTransformTest, LargeStreamingAndPrefetchPaths) {
         }
       }
     }
-    spfft::Plan3DSparseR2C<T> plan(batch, dx, dy, dz, idx, opts);
+    spfft::Plan3DSparseR2C<T> plan(dx, dy, dz, idx, opts);
     const C complex_sentinel{T{99}, T{-99}};
     const T real_sentinel{-99};
-    GuardedBuffer<C> sparse_in(plan.sparse_buffer_size(), 1, complex_sentinel);
-    GuardedBuffer<T> space(plan.dense_buffer_size(), 1, real_sentinel);
-    GuardedBuffer<C> sparse_out(plan.sparse_buffer_size(), 1, complex_sentinel);
+    GuardedBuffer<C> sparse_in(plan.sparse_buffer_size(batch), 1, complex_sentinel);
+    GuardedBuffer<T> space(plan.dense_buffer_size(batch), 1, real_sentinel);
+    GuardedBuffer<C> sparse_out(plan.sparse_buffer_size(batch), 1, complex_sentinel);
     for (std::size_t i = 0; i < sparse_in.size(); ++i) {
       const auto k = static_cast<double>((i * 1315423911ULL) & 0xFFU) / 256.0 - 0.5;
       const auto m = static_cast<double>(((i + 23) * 2654435761ULL) & 0xFFU) / 256.0 - 0.5;
       sparse_in[i] = {static_cast<T>(k), static_cast<T>(m)};
     }
-    plan.backward(sparse_in.data(), space.data());
+    plan.backward(batch, sparse_in.data(), space.data());
     EXPECT_TRUE(space.guards_intact());
     EXPECT_TRUE(sparse_in.guards_intact());
 
@@ -646,7 +672,7 @@ TYPED_TEST(LocalTransformTest, LargeStreamingAndPrefetchPaths) {
       EXPECT_LT(std::abs(space_e - expected_e) / expected_e, tol) << "dx = " << dx;
     }
 
-    plan.forward(space.data(), sparse_out.data(), spfft::ScalingType::Full);
+    plan.forward(batch, space.data(), sparse_out.data(), spfft::ScalingType::Full);
     EXPECT_TRUE(sparse_out.guards_intact());
     EXPECT_LT(rel_l2(sparse_out.data(), sparse_in.data(), sparse_in.size()), tol) << "dx = " << dx;
   }
@@ -717,14 +743,14 @@ TYPED_TEST(LocalTransformTest, C2CAnalyticPlaneWaves) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::Host);
-  spfft::Plan3DSparseC2C<T> plan(1, nx, ny, nz, idx, opts);
+  spfft::Plan3DSparseC2C<T> plan(nx, ny, nz, idx, opts);
 
   for (std::size_t e = 0; e < num_elems; ++e) {
     SCOPED_TRACE(::testing::Message() << "element " << e);
     std::vector<std::complex<T>> sparse(num_elems);
     sparse[e] = {static_cast<T>(v.real()), static_cast<T>(v.imag())};
-    std::vector<std::complex<T>> space(plan.dense_buffer_size());
-    plan.backward(sparse.data(), space.data());
+    std::vector<std::complex<T>> space(plan.dense_buffer_size(1));
+    plan.backward(1, sparse.data(), space.data());
 
     double max_err = 0.0;
     for (int z = 0; z < nz; ++z) {
@@ -744,7 +770,7 @@ TYPED_TEST(LocalTransformTest, C2CAnalyticPlaneWaves) {
 
     // The plane wave transforms back to v at its own frequency and zero elsewhere.
     std::vector<std::complex<T>> back(num_elems);
-    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    plan.forward(1, space.data(), back.data(), spfft::ScalingType::Full);
     for (std::size_t i = 0; i < num_elems; ++i) {
       const std::complex<double> expected = (i == e) ? v : std::complex<double>{};
       EXPECT_LT(std::abs(std::complex<double>(back[i]) - expected), tol) << "at element " << i;
@@ -783,15 +809,15 @@ TYPED_TEST(LocalTransformTest, R2CAnalyticCosines) {
 
   spfft::Options opts;
   opts.set_processing_unit(spfft::ProcessingUnit::Host);
-  spfft::Plan3DSparseR2C<T> plan(1, nx, ny, nz, idx, opts);
+  spfft::Plan3DSparseR2C<T> plan(nx, ny, nz, idx, opts);
 
   for (std::size_t e = 0; e < freqs.size(); ++e) {
     SCOPED_TRACE(::testing::Message() << "frequency " << e);
     const Freq& f = freqs[e];
     std::vector<std::complex<T>> sparse(freqs.size());
     sparse[e] = {static_cast<T>(f.v.real()), static_cast<T>(f.v.imag())};
-    std::vector<T> space(plan.dense_buffer_size());
-    plan.backward(sparse.data(), space.data());
+    std::vector<T> space(plan.dense_buffer_size(1));
+    plan.backward(1, sparse.data(), space.data());
 
     double max_err = 0.0;
     for (int z = 0; z < nz; ++z) {
@@ -811,7 +837,7 @@ TYPED_TEST(LocalTransformTest, R2CAnalyticCosines) {
     EXPECT_LT(max_err, tol);
 
     std::vector<std::complex<T>> back(freqs.size());
-    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    plan.forward(1, space.data(), back.data(), spfft::ScalingType::Full);
     for (std::size_t i = 0; i < freqs.size(); ++i) {
       const std::complex<double> expected = (i == e) ? f.v : std::complex<double>{};
       EXPECT_LT(std::abs(std::complex<double>(back[i]) - expected), tol) << "at element " << i;
@@ -836,10 +862,10 @@ TYPED_TEST(LocalTransformTest, PlanReuseWithChangingAlignment) {
   {
     const auto idx = test_util::make_c2c_sphere_indices(nx, ny, nz, 0.8, true, true);
     const std::size_t n = idx.size() / 3;
-    spfft::Plan3DSparseC2C<T> plan(batch, nx, ny, nz, idx, opts);
-    std::vector<std::complex<T>> sparse(plan.sparse_buffer_size());
+    spfft::Plan3DSparseC2C<T> plan(nx, ny, nz, idx, opts);
+    std::vector<std::complex<T>> sparse(plan.sparse_buffer_size(batch));
     for (auto& v : sparse) v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
-    std::vector<std::complex<T>> space(plan.dense_buffer_size());
+    std::vector<std::complex<T>> space(plan.dense_buffer_size(batch));
     for (auto& v : space) v = {static_cast<T>(dist(rng)), static_cast<T>(dist(rng))};
 
     for (const auto& [in_off, out_off] : kOffsets) {
@@ -848,13 +874,13 @@ TYPED_TEST(LocalTransformTest, PlanReuseWithChangingAlignment) {
       GuardedBuffer<std::complex<T>> s_in(sparse.size(), in_off, sentinel);
       std::copy(sparse.begin(), sparse.end(), s_in.data());
       GuardedBuffer<std::complex<T>> d_out(space.size(), out_off, sentinel);
-      plan.backward(s_in.data(), d_out.data());
+      plan.backward(batch, s_in.data(), d_out.data());
       EXPECT_TRUE(d_out.guards_intact());
 
       GuardedBuffer<std::complex<T>> d_in(space.size(), in_off, sentinel);
       std::copy(space.begin(), space.end(), d_in.data());
       GuardedBuffer<std::complex<T>> s_out(sparse.size(), out_off, sentinel);
-      plan.forward(d_in.data(), s_out.data());
+      plan.forward(batch, d_in.data(), s_out.data());
       EXPECT_TRUE(s_out.guards_intact());
 
       for (int b = 0; b < batch; ++b) {
@@ -878,8 +904,8 @@ TYPED_TEST(LocalTransformTest, PlanReuseWithChangingAlignment) {
         test_util::make_random_r2c_problem<T>(nx, ny, nz, batch, 0.4, true, false, 99);
     const auto& idx = problem.indices;
     const std::size_t n = idx.size() / 3;
-    spfft::Plan3DSparseR2C<T> plan(batch, nx, ny, nz, idx, opts);
-    std::vector<T> space(plan.dense_buffer_size());
+    spfft::Plan3DSparseR2C<T> plan(nx, ny, nz, idx, opts);
+    std::vector<T> space(plan.dense_buffer_size(batch));
     for (auto& v : space) v = static_cast<T>(dist(rng));
 
     for (const auto& [in_off, out_off] : kOffsets) {
@@ -887,13 +913,13 @@ TYPED_TEST(LocalTransformTest, PlanReuseWithChangingAlignment) {
       GuardedBuffer<std::complex<T>> s_in(problem.values.size(), in_off, {T{5}, T{5}});
       std::copy(problem.values.begin(), problem.values.end(), s_in.data());
       GuardedBuffer<T> d_out(space.size(), out_off, T{5});
-      plan.backward(s_in.data(), d_out.data());
+      plan.backward(batch, s_in.data(), d_out.data());
       EXPECT_TRUE(d_out.guards_intact());
 
       GuardedBuffer<T> d_in(space.size(), in_off, T{5});
       std::copy(space.begin(), space.end(), d_in.data());
       GuardedBuffer<std::complex<T>> s_out(problem.values.size(), out_off, {T{5}, T{5}});
-      plan.forward(d_in.data(), s_out.data());
+      plan.forward(batch, d_in.data(), s_out.data());
       EXPECT_TRUE(s_out.guards_intact());
 
       for (int b = 0; b < batch; ++b) {
@@ -929,22 +955,22 @@ TEST(LocalR2CEdgeCases, EmptyAndSpecialX0Patterns) {
     opts.set_processing_unit(unit);
     // Empty indices
     {
-      spfft::Plan3DSparseR2C<double> empty_r2c(2, 8, 8, 8, {}, opts);
-      std::vector<double> out(empty_r2c.dense_buffer_size(), 123.0);
-      empty_r2c.backward(nullptr, out.data());
+      spfft::Plan3DSparseR2C<double> empty_r2c(8, 8, 8, {}, opts);
+      std::vector<double> out(empty_r2c.dense_buffer_size(2), 123.0);
+      empty_r2c.backward(2, nullptr, out.data());
       for (double v : out) {
         EXPECT_EQ(v, 0.0);
       }
-      empty_r2c.forward(out.data(), nullptr, spfft::ScalingType::Full);
+      empty_r2c.forward(2, out.data(), nullptr, spfft::ScalingType::Full);
     }
 
     // No x = 0 sticks at all
     {
       std::vector<spfft::IntType> no_x0 = {1, 0, 0, 2, 1, 3, 2, 7, 5};
       std::vector<std::complex<double>> in = {{1.0, 0.5}, {-0.3, 0.7}, {0.2, -0.4}};
-      spfft::Plan3DSparseR2C<double> plan(1, 8, 8, 8, no_x0, opts);
-      std::vector<double> space(plan.dense_buffer_size());
-      plan.backward(in.data(), space.data());
+      spfft::Plan3DSparseR2C<double> plan(8, 8, 8, no_x0, opts);
+      std::vector<double> space(plan.dense_buffer_size(1));
+      plan.backward(1, in.data(), space.data());
       auto ref = test_util::ref_backward_r2c<double>(8, 8, 8, no_x0, in.data());
       EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
     }
@@ -953,9 +979,9 @@ TEST(LocalR2CEdgeCases, EmptyAndSpecialX0Patterns) {
     {
       std::vector<spfft::IntType> only_00 = {0, 0, 0, 0, 0, 1, 0, 0, 3};
       std::vector<std::complex<double>> in = {{2.5, 0.0}, {0.4, -0.9}, {-0.2, 0.3}};
-      spfft::Plan3DSparseR2C<double> plan(1, 7, 8, 9, only_00, opts);
-      std::vector<double> space(plan.dense_buffer_size());
-      plan.backward(in.data(), space.data());
+      spfft::Plan3DSparseR2C<double> plan(7, 8, 9, only_00, opts);
+      std::vector<double> space(plan.dense_buffer_size(1));
+      plan.backward(1, in.data(), space.data());
       auto ref = test_util::ref_backward_r2c<double>(7, 8, 9, only_00, in.data());
       EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
     }
@@ -964,9 +990,9 @@ TEST(LocalR2CEdgeCases, EmptyAndSpecialX0Patterns) {
     {
       std::vector<spfft::IntType> x0_no_00 = {0, 1, 2, 0, 2, 5, 1, 3, 1};
       std::vector<std::complex<double>> in = {{0.5, 0.2}, {-0.4, 0.6}, {0.7, -0.1}};
-      spfft::Plan3DSparseR2C<double> plan(1, 6, 8, 8, x0_no_00, opts);
-      std::vector<double> space(plan.dense_buffer_size());
-      plan.backward(in.data(), space.data());
+      spfft::Plan3DSparseR2C<double> plan(6, 8, 8, x0_no_00, opts);
+      std::vector<double> space(plan.dense_buffer_size(1));
+      plan.backward(1, in.data(), space.data());
       auto ref = test_util::ref_backward_r2c<double>(6, 8, 8, x0_no_00, in.data());
       EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
     }
@@ -978,13 +1004,13 @@ TEST(LocalR2CEdgeCases, EmptyAndSpecialX0Patterns) {
       std::vector<spfft::IntType> sc = {3, 0, 1, 3, 4, 2, 3, 2, 5, 0, 4, 3, 3, 4, 0};
       std::vector<std::complex<double>> in = {
           {0.5, 0.2}, {-0.4, 0.6}, {0.7, -0.1}, {0.3, 0.35}, {0.6, 0.0}};
-      spfft::Plan3DSparseR2C<double> plan(1, 6, 8, 8, sc, opts);
-      std::vector<double> space(plan.dense_buffer_size());
-      plan.backward(in.data(), space.data());
+      spfft::Plan3DSparseR2C<double> plan(6, 8, 8, sc, opts);
+      std::vector<double> space(plan.dense_buffer_size(1));
+      plan.backward(1, in.data(), space.data());
       auto ref = test_util::ref_backward_r2c<double>(6, 8, 8, sc, in.data());
       EXPECT_LT(test_util::rel_l2_error_real(space.data(), ref.data(), space.size()), 1e-12);
-      std::vector<std::complex<double>> back(plan.sparse_buffer_size());
-      plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+      std::vector<std::complex<double>> back(plan.sparse_buffer_size(1));
+      plan.forward(1, space.data(), back.data(), spfft::ScalingType::Full);
       EXPECT_LT(test_util::rel_l2_error_complex(back.data(), in.data(), in.size()), 1e-12);
     }
   }
@@ -1029,77 +1055,82 @@ TEST(OptionsAndErrors, VersionOptionsAndValidation) {
 #ifndef SPFFT_GPU
   spfft::Options gpu_opts;
   gpu_opts.set_processing_unit(spfft::ProcessingUnit::GPU);
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, valid_idx, gpu_opts)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, 4, 4, valid_idx, gpu_opts)),
                spfft::NotImplementedError);
-  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(1, 4, 4, 4, valid_idx, gpu_opts)),
+  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(4, 4, 4, valid_idx, gpu_opts)),
                spfft::NotImplementedError);
 #endif
 
   const spfft::Options defaults;
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(0, 4, 4, 4, valid_idx, defaults)),
-               spfft::InputError);
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 0, 4, 4, valid_idx, defaults)),
-               spfft::InputError);
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, -1, 4, valid_idx, defaults)),
-               spfft::InputError);
-  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(1, 4, 4, 0, valid_idx, defaults)),
-               spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(0, 4, 4, valid_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, -1, 4, valid_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(4, 4, 0, valid_idx, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> bad_len = {0, 0};
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, bad_len, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, 4, 4, bad_len, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> oob_std = {4, 0, 0};
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, oob_std, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, 4, 4, oob_std, defaults)), spfft::InputError);
   std::vector<spfft::IntType> oob_centered = {-2, 0, 0};
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, oob_centered, defaults)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, 4, 4, oob_centered, defaults)),
                spfft::InputError);
   std::vector<spfft::IntType> mixed_same_axis = {-1, 0, 0, 3, 0, 0};
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, mixed_same_axis, defaults)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, 4, 4, mixed_same_axis, defaults)),
                spfft::InputError);
 
   std::vector<spfft::IntType> r2c_neg_x = {-1, 0, 0};
-  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(1, 4, 4, 4, r2c_neg_x, defaults)),
-               spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(4, 4, 4, r2c_neg_x, defaults)), spfft::InputError);
   std::vector<spfft::IntType> r2c_hi_x = {3, 0, 0};
-  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(1, 4, 4, 4, r2c_hi_x, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseR2C<double>(4, 4, 4, r2c_hi_x, defaults)), spfft::InputError);
 
   std::vector<spfft::IntType> dup_idx = {0, 1, 2, 1, 0, 0, 0, 1, 2};
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, dup_idx, defaults)), spfft::InputError);
-  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(1, 4, 4, 4, dup_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(4, 4, 4, dup_idx, defaults)), spfft::InputError);
+  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(4, 4, 4, dup_idx, defaults)), spfft::InputError);
 
-  spfft::Plan3DSparseC2C<double> plan(1, 4, 4, 4, valid_idx, defaults);
-  std::vector<std::complex<double>> buf(plan.dense_buffer_size());
-  std::vector<std::complex<double>> sbuf(plan.sparse_buffer_size());
-  EXPECT_THROW(plan.forward(nullptr, sbuf.data()), spfft::InputError);
-  EXPECT_THROW(plan.forward(buf.data(), nullptr), spfft::InputError);
-  EXPECT_THROW(plan.forward(buf.data(), buf.data()), spfft::InputError);
-  EXPECT_THROW(plan.forward(buf.data(), sbuf.data(), static_cast<spfft::ScalingType>(5)),
+  spfft::Plan3DSparseC2C<double> plan(4, 4, 4, valid_idx, defaults);
+  std::vector<std::complex<double>> buf(plan.dense_buffer_size(1));
+  std::vector<std::complex<double>> sbuf(plan.sparse_buffer_size(1));
+  EXPECT_THROW(plan.forward(1, nullptr, sbuf.data()), spfft::InputError);
+  EXPECT_THROW(plan.forward(1, buf.data(), nullptr), spfft::InputError);
+  EXPECT_THROW(plan.forward(1, buf.data(), buf.data()), spfft::InputError);
+  EXPECT_THROW(plan.forward(1, buf.data(), sbuf.data(), static_cast<spfft::ScalingType>(5)),
                spfft::InputError);
-  EXPECT_THROW(plan.backward(nullptr, buf.data()), spfft::InputError);
-  EXPECT_THROW(plan.backward(sbuf.data(), nullptr), spfft::InputError);
-  EXPECT_THROW(plan.backward(buf.data(), buf.data()), spfft::InputError);
-  EXPECT_THROW(plan.backward(sbuf.data(), buf.data(), static_cast<spfft::ScalingType>(5)),
+  EXPECT_THROW(plan.backward(1, nullptr, buf.data()), spfft::InputError);
+  EXPECT_THROW(plan.backward(1, sbuf.data(), nullptr), spfft::InputError);
+  EXPECT_THROW(plan.backward(1, buf.data(), buf.data()), spfft::InputError);
+  EXPECT_THROW(plan.backward(1, sbuf.data(), buf.data(), static_cast<spfft::ScalingType>(5)),
                spfft::InputError);
+
+  // Invalid batch sizes, also where the buffer sizes are valid for one transform
+  for (spfft::IntType batch_size : {0, -1}) {
+    const double field[64]{};
+    EXPECT_THROW(plan.backward(batch_size, sbuf.data(), buf.data()), spfft::InputError);
+    EXPECT_THROW(plan.forward(batch_size, buf.data(), sbuf.data()), spfft::InputError);
+    EXPECT_THROW(plan.backward_multiply_forward(batch_size, sbuf.data(), field, buf.data()),
+                 spfft::InputError);
+    EXPECT_THROW(static_cast<void>(plan.dense_buffer_size(batch_size)), spfft::InputError);
+    EXPECT_THROW(static_cast<void>(plan.sparse_buffer_size(batch_size)), spfft::InputError);
+  }
 
   // Failing allocator throws MemoryAllocError without leaking
   auto fail_alloc = std::make_shared<TrackingAllocator>();
   spfft::Options fail_opts;
   fail_opts.set_processing_unit(spfft::ProcessingUnit::Host).set_allocator(fail_alloc);
-  spfft::Plan3DSparseC2C<double> fail_plan(1, 8, 8, 8, valid_idx, fail_opts);
-  std::vector<std::complex<double>> f_space(fail_plan.dense_buffer_size());
-  std::vector<std::complex<double>> f_sparse(fail_plan.sparse_buffer_size());
+  spfft::Plan3DSparseC2C<double> fail_plan(8, 8, 8, valid_idx, fail_opts);
+  std::vector<std::complex<double>> f_space(fail_plan.dense_buffer_size(1));
+  std::vector<std::complex<double>> f_sparse(fail_plan.sparse_buffer_size(1));
   fail_alloc->set_fail(true);
-  EXPECT_THROW(fail_plan.backward(f_sparse.data(), f_space.data()), spfft::MemoryAllocError);
-  EXPECT_THROW(fail_plan.forward(f_space.data(), f_sparse.data()), spfft::MemoryAllocError);
+  EXPECT_THROW(fail_plan.backward(1, f_sparse.data(), f_space.data()), spfft::MemoryAllocError);
+  EXPECT_THROW(fail_plan.forward(1, f_space.data(), f_sparse.data()), spfft::MemoryAllocError);
   EXPECT_TRUE(fail_alloc->ok());
 
   // Move construction and assignment
   spfft::Plan3DSparseC2C<double> moved_plan(std::move(plan));
-  moved_plan.backward(sbuf.data(), buf.data());
-  spfft::Plan3DSparseC2C<double> moved_plan2(1, 2, 2, 2, valid_idx, defaults);
+  moved_plan.backward(1, sbuf.data(), buf.data());
+  spfft::Plan3DSparseC2C<double> moved_plan2(2, 2, 2, valid_idx, defaults);
   moved_plan2 = std::move(moved_plan);
   EXPECT_EQ(moved_plan2.dim_x(), 4);
-  moved_plan2.forward(buf.data(), sbuf.data());
+  moved_plan2.forward(1, buf.data(), sbuf.data());
 }
 
 TEST(OptionsAndErrors, IndexRangeBoundaries) {
@@ -1109,41 +1140,48 @@ TEST(OptionsAndErrors, IndexRangeBoundaries) {
   verify_c2c_case<double>(1, 4, 5, 3, {-1, -2, 0, 2, 2, 2, 0, 0, 1}, 2);
   verify_c2c_case<double>(1, 4, 5, 3, {3, 4, 2, 0, 0, 0}, 1);
   EXPECT_THROW(
-      (spfft::Plan3DSparseC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, -3, 0}, opts)),
+      (spfft::Plan3DSparseC2C<double>(4, 5, 3, std::vector<spfft::IntType>{0, -3, 0}, opts)),
       spfft::InputError);
   EXPECT_THROW(
-      (spfft::Plan3DSparseC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 5, 0}, opts)),
+      (spfft::Plan3DSparseC2C<double>(4, 5, 3, std::vector<spfft::IntType>{0, 5, 0}, opts)),
       spfft::InputError);
   EXPECT_THROW(
-      (spfft::Plan3DSparseC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 0, -2}, opts)),
+      (spfft::Plan3DSparseC2C<double>(4, 5, 3, std::vector<spfft::IntType>{0, 0, -2}, opts)),
       spfft::InputError);
   EXPECT_THROW(
-      (spfft::Plan3DSparseC2C<double>(1, 4, 5, 3, std::vector<spfft::IntType>{0, 0, 3}, opts)),
+      (spfft::Plan3DSparseC2C<double>(4, 5, 3, std::vector<spfft::IntType>{0, 0, 3}, opts)),
       spfft::InputError);
 
   // R2C x range is [0, dim_x / 2] for odd and even dim_x.
   verify_r2c_problem<double>(1, 5, 4, 3, {2, -1, 1, 0, 0, 0}, {{0.5, 0.25}, {1.0, 0.0}}, 1);
   EXPECT_THROW(
-      (spfft::Plan3DSparseR2C<double>(1, 5, 4, 3, std::vector<spfft::IntType>{3, 0, 0}, opts)),
+      (spfft::Plan3DSparseR2C<double>(5, 4, 3, std::vector<spfft::IntType>{3, 0, 0}, opts)),
       spfft::InputError);
   EXPECT_THROW(
-      (spfft::Plan3DSparseR2C<double>(1, 4, 4, 3, std::vector<spfft::IntType>{0, -2, 0}, opts)),
+      (spfft::Plan3DSparseR2C<double>(4, 4, 3, std::vector<spfft::IntType>{0, -2, 0}, opts)),
       spfft::InputError);
 }
 
 TEST(OptionsAndErrors, BufferSizeOverflowIsInputError) {
   const spfft::Options opts;
+  spfft::Options host_opts;
+  host_opts.set_processing_unit(spfft::ProcessingUnit::Host);
   constexpr spfft::IntType kLarge = 1 << 30;
   const std::vector<spfft::IntType> none;
   // dim_x * dim_y * dim_z overflows std::size_t.
-  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(1, kLarge, kLarge, kLarge, none, opts)),
+  EXPECT_THROW((spfft::Plan3DSparseC2C<double>(kLarge, kLarge, kLarge, none, opts)),
                spfft::InputError);
-  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(1, kLarge, kLarge, kLarge, none, opts)),
+  EXPECT_THROW((spfft::Plan3DSparseR2C<float>(kLarge, kLarge, kLarge, none, opts)),
                spfft::InputError);
-  // Only the multiplication by batch_size overflows.
-  constexpr spfft::IntType kMaxInt = std::numeric_limits<spfft::IntType>::max();
-  EXPECT_THROW((spfft::Plan3DSparseC2C<float>(kMaxInt, 1 << 20, 1 << 20, 1 << 20, none, opts)),
-               spfft::InputError);
+  // Only the multiplication by the batch size overflows: 2^34 * 2^30 elements in the first case,
+  // and 2^34 * 2^27 elements of 8 bytes in the others.
+  const spfft::Plan3DSparseC2C<float> const_plan(1 << 12, 1 << 11, 1 << 11, none, host_opts);
+  EXPECT_THROW(static_cast<void>(const_plan.dense_buffer_size(1 << 30)), spfft::InputError);
+  EXPECT_EQ(const_plan.dense_buffer_size(1 << 27), std::size_t{1} << 61);
+  spfft::Plan3DSparseC2C<float> plan(1 << 12, 1 << 11, 1 << 11, none, host_opts);
+  std::complex<float> value;
+  EXPECT_THROW(plan.backward(1 << 27, nullptr, &value), spfft::InputError);
+  EXPECT_THROW(plan.forward(1 << 27, &value, nullptr), spfft::InputError);
 }
 
 // An allocator returning memory without the requested alignment is reported as MemoryAllocError.
@@ -1166,10 +1204,10 @@ TEST(OptionsAndErrors, MisalignedAllocatorIsMemoryAllocError) {
   auto idx = test_util::make_c2c_sphere_indices(8, 8, 8, 0.6, true, true);
   EXPECT_THROW(
       {
-        spfft::Plan3DSparseC2C<double> plan(1, 8, 8, 8, idx, opts);
-        std::vector<std::complex<double>> sparse(plan.sparse_buffer_size());
-        std::vector<std::complex<double>> dense(plan.dense_buffer_size());
-        plan.backward(sparse.data(), dense.data());
+        spfft::Plan3DSparseC2C<double> plan(8, 8, 8, idx, opts);
+        std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(1));
+        std::vector<std::complex<double>> dense(plan.dense_buffer_size(1));
+        plan.backward(1, sparse.data(), dense.data());
       },
       spfft::MemoryAllocError);
 }
@@ -1240,10 +1278,10 @@ TEST(OptionsAndErrors, GpuOptionsWithHostPlans) {
     EXPECT_FALSE(plan.gpu_stream().has_value());
     EXPECT_FALSE(plan.gpu_direct().has_value());
   };
-  expect_host_plan(spfft::Plan3DSparseC2C<float>(1, 4, 4, 4, idx, opts));
-  expect_host_plan(spfft::Plan3DSparseC2C<double>(1, 4, 4, 4, idx, opts));
-  expect_host_plan(spfft::Plan3DSparseR2C<float>(1, 4, 4, 4, idx, opts));
-  expect_host_plan(spfft::Plan3DSparseR2C<double>(1, 4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseC2C<float>(4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseC2C<double>(4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseR2C<float>(4, 4, 4, idx, opts));
+  expect_host_plan(spfft::Plan3DSparseR2C<double>(4, 4, 4, idx, opts));
 
   // The default stream is a set value, distinct from no stream.
   opts.set_gpu_stream(nullptr);
@@ -1264,14 +1302,14 @@ TEST(OptionsAndErrors, PlanKeepsAllocatorAlive) {
       spfft::Options opts;
       opts.set_processing_unit(spfft::ProcessingUnit::Host).set_allocator(alloc);
       plan = std::make_unique<spfft::Plan3DSparseR2C<double>>(
-          1, 8, 8, 8, std::vector<spfft::IntType>{0, 0, 0, 1, 2, 3}, opts);
+          8, 8, 8, std::vector<spfft::IntType>{0, 0, 0, 1, 2, 3}, opts);
     }
     // Options and the caller's reference are gone; the plan must still own the allocator.
     ASSERT_FALSE(weak.expired());
     std::vector<std::complex<double>> sparse = {{1.0, 0.0}, {0.5, -0.5}};
-    std::vector<double> space(plan->dense_buffer_size());
-    plan->backward(sparse.data(), space.data());
-    plan->forward(space.data(), sparse.data());
+    std::vector<double> space(plan->dense_buffer_size(1));
+    plan->backward(1, sparse.data(), space.data());
+    plan->forward(1, space.data(), sparse.data());
     auto alloc = weak.lock();
     ASSERT_NE(alloc, nullptr);
     EXPECT_TRUE(alloc->ok());
@@ -1298,7 +1336,7 @@ TEST(OptionsAndErrors, ExceptionHierarchyAndErrorCodes) {
   // Thrown errors can be caught as their base classes, with the error code of the most derived
   // class.
   try {
-    spfft::Plan3DSparseC2C<double>(0, 4, 4, 4, std::vector<spfft::IntType>{}, opts);
+    spfft::Plan3DSparseC2C<double>(0, 4, 4, std::vector<spfft::IntType>{}, opts);
     ADD_FAILURE() << "expected an exception";
   } catch (const spfft::GenericError& e) {
     EXPECT_EQ(e.error_code(), SPFFT_INPUT_ERROR);
@@ -1314,14 +1352,14 @@ TEST(OptionsAndErrors, DefaultOptionsSelectWorkingBackend) {
   const spfft::Options opts;
   const std::vector<spfft::IntType> idx =
       test_util::make_c2c_sphere_indices(8, 9, 10, 0.7, true, true);
-  spfft::Plan3DSparseC2C<double> plan(1, 8, 9, 10, idx, opts);
+  spfft::Plan3DSparseC2C<double> plan(8, 9, 10, idx, opts);
 #ifndef SPFFT_GPU
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::Host);
 #endif
   EXPECT_GE(plan.num_threads(), 1);
-  std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(), {0.25, -1.0});
-  std::vector<std::complex<double>> space(plan.dense_buffer_size());
-  plan.backward(sparse.data(), space.data());
+  std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(1), {0.25, -1.0});
+  std::vector<std::complex<double>> space(plan.dense_buffer_size(1));
+  plan.backward(1, sparse.data(), space.data());
   const auto ref = test_util::ref_backward_c2c<double>(8, 9, 10, idx, sparse.data());
   EXPECT_LT(test_util::rel_l2_error_complex(space.data(), ref.data(), space.size()), 1e-12);
 }
@@ -1348,12 +1386,12 @@ TEST(ThreadSafety, ConcurrentPlansSharingAllocator) {
             .set_allocator(alloc);
         const int n = 10 + w;
         const auto& problem = problems[static_cast<std::size_t>(w)];
-        spfft::Plan3DSparseR2C<double> plan(2, n, n + 1, n + 2, problem.indices, opts);
-        std::vector<double> space(plan.dense_buffer_size());
-        std::vector<std::complex<double>> back(plan.sparse_buffer_size());
+        spfft::Plan3DSparseR2C<double> plan(n, n + 1, n + 2, problem.indices, opts);
+        std::vector<double> space(plan.dense_buffer_size(2));
+        std::vector<std::complex<double>> back(plan.sparse_buffer_size(2));
         for (int rep = 0; rep < 5; ++rep) {
-          plan.backward(problem.values.data(), space.data());
-          plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+          plan.backward(2, problem.values.data(), space.data());
+          plan.forward(2, space.data(), back.data(), spfft::ScalingType::Full);
         }
         // The round trip is exact: omitted conjugates are only implied, never returned.
         if (test_util::rel_l2_error_complex(back.data(), problem.values.data(), back.size()) >=
@@ -1384,12 +1422,12 @@ TEST(ThreadSafety, ConcurrentDistinctPlans) {
         // Host explicitly: the default (Auto) would run on the GPU in GPU builds.
         spfft::Options opts;
         opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(2);
-        spfft::Plan3DSparseC2C<double> plan(2, n, n + 1, n + 2, idx, opts);
-        std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(), {1.0, -0.5});
-        std::vector<std::complex<double>> space(plan.dense_buffer_size());
-        plan.backward(sparse.data(), space.data());
-        std::vector<std::complex<double>> out(plan.sparse_buffer_size());
-        plan.forward(space.data(), out.data(), spfft::ScalingType::Full);
+        spfft::Plan3DSparseC2C<double> plan(n, n + 1, n + 2, idx, opts);
+        std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(2), {1.0, -0.5});
+        std::vector<std::complex<double>> space(plan.dense_buffer_size(2));
+        plan.backward(2, sparse.data(), space.data());
+        std::vector<std::complex<double>> out(plan.sparse_buffer_size(2));
+        plan.forward(2, space.data(), out.data(), spfft::ScalingType::Full);
         const double err =
             test_util::rel_l2_error_complex(out.data(), sparse.data(), sparse.size());
         if (err >= 1e-11) {
@@ -1416,46 +1454,46 @@ TEST(LocalBatchParallel, ThinGridLargeBatchC2CAndR2C) {
   const spfft::IntType batch = 8, dx = 12, dy = 10, dz = 2;
   {
     const std::vector<spfft::IntType> idx{0, 0, 0, 1, 0, 1, -1, 2, 0, 2, -1, 1};
-    spfft::Plan3DSparseC2C<double> plan(batch, dx, dy, dz, idx, opts);
-    std::vector<std::complex<double>> sparse(plan.sparse_buffer_size());
+    spfft::Plan3DSparseC2C<double> plan(dx, dy, dz, idx, opts);
+    std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(batch));
     for (std::size_t i = 0; i < sparse.size(); ++i) {
       sparse[i] = {0.5 + 0.1 * static_cast<double>(i), -0.3 * static_cast<double>(i % 7)};
     }
-    std::vector<std::complex<double>> space(plan.dense_buffer_size());
-    std::vector<std::complex<double>> back(plan.sparse_buffer_size());
-    plan.backward(sparse.data(), space.data());
-    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    std::vector<std::complex<double>> space(plan.dense_buffer_size(batch));
+    std::vector<std::complex<double>> back(plan.sparse_buffer_size(batch));
+    plan.backward(batch, sparse.data(), space.data());
+    plan.forward(batch, space.data(), back.data(), spfft::ScalingType::Full);
     EXPECT_LT(test_util::rel_l2_error_complex(back.data(), sparse.data(), sparse.size()), 1e-12);
 
     std::vector<double> field(static_cast<std::size_t>(dx * dy * dz));
     for (std::size_t i = 0; i < field.size(); ++i) {
       field[i] = 1.0 + 0.05 * static_cast<double>(i % 13);
     }
-    std::vector<std::complex<double>> bmf(plan.sparse_buffer_size());
-    plan.backward_multiply_forward(sparse.data(), field.data(), bmf.data(),
+    std::vector<std::complex<double>> bmf(plan.sparse_buffer_size(batch));
+    plan.backward_multiply_forward(batch, sparse.data(), field.data(), bmf.data(),
                                    spfft::ScalingType::Full);
     for (spfft::IntType b = 0; b < batch; ++b) {
       for (std::size_t i = 0; i < field.size(); ++i) {
         space[static_cast<std::size_t>(b) * field.size() + i] *= field[i];
       }
     }
-    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    plan.forward(batch, space.data(), back.data(), spfft::ScalingType::Full);
     EXPECT_LT(test_util::rel_l2_error_complex(bmf.data(), back.data(), back.size()), 1e-12);
   }
   {
     const auto problem =
         test_util::make_random_r2c_problem<double>(dx, dy, dz, batch, 0.4, true, true, 77);
-    spfft::Plan3DSparseR2C<double> plan(batch, dx, dy, dz, problem.indices, opts);
-    std::vector<double> space(plan.dense_buffer_size());
-    std::vector<std::complex<double>> back(plan.sparse_buffer_size());
-    plan.backward(problem.values.data(), space.data());
-    plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+    spfft::Plan3DSparseR2C<double> plan(dx, dy, dz, problem.indices, opts);
+    std::vector<double> space(plan.dense_buffer_size(batch));
+    std::vector<std::complex<double>> back(plan.sparse_buffer_size(batch));
+    plan.backward(batch, problem.values.data(), space.data());
+    plan.forward(batch, space.data(), back.data(), spfft::ScalingType::Full);
     EXPECT_LT(test_util::rel_l2_error_complex(back.data(), problem.values.data(), back.size()),
               1e-12);
 
     std::vector<double> field(static_cast<std::size_t>(dx * dy * dz), 2.5);
-    std::vector<std::complex<double>> bmf(plan.sparse_buffer_size());
-    plan.backward_multiply_forward(problem.values.data(), field.data(), bmf.data(),
+    std::vector<std::complex<double>> bmf(plan.sparse_buffer_size(batch));
+    plan.backward_multiply_forward(batch, problem.values.data(), field.data(), bmf.data(),
                                    spfft::ScalingType::Full);
     for (std::size_t i = 0; i < back.size(); ++i) {
       EXPECT_LT(std::abs(bmf[i] - 2.5 * problem.values[i]), 1e-11);
@@ -1820,22 +1858,22 @@ TEST(HostPool, DefaultAllocatorConcurrentPlansRoundtrip) {
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([&, t] {
       if (t % 2 == 0) {
-        spfft::Plan3DSparseC2C<double> plan(2, 16, 16, 16, c2c_indices, opts);
-        std::vector<std::complex<double>> space(plan.dense_buffer_size());
-        std::vector<std::complex<double>> back(plan.sparse_buffer_size());
+        spfft::Plan3DSparseC2C<double> plan(16, 16, 16, c2c_indices, opts);
+        std::vector<std::complex<double>> space(plan.dense_buffer_size(2));
+        std::vector<std::complex<double>> back(plan.sparse_buffer_size(2));
         for (int it = 0; it < 5; ++it) {
-          plan.backward(c2c_values.data(), space.data());
-          plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+          plan.backward(2, c2c_values.data(), space.data());
+          plan.forward(2, space.data(), back.data(), spfft::ScalingType::Full);
           EXPECT_LT(test_util::rel_l2_error_complex(back.data(), c2c_values.data(), back.size()),
                     1e-12);
         }
       } else {
-        spfft::Plan3DSparseR2C<float> plan(2, 20, 18, 16, p2.indices, opts);
-        std::vector<float> space(plan.dense_buffer_size());
-        std::vector<std::complex<float>> back(plan.sparse_buffer_size());
+        spfft::Plan3DSparseR2C<float> plan(20, 18, 16, p2.indices, opts);
+        std::vector<float> space(plan.dense_buffer_size(2));
+        std::vector<std::complex<float>> back(plan.sparse_buffer_size(2));
         for (int it = 0; it < 5; ++it) {
-          plan.backward(p2.values.data(), space.data());
-          plan.forward(space.data(), back.data(), spfft::ScalingType::Full);
+          plan.backward(2, p2.values.data(), space.data());
+          plan.forward(2, space.data(), back.data(), spfft::ScalingType::Full);
           EXPECT_LT(test_util::rel_l2_error_complex(back.data(), p2_ref.data(), back.size()), 1e-5);
         }
       }

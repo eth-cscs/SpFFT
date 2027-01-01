@@ -66,14 +66,15 @@ int main() {
   // Runs on the GPU if the build supports it and one is available, otherwise on the host.
   const spfft::Options opts;
 
-  spfft::Plan3DSparseC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
+  spfft::Plan3DSparseC2C<double> plan(dim_x, dim_y, dim_z, indices, opts);
 
-  std::vector<std::complex<double>> freq(plan.sparse_buffer_size());
-  std::vector<std::complex<double>> space(plan.dense_buffer_size());
+  const spfft::IntType batch_size = 1;  // number of transforms per call
+  std::vector<std::complex<double>> freq(plan.sparse_buffer_size(batch_size));
+  std::vector<std::complex<double>> space(plan.dense_buffer_size(batch_size));
 
   // Frequency -> space (unscaled), and back with 1 / (dim_x * dim_y * dim_z) scaling.
-  plan.backward(freq.data(), space.data());
-  plan.forward(space.data(), freq.data(), spfft::ScalingType::Full);
+  plan.backward(batch_size, freq.data(), space.data());
+  plan.forward(batch_size, space.data(), freq.data(), spfft::ScalingType::Full);
 }
 ```
 
@@ -90,13 +91,14 @@ SpfftPlan3DSparseC2CDouble plan = NULL;
 const int32_t indices[] = {0, 0, 0, 1, 0, 0, 0, -1, 2};
 
 spfft_options_create(&opts);
-spfft_plan_3d_sparse_c2c_double_create(&plan, 1, 16, 16, 16, 3, indices, opts);
+spfft_plan_3d_sparse_c2c_double_create(&plan, 16, 16, 16, 3, indices, opts);
 
-/* freq and space: double arrays of
-   2 * spfft_plan_3d_sparse_c2c_double_{sparse,dense}_buffer_size() elements. Complex values are
-   interleaved (real, imag) pairs. */
-spfft_plan_3d_sparse_c2c_double_backward(plan, freq, space, SPFFT_NO_SCALING);
-spfft_plan_3d_sparse_c2c_double_forward(plan, space, freq, SPFFT_FULL_SCALING);
+/* freq and space: double arrays of 2 * n elements, with n from
+   spfft_plan_3d_sparse_c2c_double_{sparse,dense}_buffer_size(plan, batch_size, &n). Complex values
+   are interleaved (real, imag) pairs. */
+const int32_t batch_size = 1;
+spfft_plan_3d_sparse_c2c_double_backward(plan, batch_size, freq, space, SPFFT_NO_SCALING);
+spfft_plan_3d_sparse_c2c_double_forward(plan, batch_size, space, freq, SPFFT_FULL_SCALING);
 
 spfft_plan_3d_sparse_c2c_double_destroy(plan);
 spfft_options_destroy(opts);
@@ -113,9 +115,10 @@ the intermediate grid. The multiplier contains one real value per local grid poi
 order and is shared across batches.
 
 ```cpp
-std::vector<double> field(plan.dense_buffer_size() / plan.batch_size(), 1.0);
-std::vector<std::complex<double>> result(plan.sparse_buffer_size());
-plan.backward_multiply_forward(freq.data(), field.data(), result.data(), spfft::ScalingType::Full);
+std::vector<double> field(plan.dense_buffer_size(1), 1.0);
+std::vector<std::complex<double>> result(plan.sparse_buffer_size(batch_size));
+plan.backward_multiply_forward(batch_size, freq.data(), field.data(), result.data(),
+                               spfft::ScalingType::Full);
 ```
 
 The three buffers must be disjoint. Scaling applies to the forward result only.
@@ -134,8 +137,8 @@ bench=build/bin/bench_spfft
 "$bench" --compare-product --case Si512-wf -t c2c --gpu -w 10 -n 100
 ```
 
-Use `-t r2c` for real transforms, `-P float` for single precision and `--json` for
-machine-readable results. Each pair times the combined call and a separate backward
+Use `-t r2c` for real transforms, `-P float` for single precision, `-b 8` for eight
+transforms per call (times are for the whole call) and `--json` for machine-readable results. Each pair times the combined call and a separate backward
 transform, in-place multiplication and scaled forward transform. Both paths share a plan,
 input coefficients and a deterministic real field. The benchmark checks the sparse outputs
 before timing and alternates the execution order. GPU runs use stream 0 and wait once per
@@ -159,9 +162,8 @@ A distributed plan takes a communicator and the local part of both domains:
 
 auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);  // duplicates the communicator
 const spfft::Options opts;
-spfft::Plan3DSparseC2C<double> plan(comm, batch_size, dim_x, dim_y, dim_z, dim_z_local,
-                                    local_indices, opts);
-plan.backward(freq.data(), slab.data());  // collective
+spfft::Plan3DSparseC2C<double> plan(comm, dim_x, dim_y, dim_z, dim_z_local, local_indices, opts);
+plan.backward(batch_size, freq.data(), slab.data());  // collective
 ```
 
 Prepare the options and local indices on every rank before entering the collective constructor.

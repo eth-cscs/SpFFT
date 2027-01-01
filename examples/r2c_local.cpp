@@ -40,15 +40,15 @@ int main() {
 
     // [create-plan]
     const spfft::Options opts;
-    spfft::Plan3DSparseR2C<double> plan(1, dim_x, dim_y, dim_z, indices, opts);
+    spfft::Plan3DSparseR2C<double> plan(dim_x, dim_y, dim_z, indices, opts);
     // [create-plan]
 
     // [execute]
-    std::vector<double> space(plan.dense_buffer_size());  // real values
-    std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size());
+    std::vector<double> space(plan.dense_buffer_size(1));  // real values
+    std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size(1));
 
-    plan.backward(freq.data(), space.data());
-    plan.forward(space.data(), freq_back.data(), spfft::ScalingType::Full);
+    plan.backward(1, freq.data(), space.data());
+    plan.forward(1, space.data(), freq_back.data(), spfft::ScalingType::Full);
     // [execute]
 
     double max_error = 0.0;

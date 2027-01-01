@@ -60,14 +60,15 @@ int main() {
 
     // [share-allocator]
     // Both plans are created from the same options, so they share the allocator.
-    spfft::Plan3DSparseC2C<float> small_plan(4, 32, 32, 32, indices, opts);
-    spfft::Plan3DSparseC2C<float> large_plan(4, 64, 64, 64, indices, opts);
+    spfft::Plan3DSparseC2C<float> small_plan(32, 32, 32, indices, opts);
+    spfft::Plan3DSparseC2C<float> large_plan(64, 64, 64, indices, opts);
     // [share-allocator]
 
+    const spfft::IntType batch_size = 4;
     for (spfft::Plan3DSparseC2C<float>* plan : {&small_plan, &large_plan}) {
-      std::vector<std::complex<float>> freq(plan->sparse_buffer_size(), {1.0F, 0.0F});
-      std::vector<std::complex<float>> space(plan->dense_buffer_size());
-      plan->backward(freq.data(), space.data());
+      std::vector<std::complex<float>> freq(plan->sparse_buffer_size(batch_size), {1.0F, 0.0F});
+      std::vector<std::complex<float>> space(plan->dense_buffer_size(batch_size));
+      plan->backward(batch_size, freq.data(), space.data());
     }
 
     std::printf("peak memory allocated through the custom allocator: %zu bytes\n",

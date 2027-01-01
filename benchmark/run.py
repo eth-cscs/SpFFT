@@ -32,6 +32,7 @@ def run_one(
     case: str,
     trans_type: str,
     precision: str,
+    batch_size: int,
     threads: int,
     ranks: int,
     warmup: int,
@@ -51,6 +52,8 @@ def run_one(
             trans_type,
             "-P",
             precision,
+            "-b",
+            str(batch_size),
             "-T",
             str(threads),
             "-w",
@@ -107,6 +110,13 @@ def main() -> int:
     )
     parser.add_argument("-t", "--type", choices=["c2c", "r2c"], default="c2c")
     parser.add_argument("-P", "--precision", choices=["double", "float"], default="double")
+    parser.add_argument(
+        "-b",
+        "--batch-size",
+        type=int,
+        default=1,
+        help="Transforms per call; times are for the whole call (default: %(default)s)",
+    )
     parser.add_argument("-T", "--threads", type=int, default=1)
     parser.add_argument("--ranks", type=int, default=1)
     parser.add_argument("-w", "--warmup", type=int, default=2)
@@ -136,6 +146,8 @@ def main() -> int:
         extra_args.append("--flush")
 
     title_extra = []
+    if args.batch_size != 1:
+        title_extra.append(f"batch size {args.batch_size}")
     if args.gpu:
         title_extra.append("GPU")
     if args.ranks > 1:
@@ -166,6 +178,7 @@ def main() -> int:
             case,
             args.type,
             args.precision,
+            args.batch_size,
             args.threads,
             args.ranks,
             args.warmup,

@@ -11,6 +11,9 @@ Both come from the plan's allocator. The default allocator takes memory from the
 allocator on the host and from the GPU runtime for pinned host and device memory, and pools it for
 reuse (see [below](#sharing-an-allocator-between-plans)).
 
+Distributed GPU plans need scratch memory for two sets of exchange buffers instead of one if the
+batch size is above 1 (see [Batches on GPUs](distribution.md#batches-on-gpus)).
+
 ## Custom allocators
 
 Derive from `spfft::Allocator` to supply memory from a pool (e.g. Umpire or RMM), to share scratch

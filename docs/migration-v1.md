@@ -11,8 +11,8 @@ exponent signs.
 | --- | --- |
 | `spfft::Transform` / `spfft::TransformFloat` | `spfft::Plan3DSparseC2C<double>` / `<float>`, `spfft::Plan3DSparseR2C<double>` / `<float>` |
 | `SPFFT_TRANS_C2C` / `SPFFT_TRANS_R2C` | the plan class |
-| `transform.backward(input, output)` | `plan.backward(input, output)` |
-| `transform.forward(input, output, scaling)` | `plan.forward(input, output, scaling)` |
+| `transform.backward(input, output)` | `plan.backward(batch_size, input, output)` |
+| `transform.forward(input, output, scaling)` | `plan.forward(batch_size, input, output, scaling)` |
 | `SPFFT_INDEX_TRIPLETS` | always `(x, y, z)` triplets |
 | `maxNumThreads` argument | `Options::set_num_threads()` |
 | `SPFFT_PU_HOST` / `SPFFT_PU_GPU` argument | `Options::set_processing_unit()`, which also accepts `ProcessingUnit::Auto` |
@@ -38,9 +38,9 @@ transform.forward(reinterpret_cast<const double*>(space), reinterpret_cast<doubl
 spfft::Options opts;
 opts.set_processing_unit(spfft::ProcessingUnit::Host).set_num_threads(num_threads);
 
-spfft::Plan3DSparseC2C<double> plan(/*batch_size=*/1, dim_x, dim_y, dim_z, indices, opts);
-plan.backward(freq, space);
-plan.forward(space, freq, spfft::ScalingType::Full);
+spfft::Plan3DSparseC2C<double> plan(dim_x, dim_y, dim_z, indices, opts);
+plan.backward(/*batch_size=*/1, freq, space);
+plan.forward(/*batch_size=*/1, space, freq, spfft::ScalingType::Full);
 ```
 
 ## Fortran
@@ -52,7 +52,7 @@ with `SPFFT_FORTRAN=ON`; see the [Fortran API](api/fortran.md).
 | --- | --- |
 | `type(c_ptr)` transform handle | `type(spfft_plan_c2c_double)` and the other plan types |
 | `errorCode = spfft_transform_create_independent(...)` | `call plan%create(..., ierr=ierr)` |
-| `errorCode = spfft_transform_backward_ptr(transform, input, output)` | `call plan%backward(input, output)` |
+| `errorCode = spfft_transform_backward_ptr(transform, input, output)` | `call plan%backward(batch_size, input, output)` |
 | space domain pointer from `spfft_transform_get_space_domain()` | an array that you allocate |
 | `spfft_grid_create_distributed(..., comm, ...)` | `spfft_mpi_comm_create()` from the module `spfft_mpi` |
 
@@ -79,7 +79,7 @@ variables such as `SPFFT_MPI` and `SPFFT_OMP` that describe the build. See
 
 ## Other changes
 
-- **Batches.** One plan can execute several transforms per call (`batch_size`); see
+- **Batches.** Every call executes `batch_size` transforms with the same plan; see
   [Transforms](concepts/transforms.md#batches).
 - **Scaling** is available for both directions.
 - **Buffers** are always yours: transforms read from and write to the buffers you pass, which on a

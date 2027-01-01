@@ -104,6 +104,9 @@ namespace spfft {
  *
  * Scratch workspace memory is requested transiently from the configured @c Allocator during
  * transform execution (and persistent internal buffers may be allocated at plan creation).
+ * Distributed GPU plans overlap MPI exchanges and FFTs within a batch. For batch sizes above 1,
+ * this needs scratch memory for two sets of exchange buffers instead of one, independent of the
+ * batch size.
  *
  * ## Thread safety & ownership
  *
@@ -123,7 +126,6 @@ public:
 
   /**
    * @brief Create a local (non-MPI) real-to-complex plan.
-   * @param batch_size Number of transforms to execute simultaneously (must be >= 1).
    * @param dim_x      Full grid size along x (must be >= 1).
    * @param dim_y      Full grid size along y (must be >= 1).
    * @param dim_z      Full grid size along z (must be >= 1).
@@ -141,8 +143,8 @@ public:
    * @throws GPUError            If a GPU runtime error occurs.
    * @throws GPUFFTError         If runtime compilation of GPU FFT kernels fails.
    */
-  Plan3DSparseR2C(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
-                  std::span<const IntType> indices, const Options& opts);
+  Plan3DSparseR2C(IntType dim_x, IntType dim_y, IntType dim_z, std::span<const IntType> indices,
+                  const Options& opts);
 
   /**
    * @brief Create a distributed (MPI) real-to-complex plan.
@@ -157,7 +159,6 @@ public:
    * @param comm        Communicator. The plan shares a reference to @p comm's underlying MPI
    *                    communicator without calling `MPI_Comm_dup` again. Create separate
    *                    Communicators to execute distributed plans concurrently.
-   * @param batch_size  Number of transforms to execute simultaneously (must be >= 1).
    * @param dim_x       Full grid size along x (must be >= 1).
    * @param dim_y       Full grid size along y (must be >= 1).
    * @param dim_z       Full (global) grid size along z (must be >= 1).
@@ -179,9 +180,8 @@ public:
    * @throws GPUError            If a GPU runtime error occurs.
    * @throws GPUFFTError         If runtime compilation of GPU FFT kernels fails.
    */
-  Plan3DSparseR2C(const Communicator& comm, IntType batch_size, IntType dim_x, IntType dim_y,
-                  IntType dim_z, IntType dim_z_local, std::span<const IntType> indices,
-                  const Options& opts);
+  Plan3DSparseR2C(const Communicator& comm, IntType dim_x, IntType dim_y, IntType dim_z,
+                  IntType dim_z_local, std::span<const IntType> indices, const Options& opts);
 
   ~Plan3DSparseR2C();
 
@@ -197,18 +197,23 @@ public:
    * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
    * @c nullptr if its corresponding buffer size is 0.
    *
-   * @param input   Sparse complex input in `[batch][element]` order
-   *                (`sparse_buffer_size()` complex elements; host or device memory on GPU).
-   * @param output  Dense real output in `[batch][z][y][x]` order
-   *                (`dense_buffer_size()` real elements; host or device memory on GPU).
-   * @param scaling Scaling to apply to the output.
-   * @throws InputError       If @p input or @p output is null for a non-zero buffer size, or if
-   *                          @p scaling is invalid.
+   * @param batch_size Number of transforms to execute (must be >= 1). Must be the same on all
+   *                   ranks of a distributed plan.
+   * @param input      Sparse complex input in `[batch][element]` order, with
+   *                   `sparse_buffer_size(batch_size)` complex elements (host or device
+   *                   memory on GPU).
+   * @param output     Dense real output in `[batch][z][y][x]` order, with
+   *                   `dense_buffer_size(batch_size)` real elements (host or device memory
+   *                   on GPU).
+   * @param scaling    Scaling to apply to the output.
+   * @throws InputError       If @p batch_size or @p scaling is invalid, or if @p input or
+   *                          @p output is null for a non-zero buffer size.
    * @throws MemoryAllocError If scratch workspace allocation fails.
    * @throws MPIError         If an MPI call fails.
    * @throws GPUError         If a GPU runtime error occurs.
    */
-  void backward(const std::complex<T>* input, T* output, ScalingType scaling = ScalingType::None);
+  void backward(IntType batch_size, const std::complex<T>* input, T* output,
+                ScalingType scaling = ScalingType::None);
 
   /**
    * @brief Execute the forward (real space -> complex frequency) transform.
@@ -216,18 +221,23 @@ public:
    * Must be out-of-place (`input` and `output` must not alias or overlap). Either pointer may be
    * @c nullptr if its corresponding buffer size is 0.
    *
-   * @param input   Dense real input in `[batch][z][y][x]` order
-   *                (`dense_buffer_size()` real elements; host or device memory on GPU).
-   * @param output  Sparse complex output in `[batch][element]` order
-   *                (`sparse_buffer_size()` complex elements; host or device memory on GPU).
-   * @param scaling Scaling to apply to the output.
-   * @throws InputError       If @p input or @p output is null for a non-zero buffer size, or if
-   *                          @p scaling is invalid.
+   * @param batch_size Number of transforms to execute (must be >= 1). Must be the same on all
+   *                   ranks of a distributed plan.
+   * @param input      Dense real input in `[batch][z][y][x]` order, with
+   *                   `dense_buffer_size(batch_size)` real elements (host or device memory
+   *                   on GPU).
+   * @param output     Sparse complex output in `[batch][element]` order, with
+   *                   `sparse_buffer_size(batch_size)` complex elements (host or device
+   *                   memory on GPU).
+   * @param scaling    Scaling to apply to the output.
+   * @throws InputError       If @p batch_size or @p scaling is invalid, or if @p input or
+   *                          @p output is null for a non-zero buffer size.
    * @throws MemoryAllocError If scratch workspace allocation fails.
    * @throws MPIError         If an MPI call fails.
    * @throws GPUError         If a GPU runtime error occurs.
    */
-  void forward(const T* input, std::complex<T>* output, ScalingType scaling = ScalingType::None);
+  void forward(IntType batch_size, const T* input, std::complex<T>* output,
+               ScalingType scaling = ScalingType::None);
 
   /**
    * @brief Transform to space, multiply pointwise by a real field, then transform back.
@@ -236,20 +246,21 @@ public:
    * The same field is used for every batch. All buffers must be disjoint and may be null
    * only when their local size is zero. GPU plans accept host or device pointers.
    *
-   * @param input Sparse input of sparse_buffer_size() complex elements.
+   * @param batch_size Number of transforms to execute (must be >= 1). Must be the same on all
+   *                   ranks of a distributed plan.
+   * @param input Sparse input of sparse_buffer_size(batch_size) complex elements.
    * @param multiplier Real field of dim_z_local() * dim_y() * dim_x() elements in [z][y][x] order.
-   * @param output Sparse output of sparse_buffer_size() complex elements.
+   * @param output Sparse output of sparse_buffer_size(batch_size) complex elements.
    * @param scaling Scaling applied once to the forward result.
-   * @throws InputError For invalid pointers, overlapping buffers or invalid scaling.
+   * @throws InputError For an invalid batch size or scaling, invalid pointers or
+   *                    overlapping buffers.
    * @throws MemoryAllocError If scratch allocation fails.
    * @throws MPIError If an MPI call fails.
    * @throws GPUError If a GPU runtime error occurs.
    */
-  void backward_multiply_forward(const std::complex<T>* input, const T* multiplier,
-                                 std::complex<T>* output, ScalingType scaling = ScalingType::None);
-
-  /** @brief Number of transforms executed in each batch. */
-  [[nodiscard]] IntType batch_size() const noexcept;
+  void backward_multiply_forward(IntType batch_size, const std::complex<T>* input,
+                                 const T* multiplier, std::complex<T>* output,
+                                 ScalingType scaling = ScalingType::None);
 
   /** @brief Global grid dimension along x. */
   [[nodiscard]] IntType dim_x() const noexcept;
@@ -272,13 +283,19 @@ public:
   /** @brief Total number of sparse frequency-domain elements per transform across all ranks. */
   [[nodiscard]] std::int64_t num_global_elements() const noexcept;
 
-  /** @brief Required real element count for the dense space-domain buffer (`batch_size *
-   * dim_z_local * dim_y * dim_x`). */
-  [[nodiscard]] std::size_t dense_buffer_size() const noexcept;
+  /**
+   * @brief Number of real elements in the dense buffer of @p batch_size transforms
+   *        (`batch_size * dim_z_local * dim_y * dim_x`).
+   * @throws InputError If @p batch_size is < 1 or the size overflows.
+   */
+  [[nodiscard]] std::size_t dense_buffer_size(IntType batch_size) const;
 
-  /** @brief Required complex element count for the sparse frequency-domain buffer (`batch_size *
-   * num_local_elements`). */
-  [[nodiscard]] std::size_t sparse_buffer_size() const noexcept;
+  /**
+   * @brief Number of complex elements in the sparse buffer of @p batch_size transforms
+   *        (`batch_size * num_local_elements`).
+   * @throws InputError If @p batch_size is < 1 or the size overflows.
+   */
+  [[nodiscard]] std::size_t sparse_buffer_size(IntType batch_size) const;
 
   /** @brief Resolved processing unit used by this plan (`Host` or `GPU`, never `Auto`). */
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept;

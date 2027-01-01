@@ -92,10 +92,10 @@ contains
     indices = 0
     call opts%create()
     call opts%set_processing_unit(processing_unit)
-    call c2c_float%create(1, 8, 8, 8, indices, opts)
-    call c2c_double%create(1, 8, 8, 8, indices, opts)
-    call r2c_float%create(1, 8, 8, 8, indices, opts)
-    call r2c_double%create(1, 8, 8, 8, indices, opts)
+    call c2c_float%create(8, 8, 8, indices, opts)
+    call c2c_double%create(8, 8, 8, indices, opts)
+    call r2c_float%create(8, 8, 8, indices, opts)
+    call r2c_double%create(8, 8, 8, indices, opts)
 
     call spfft_gpu_plan_device_id(c2c_float, device_id, has_value)
     call check((has_value .eqv. on_gpu) .and. device_id >= 0, 'c2c_float device_id')

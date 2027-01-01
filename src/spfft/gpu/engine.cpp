@@ -17,10 +17,9 @@ GpuEngine<T, R2C>::GpuEngine(std::unique_ptr<GpuPlan<T, R2C>> plan)
     : PlanLayout(*plan), plan_(std::move(plan)) {}
 
 template <SupportedFloat T, bool R2C>
-GpuEngine<T, R2C>::GpuEngine(IntType batch_size, IntType dim_x, IntType dim_y, IntType dim_z,
+GpuEngine<T, R2C>::GpuEngine(IntType dim_x, IntType dim_y, IntType dim_z,
                              std::span<const IntType> indices, const Options& opts)
-    : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(batch_size, dim_x, dim_y, dim_z, indices, opts)) {
-}
+    : GpuEngine(std::make_unique<GpuPlan<T, R2C>>(dim_x, dim_y, dim_z, indices, opts)) {}
 
 template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>::GpuEngine(PlanSetup setup, const Options& opts)
@@ -36,19 +35,22 @@ template <SupportedFloat T, bool R2C>
 GpuEngine<T, R2C>& GpuEngine<T, R2C>::operator=(GpuEngine&&) noexcept = default;
 
 template <SupportedFloat T, bool R2C>
-void GpuEngine<T, R2C>::backward(const Complex* input, Space* output, ScalingType scaling) {
-  plan_->backward(input, output, scaling);
+void GpuEngine<T, R2C>::backward(IntType batch_size, const Complex* input, Space* output,
+                                 ScalingType scaling) {
+  plan_->backward(batch_size, input, output, scaling);
 }
 
 template <SupportedFloat T, bool R2C>
-void GpuEngine<T, R2C>::forward(const Space* input, Complex* output, ScalingType scaling) {
-  plan_->forward(input, output, scaling);
+void GpuEngine<T, R2C>::forward(IntType batch_size, const Space* input, Complex* output,
+                                ScalingType scaling) {
+  plan_->forward(batch_size, input, output, scaling);
 }
 
 template <SupportedFloat T, bool R2C>
-void GpuEngine<T, R2C>::backward_multiply_forward(const Complex* input, const T* multiplier,
-                                                  Complex* output, ScalingType scaling) {
-  plan_->backward_multiply_forward(input, multiplier, output, scaling);
+void GpuEngine<T, R2C>::backward_multiply_forward(IntType batch_size, const Complex* input,
+                                                  const T* multiplier, Complex* output,
+                                                  ScalingType scaling) {
+  plan_->backward_multiply_forward(batch_size, input, multiplier, output, scaling);
 }
 
 template <SupportedFloat T, bool R2C>

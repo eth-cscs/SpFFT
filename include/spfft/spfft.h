@@ -232,6 +232,9 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
  *
  * Every transform call executes `batch_size` transforms (must be >= 1, and the same on all ranks of
  * a distributed plan). The buffer size functions return the sizes for a given `batch_size`.
+ * Distributed GPU plans overlap MPI exchanges and FFTs within a batch. For batch sizes above 1,
+ * this needs scratch memory for two sets of exchange buffers instead of one, independent of the
+ * batch size.
  *
  * Transforms are out-of-place: `input` and `output` must not alias or overlap.
  * `opts` may be NULL to use default options.

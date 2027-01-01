@@ -104,6 +104,9 @@ namespace spfft {
  *
  * Scratch workspace memory is requested transiently from the configured @c Allocator during
  * transform execution (and persistent internal buffers may be allocated at plan creation).
+ * Distributed GPU plans overlap MPI exchanges and FFTs within a batch. For batch sizes above 1,
+ * this needs scratch memory for two sets of exchange buffers instead of one, independent of the
+ * batch size.
  *
  * ## Thread safety & ownership
  *

@@ -87,6 +87,12 @@ Distributed GPU plans send the data through host memory by default, which works 
 GPU-aware MPI (e.g. with GPUDirect), use `opts.set_gpu_direct(true)` to pass device pointers to MPI
 directly instead. The build option `SPFFT_GPU_DIRECT=ON` changes the default.
 
-With a batch size above 1, distributed GPU plans overlap the exchange of one batch with the FFTs of
-others. This is faster than one call per transform, but needs scratch memory for the exchange
-buffers of two batches instead of one, independent of the batch size.
+## Batches on GPUs
+
+With a batch size above 1, distributed GPU plans overlap the MPI exchange of one transform with the
+FFTs of others in the batch, with or without GPU-aware MPI. This is usually faster than one call per
+transform.
+
+It needs scratch memory for the exchange buffers of two transforms instead of one, independent of
+the batch size. This applies to device memory and, unless GPU-direct is enabled, also to the pinned
+host memory that the data is sent through.

@@ -92,9 +92,13 @@ plan.backward_multiply_forward(batch_size, freq.data(), field.data(), result.dat
 
 The `batch_size` given to every call is the number of transforms executed together. It is not a
 property of the plan, so one plan can be used with different batch sizes. All ranks of a distributed
-plan have to pass the same `batch_size`; a mismatch throws `spfft::InputError` on all ranks. All transforms of a batch share the grid and the index set, and their data is stored one
-after another in the buffers (see [Data layout](layout.md)). Use a batch rather than separate
-calls when several data sets share a grid and an index set, for example several wave functions.
+plan have to pass the same `batch_size`; a mismatch throws `spfft::InputError` on all ranks. All
+transforms of a batch share the grid and the index set, and their data is stored one after another
+in the buffers (see [Data layout](layout.md)). Use a batch rather than separate calls when several
+data sets share a grid and an index set, for example several wave functions.
+
+Distributed GPU plans overlap MPI communication and FFTs within a batch, at the cost of more scratch
+memory (see [Batches on GPUs](distribution.md#batches-on-gpus)).
 
 ## Local and distributed plans
 

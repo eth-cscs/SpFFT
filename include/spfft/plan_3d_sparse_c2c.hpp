@@ -69,10 +69,17 @@ namespace spfft {
  * and the sparse elements are pencil-decomposed along `z`: all sparse elements belonging to the
  * same `(x, y)` z-column must reside on the same MPI rank. Empty local inputs (`dim_z_local == 0`
  * or `indices.empty()`) are valid. Exact duplicate `(x, y, z)` triplets or `(x, y)` columns split
- * across ranks throw @c InputError. If creating a distributed plan or one of its transforms fails
- * on any rank, it throws on all ranks: the error of the failing rank there, and an error of the
- * same type naming that rank elsewhere. The exception are GPU errors after the last MPI exchange
- * of a transform (in its final FFT stage or synchronization), which only the failing rank reports.
+ * across ranks throw @c InputError. If creating a distributed plan fails on any rank, it throws on
+ * all ranks: the error of the failing rank there, and an error of the same type naming that rank
+ * elsewhere.
+ *
+ * @warning Transforms of a distributed plan are collective, but do **not** check for consistency
+ * between ranks, to avoid additional communication. All ranks must call the same transform
+ * functions in the same order, with the same `batch_size` and `scaling`. Otherwise the behavior is
+ * undefined: ranks may deadlock or compute wrong results. Invalid arguments and other errors are
+ * only reported on the rank where they occur, while the other ranks may wait forever for its data.
+ * After an error in a transform on some ranks only, the plan and all others sharing its
+ * communicator must not be used for further transforms; typically, call `MPI_Abort()`.
  *
  * Transforms are out-of-place: `input` and `output` buffers must not alias or overlap.
  *
@@ -187,14 +194,15 @@ public:
    * @c nullptr if its corresponding buffer size is 0.
    *
    * @param batch_size Number of transforms to execute (must be >= 1). Must be the same on all
-   *                   ranks of a distributed plan.
+   *                   ranks of a distributed plan, which is not checked.
    * @param input      Sparse input in `[batch][element]` order, with
    *                   `sparse_buffer_size(batch_size)` complex elements (host or device
    *                   memory on GPU).
    * @param output     Dense output in `[batch][z][y][x]` order, with
    *                   `dense_buffer_size(batch_size)` complex elements (host or device
    *                   memory on GPU).
-   * @param scaling    Scaling to apply to the output.
+   * @param scaling    Scaling to apply to the output. Must be the same on all ranks of a
+   *                   distributed plan, which is not checked.
    * @throws InputError       If @p batch_size or @p scaling is invalid, or if @p input or
    *                          @p output is null for a non-zero buffer size.
    * @throws MemoryAllocError If scratch workspace allocation fails.
@@ -211,14 +219,15 @@ public:
    * @c nullptr if its corresponding buffer size is 0.
    *
    * @param batch_size Number of transforms to execute (must be >= 1). Must be the same on all
-   *                   ranks of a distributed plan.
+   *                   ranks of a distributed plan, which is not checked.
    * @param input      Dense input in `[batch][z][y][x]` order, with
    *                   `dense_buffer_size(batch_size)` complex elements (host or device
    *                   memory on GPU).
    * @param output     Sparse output in `[batch][element]` order, with
    *                   `sparse_buffer_size(batch_size)` complex elements (host or device
    *                   memory on GPU).
-   * @param scaling    Scaling to apply to the output.
+   * @param scaling    Scaling to apply to the output. Must be the same on all ranks of a
+   *                   distributed plan, which is not checked.
    * @throws InputError       If @p batch_size or @p scaling is invalid, or if @p input or
    *                          @p output is null for a non-zero buffer size.
    * @throws MemoryAllocError If scratch workspace allocation fails.
@@ -236,11 +245,12 @@ public:
    * only when their local size is zero. GPU plans accept host or device pointers.
    *
    * @param batch_size Number of transforms to execute (must be >= 1). Must be the same on all
-   *                   ranks of a distributed plan.
+   *                   ranks of a distributed plan, which is not checked.
    * @param input Sparse input of sparse_buffer_size(batch_size) complex elements.
    * @param multiplier Real field of dim_z_local() * dim_y() * dim_x() elements in [z][y][x] order.
    * @param output Sparse output of sparse_buffer_size(batch_size) complex elements.
-   * @param scaling Scaling applied once to the forward result.
+   * @param scaling Scaling applied once to the forward result. Must be the same on all ranks of
+   *                a distributed plan, which is not checked.
    * @throws InputError For an invalid batch size or scaling, invalid pointers or
    *                    overlapping buffers.
    * @throws MemoryAllocError If scratch allocation fails.

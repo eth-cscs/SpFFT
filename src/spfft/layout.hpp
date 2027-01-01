@@ -95,16 +95,18 @@ public:
   }
 }
 
-// Keeps the ranks of a distributed transform in step when local work fails on some of them, so
-// that no rank waits forever in a collective call the failed ranks never reach.
+// Keeps the ranks in step during distributed plan creation when local work fails on some of them,
+// so that no rank waits forever in a collective call the failed ranks never reach.
 //
 // Local work between collective calls runs through run(), which records the first exception
 // instead of throwing it and skips further work once one is recorded. agree() must be called
 // before each collective call: if the work failed on any rank, it throws on all ranks, with the
 // recorded error where it failed and an error of the same type naming the failed rank elsewhere.
-// finish() must be called after the last collective call to rethrow an error recorded since.
 // expect_equal() adds a value that the next agree() checks to be equal on all ranks, without
 // another collective call.
+//
+// Transforms do not use it: their only communication is the data exchange. An error on one rank is
+// thrown there only, and callers are responsible for matching calls (see the documentation).
 //
 // An inactive agreement (default-constructed: no collective calls follow) runs the work directly.
 class RankAgreement {
@@ -158,7 +160,9 @@ public:
     mpi_check(MPI_Allreduce(local, global, 3, MPI_INT64_T, MPI_MAX, comm_), "MPI_Allreduce");
     const bool check_equal = expected_.has_value();
     expected_.reset();
-    finish();
+    if (error_) {
+      std::rethrow_exception(std::exchange(error_, nullptr));
+    }
     const auto global_code = static_cast<IntType>(global[0] >> 32);
     if (global_code != SPFFT_SUCCESS) {
       throw_error_of_rank(global_code, static_cast<IntType>(kRankMask - (global[0] & kRankMask)),
@@ -168,21 +172,6 @@ public:
       throw InputError(expected_message_);
     }
 #endif
-  }
-
-  // Calls agree(), which throws, if the work already failed on this rank. Must be called before
-  // choosing the following agree() calls by a value that is invalid after a failure, such as the
-  // number of batches. It matches the first agree() of the other ranks.
-  void agree_if_failed() {
-    if (error_) {
-      agree();
-    }
-  }
-
-  void finish() {
-    if (error_) {
-      std::rethrow_exception(std::exchange(error_, nullptr));
-    }
   }
 
 private:
@@ -257,29 +246,6 @@ protected:
         buffers_overlap(output, sparse, multiplier, field)) {
       throw InputError("SpFFT: input, multiplier and output must not overlap");
     }
-  }
-
-  enum class TransformDirection { Forward, Backward, BackwardMultiplyForward };
-
-  // Agreement between the ranks for a transform (see RankAgreement). Active for
-  // plans that exchange data between ranks, also when they have no sticks at all, so that a
-  // failure on one rank fails the transform on all.
-  [[nodiscard]] RankAgreement transform_agreement([[maybe_unused]] TransformDirection direction,
-                                                  [[maybe_unused]] IntType batch_size,
-                                                  [[maybe_unused]] ScalingType scaling) const {
-#ifdef SPFFT_MPI
-    if (is_distributed_exchange_) {
-      RankAgreement agreement(Access::impl(*comm_)->comm, "Distributed transform");
-      // The operation is in [0, 6), so each combination has its own value.
-      const int operation =
-          static_cast<int>(direction) * 2 + (scaling == ScalingType::Full ? 1 : 0);
-      agreement.expect_equal(
-          static_cast<std::int64_t>(batch_size) * 6 + operation,
-          "SpFFT: Batch size, transform direction or scaling differs between MPI ranks");
-      return agreement;
-    }
-#endif
-    return {};
   }
 
   // Normalization factor 1 / (dim_x * dim_y * dim_z) for scaled transforms.

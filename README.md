@@ -30,8 +30,7 @@ FFT grid, and a sparse transform skips the work on the columns that are all zero
   grid in place. Input and output may be in host or device memory, and work can be submitted
   asynchronously to a user stream.
 - **MPI distribution**: the space grid is split into z-slabs and the frequencies into z-columns.
-  Optional GPU-aware MPI. An error on one rank is reported on all ranks, so no rank is left
-  waiting in a collective call.
+  Optional GPU-aware MPI. Transforms communicate nothing but the data itself.
 - **Plans you create once and reuse**: all setup (index analysis, FFT plans, persistent buffers)
   happens at plan creation. Transforms read from and write to buffers you own.
 - **Custom allocators** for host, pinned and device memory, e.g. to draw scratch memory from a pool
@@ -168,8 +167,10 @@ plan.backward(batch_size, freq.data(), slab.data());  // collective
 
 Prepare the options and local indices on every rank before entering the collective constructor.
 
-You choose both data splits. Plan creation and transforms are collective. Destroy all SpFFT
-objects holding a communicator before `MPI_Finalize()`.
+You choose both data splits. Plan creation and transforms are collective. All ranks must call the same
+transforms in the same order, with the same batch size and scaling. For performance, this is **not
+checked**, and a mismatch may deadlock or give wrong results. Destroy all SpFFT objects holding a
+communicator before `MPI_Finalize()`.
 
 ## Requirements
 

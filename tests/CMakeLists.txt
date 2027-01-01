@@ -79,6 +79,7 @@ if(SPFFT_MPI)
     gtest_mpi.cpp
     test_mpi.cpp
   )
+  target_include_directories(test_mpi PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(test_mpi PRIVATE SpFFT::mpi GTest::gtest)
   if(SPFFT_CUDA)
     target_link_libraries(test_mpi PRIVATE CUDA::cudart)

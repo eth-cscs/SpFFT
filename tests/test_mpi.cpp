@@ -23,6 +23,7 @@
 #endif
 
 #include "gtest_mpi.hpp"
+#include "spfft/layout.hpp"
 #include "test_util.hpp"
 
 #include <algorithm>
@@ -1301,12 +1302,11 @@ public:
   bool fail = false;
 };
 
-// Makes the transforms of a distributed plan fail on a single rank at a time, and expects them to
-// fail on all ranks, with the ranks still in step afterwards. Every rank holds sticks and z-planes,
-// so that every rank's buffers are non-empty.
+// Transforms report invalid arguments and allocation failures locally, before any communication:
+// only the failing rank makes the failing calls, which must neither block nor bring the ranks out
+// of step. Every rank holds sticks and z-planes, so that every rank's buffers are non-empty.
 template <spfft::SupportedFloat T, bool R2C>
-void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
-                                          spfft::ProcessingUnit pu) {
+void verify_local_transform_errors(const spfft::Communicator& comm, spfft::ProcessingUnit pu) {
   using C = std::complex<T>;
   using Dense = std::conditional_t<R2C, T, C>;
   using Plan = std::conditional_t<R2C, spfft::Plan3DSparseR2C<T>, spfft::Plan3DSparseC2C<T>>;
@@ -1358,65 +1358,28 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
 
   std::vector<T> field(plan->dense_buffer_size(batch) / batch, T(1));
   for (int failing_rank : {0, size - 1}) {
-    using spfft::InputError;
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->backward_multiply_forward(batch, sparse.data(), fail ? nullptr : field.data(),
-                                      back.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->backward(batch, fail ? nullptr : sparse.data(), dense.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->backward(batch, sparse.data(), fail ? nullptr : dense.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->forward(batch, fail ? nullptr : dense.data(), back.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->forward(batch, dense.data(), back.data(),
-                    fail ? invalid_scaling : spfft::ScalingType::Full);
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      // Aliased input and output
-      plan->backward(batch, fail ? reinterpret_cast<const C*>(dense.data()) : sparse.data(),
-                     dense.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->backward(fail ? 0 : batch, sparse.data(), dense.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->forward(fail ? -1 : batch, dense.data(), back.data());
-    });
-    expect_error_on_all_ranks_impl<InputError>(rank, failing_rank, [&](bool fail) {
-      plan->backward_multiply_forward(fail ? 0 : batch, sparse.data(), field.data(), back.data());
-    });
-    // Valid but differing batch sizes, directions or scaling types: InputError on all ranks.
-    if (size > 1) {
-      const int batch_size = rank == failing_rank ? 1 : batch;
-      EXPECT_THROW(plan->backward(batch_size, sparse.data(), dense.data()), InputError);
-      EXPECT_THROW(plan->forward(batch_size, dense.data(), back.data()), InputError);
-      EXPECT_THROW(
-          plan->backward_multiply_forward(batch_size, sparse.data(), field.data(), back.data()),
-          InputError);
-      if (rank == failing_rank) {
-        EXPECT_THROW(plan->forward(batch, dense.data(), back.data()), InputError);
-      } else {
-        EXPECT_THROW(plan->backward(batch, sparse.data(), dense.data()), InputError);
-      }
-      const auto scaling =
-          rank == failing_rank ? spfft::ScalingType::None : spfft::ScalingType::Full;
-      EXPECT_THROW(plan->backward(batch, sparse.data(), dense.data(), scaling), InputError);
-      EXPECT_THROW(plan->forward(batch, dense.data(), back.data(), scaling), InputError);
+    if (rank == failing_rank) {
+      using spfft::InputError;
+      const C* in = sparse.data();
+      const C* aliased = reinterpret_cast<const C*>(dense.data());
+      EXPECT_THROW(plan->backward(batch, nullptr, dense.data()), InputError);
+      EXPECT_THROW(plan->backward(batch, in, nullptr), InputError);
+      EXPECT_THROW(plan->backward(batch, aliased, dense.data()), InputError);
+      EXPECT_THROW(plan->backward(0, in, dense.data()), InputError);
+      EXPECT_THROW(plan->backward(batch, in, dense.data(), invalid_scaling), InputError);
+      EXPECT_THROW(plan->forward(batch, nullptr, back.data()), InputError);
+      EXPECT_THROW(plan->forward(-1, dense.data(), back.data()), InputError);
+      EXPECT_THROW(plan->forward(batch, dense.data(), back.data(), invalid_scaling), InputError);
+      EXPECT_THROW(plan->backward_multiply_forward(batch, in, nullptr, back.data()), InputError);
+      EXPECT_THROW(plan->backward_multiply_forward(0, in, field.data(), back.data()), InputError);
+
+      alloc->fail = true;
+      EXPECT_THROW(plan->backward(batch, in, dense.data()), spfft::MemoryAllocError);
+      EXPECT_THROW(plan->forward(batch, dense.data(), back.data()), spfft::MemoryAllocError);
+      EXPECT_THROW(plan->backward_multiply_forward(batch, in, field.data(), back.data()),
+                   spfft::MemoryAllocError);
+      alloc->fail = false;
     }
-    expect_error_on_all_ranks_impl<spfft::MemoryAllocError>(rank, failing_rank, [&](bool fail) {
-      alloc->fail = fail;
-      plan->forward(batch, dense.data(), back.data());
-    });
-    expect_error_on_all_ranks_impl<spfft::MemoryAllocError>(rank, failing_rank, [&](bool fail) {
-      alloc->fail = fail;
-      plan->backward_multiply_forward(batch, sparse.data(), field.data(), back.data());
-    });
-    alloc->fail = false;
 
     // The ranks are still in step: a round trip on the same plan is exact.
     std::fill(back.begin(), back.end(), C{});
@@ -1430,14 +1393,14 @@ void verify_transform_failure_on_one_rank(const spfft::Communicator& comm,
   }
 }
 
-TYPED_TEST(MpiTransformTest, TransformFailureOnOneRank) {
+TYPED_TEST(MpiTransformTest, LocalTransformErrors) {
   GTEST_MPI_GUARD;
   auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
-  verify_transform_failure_on_one_rank<TypeParam, false>(comm, spfft::ProcessingUnit::Host);
-  verify_transform_failure_on_one_rank<TypeParam, true>(comm, spfft::ProcessingUnit::Host);
+  verify_local_transform_errors<TypeParam, false>(comm, spfft::ProcessingUnit::Host);
+  verify_local_transform_errors<TypeParam, true>(comm, spfft::ProcessingUnit::Host);
 #ifdef SPFFT_GPU
-  verify_transform_failure_on_one_rank<TypeParam, false>(comm, spfft::ProcessingUnit::GPU);
-  verify_transform_failure_on_one_rank<TypeParam, true>(comm, spfft::ProcessingUnit::GPU);
+  verify_local_transform_errors<TypeParam, false>(comm, spfft::ProcessingUnit::GPU);
+  verify_local_transform_errors<TypeParam, true>(comm, spfft::ProcessingUnit::GPU);
 #endif
 }
 
@@ -1632,6 +1595,7 @@ TEST(MpiEdgeAndErrors, CommunicatorLifetimeAndCMpiApi) {
   }
 }
 
+// Plan creation fails on all ranks if one of them throws an exception unknown to SpFFT.
 TEST(MpiEdgeCases, RankAgreementUnknownErrorCode) {
   GTEST_MPI_GUARD;
   int rank = 0, size = 0;
@@ -1641,44 +1605,20 @@ TEST(MpiEdgeCases, RankAgreementUnknownErrorCode) {
     GTEST_SKIP() << "Requires at least 2 MPI ranks";
   }
 
-  struct ThrowingHostAllocator final : public spfft::Allocator {
-    bool should_throw = false;
-    void* allocate(std::size_t size_bytes, std::size_t alignment, spfft::MemoryType /*type*/,
-                   void* /*gpu_stream*/) override {
-      if (should_throw) {
-        throw std::runtime_error("custom non-SpFFT failure");
-      }
-      const std::size_t align = std::max(alignment, alignof(void*));
-      const std::size_t rounded = ((size_bytes + align - 1) / align) * align;
-      return std::aligned_alloc(align, rounded);
+  spfft::detail::RankAgreement agreement(MPI_COMM_WORLD, "Test");
+  agreement.run([&] {
+    if (rank == 0) {
+      throw std::runtime_error("custom non-SpFFT failure");
     }
-    void deallocate(void* ptr, std::size_t /*size_bytes*/, std::size_t /*alignment*/,
-                    spfft::MemoryType /*type*/, void* /*gpu_stream*/) noexcept override {
-      std::free(ptr);
-    }
-  };
-
-  auto alloc = std::make_shared<ThrowingHostAllocator>();
-  auto comm = spfft::mpi::make_communicator(MPI_COMM_WORLD);
-  spfft::Options opts;
-  opts.set_processing_unit(spfft::ProcessingUnit::Host).set_allocator(alloc);
-
-  const int dz_local = compute_dim_z_local(8, rank, size, 0);
-  const std::vector<spfft::IntType> idx =
-      (rank == 0) ? std::vector<spfft::IntType>{0, 0, 0} : std::vector<spfft::IntType>{};
-  spfft::Plan3DSparseC2C<double> plan(comm, 4, 4, 8, dz_local, idx, opts);
-  std::vector<std::complex<double>> sparse(plan.sparse_buffer_size(1), {1.0, 0.0});
-  std::vector<std::complex<double>> space(plan.dense_buffer_size(1));
-
-  // Make rank 0 throw a non-SpFFT std::runtime_error during backward workspace allocation.
-  alloc->should_throw = (rank == 0);
+  });
   SpfftError observed = SPFFT_SUCCESS;
   try {
-    plan.backward(1, sparse.empty() ? nullptr : sparse.data(),
-                  space.empty() ? nullptr : space.data());
+    agreement.agree();
   } catch (const spfft::GenericError& e) {
+    EXPECT_NE(rank, 0);
     observed = e.error_code();
   } catch (const std::runtime_error&) {
+    EXPECT_EQ(rank, 0);
     observed = SPFFT_UNKNOWN_ERROR;
   }
   EXPECT_EQ(observed, SPFFT_UNKNOWN_ERROR);

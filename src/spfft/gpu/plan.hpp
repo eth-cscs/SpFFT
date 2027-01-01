@@ -68,45 +68,37 @@ public:
   GpuPlan& operator=(GpuPlan&&) = delete;
 
   void forward(IntType batch_size, const Space* input, Complex* output, ScalingType scaling) {
-    // Local work that can fail runs through the agreement, so that a failure on one rank is
-    // reported on all ranks before the next collective call (see RankAgreement).
-    RankAgreement agreement = transform_agreement(TransformDirection::Forward, batch_size, scaling);
     BatchLayout batch;
     std::optional<GpuDeviceGuard> guard;
     bool input_on_device = true;
     bool output_on_device = true;
-    agreement.run([&] {
-      // The device first: work below (also unwinding) uses it.
-      if (num_global_sticks_ > 0) {
-        guard.emplace(device_id_);
-      }
-      batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
-      check_scaling(scaling);
-      if (batch.dense_size > 0 && input == nullptr) {
-        throw InputError("SpFFT: input pointer must not be null");
-      }
-      if (batch.sparse_size > 0 && output == nullptr) {
-        throw InputError("SpFFT: output pointer must not be null");
-      }
-      if (buffers_overlap(input, batch.dense_size * sizeof(Space), output,
-                          batch.sparse_size * sizeof(Complex))) {
-        throw InputError("SpFFT: input and output buffers must not alias or overlap");
-      }
-      if (num_global_sticks_ > 0) {
-        // A device buffer the FFT library cannot use directly is staged like a host buffer. Empty
-        // buffers are never accessed.
-        input_on_device = batch.dense_size == 0 || (gpu_is_device_pointer(input, device_id_) &&
-                                                    dense_fft_aligned(input, batch.size));
-        output_on_device = batch.sparse_size == 0 ||
-                           (gpu_is_device_pointer(output, device_id_) && sparse_aligned(output));
-      } else if (batch.dense_size > 0) {
+    // The device first: work below (also unwinding) uses it.
+    if (num_global_sticks_ > 0) {
+      guard.emplace(device_id_);
+    }
+    batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
+    check_scaling(scaling);
+    if (batch.dense_size > 0 && input == nullptr) {
+      throw InputError("SpFFT: input pointer must not be null");
+    }
+    if (batch.sparse_size > 0 && output == nullptr) {
+      throw InputError("SpFFT: output pointer must not be null");
+    }
+    if (buffers_overlap(input, batch.dense_size * sizeof(Space), output,
+                        batch.sparse_size * sizeof(Complex))) {
+      throw InputError("SpFFT: input and output buffers must not alias or overlap");
+    }
+    if (num_global_sticks_ > 0) {
+      // A device buffer the FFT library cannot use directly is staged like a host buffer. Empty
+      // buffers are never accessed.
+      input_on_device = batch.dense_size == 0 || (gpu_is_device_pointer(input, device_id_) &&
+                                                  dense_fft_aligned(input, batch.size));
+      output_on_device = batch.sparse_size == 0 ||
+                         (gpu_is_device_pointer(output, device_id_) && sparse_aligned(output));
+    } else {
+      if (batch.dense_size > 0) {
         std::ignore = gpu_is_device_pointer(input, device_id_);  // rejects other devices' memory
       }
-    });
-    agreement.agree_if_failed();
-
-    if (num_global_sticks_ == 0) {
-      agreement.agree();
       return;
     }
 
@@ -114,55 +106,42 @@ public:
     if (!is_distributed_exchange_) {
       forward_local(batch, input, output, scaled, input_on_device, output_on_device);
     } else {
-      forward_mpi(batch, input, output, scaled, input_on_device, output_on_device, agreement);
+      forward_mpi(batch, input, output, scaled, input_on_device, output_on_device);
     }
   }
 
   void backward_multiply_forward(IntType batch_size, const Complex* input, const T* multiplier,
                                  Complex* output, ScalingType scaling) {
-    auto agreement =
-        transform_agreement(TransformDirection::BackwardMultiplyForward, batch_size, scaling);
-    BatchLayout batch;
-    std::optional<GpuDeviceGuard> guard;
+    const BatchLayout batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
+    check_scaling(scaling);
+    check_product_buffers(batch, input, multiplier, output);
+    const GpuDeviceGuard guard(device_id_);
     GpuBuffer<T> field;
     GpuBuffer<Space> grid;
     GpuBuffer<Complex> work;
     SparseStaging staging;
     bool device_input = true, device_output = true;
-    agreement.run([&] {
-      batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
-      check_scaling(scaling);
-      check_product_buffers(batch, input, multiplier, output);
-      guard.emplace(device_id_);
-      if (batch.sparse_size) {
-        device_input = gpu_is_device_pointer(input, device_id_) && sparse_aligned(input);
-        device_output = gpu_is_device_pointer(output, device_id_) && sparse_aligned(output);
-      }
-      if (local_grid_size_ && !gpu_is_device_pointer(multiplier, device_id_) &&
-          num_global_sticks_) {
-        field = alloc_gpu<T>(local_grid_size_);
-      }
-      if (num_global_sticks_) {
-        grid = alloc_gpu<Space>(local_grid_size_);
-      }
-    });
-    agreement.agree_if_failed();
+    if (batch.sparse_size) {
+      device_input = gpu_is_device_pointer(input, device_id_) && sparse_aligned(input);
+      device_output = gpu_is_device_pointer(output, device_id_) && sparse_aligned(output);
+    }
+    if (local_grid_size_ && !gpu_is_device_pointer(multiplier, device_id_) && num_global_sticks_) {
+      field = alloc_gpu<T>(local_grid_size_);
+    }
     if (!num_global_sticks_) {
-      agreement.agree();
       return;
     }
+    grid = alloc_gpu<Space>(local_grid_size_);
 
     GpuStreamSyncGuard copies(stream_, device_id_);
-    agreement.run([&] {
-      if (!field.empty()) {
-        gpu_memcpy_async(field.data(), multiplier, field.bytes(), kMemcpyDefault, stream_);
-        multiplier = field.data();
-      }
-    });
+    if (!field.empty()) {
+      gpu_memcpy_async(field.data(), multiplier, field.bytes(), kMemcpyDefault, stream_);
+      multiplier = field.data();
+    }
     const bool scaled = scaling == ScalingType::Full;
     if (is_distributed_exchange_) {
       backward_multiply_forward_mpi(batch, input, multiplier, output, grid.data(), scaled,
-                                    device_input, device_output, !field.empty(), agreement);
+                                    device_input, device_output, !field.empty());
     } else {
       // Reuse the grid and FFT scratch across batches and both directions.
       work = alloc_gpu<Complex>(std::max(fft_->backward_work_size(), fft_->forward_work_size()));
@@ -191,50 +170,38 @@ public:
   }
 
   void backward(IntType batch_size, const Complex* input, Space* output, ScalingType scaling) {
-    // Local work that can fail runs through the agreement, so that a failure on one rank is
-    // reported on all ranks before the next collective call (see RankAgreement).
-    RankAgreement agreement =
-        transform_agreement(TransformDirection::Backward, batch_size, scaling);
     BatchLayout batch;
     std::optional<GpuDeviceGuard> guard;
     bool input_on_device = true;
     bool output_on_device = true;
-    agreement.run([&] {
-      // The device first: work below (also unwinding) uses it.
-      if (num_global_sticks_ > 0) {
-        guard.emplace(device_id_);
-      }
-      batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
-      check_scaling(scaling);
-      if (batch.sparse_size > 0 && input == nullptr) {
-        throw InputError("SpFFT: input pointer must not be null");
-      }
-      if (batch.dense_size > 0 && output == nullptr) {
-        throw InputError("SpFFT: output pointer must not be null");
-      }
-      if (buffers_overlap(input, batch.sparse_size * sizeof(Complex), output,
-                          batch.dense_size * sizeof(Space))) {
-        throw InputError("SpFFT: input and output buffers must not alias or overlap");
-      }
-      if (num_global_sticks_ > 0) {
-        // A device buffer the FFT library cannot use directly is staged like a host buffer. Empty
-        // buffers are never accessed.
-        input_on_device = batch.sparse_size == 0 ||
-                          (gpu_is_device_pointer(input, device_id_) && sparse_aligned(input));
-        output_on_device = batch.dense_size == 0 || (gpu_is_device_pointer(output, device_id_) &&
-                                                     dense_fft_aligned(output, batch.size));
-      }
-    });
-    agreement.agree_if_failed();
+    // The device first: work below (also unwinding) uses it.
+    if (num_global_sticks_ > 0) {
+      guard.emplace(device_id_);
+    }
+    batch = make_batch_layout(batch_size, sizeof(Space), sizeof(Complex));
+    check_scaling(scaling);
+    if (batch.sparse_size > 0 && input == nullptr) {
+      throw InputError("SpFFT: input pointer must not be null");
+    }
+    if (batch.dense_size > 0 && output == nullptr) {
+      throw InputError("SpFFT: output pointer must not be null");
+    }
+    if (buffers_overlap(input, batch.sparse_size * sizeof(Complex), output,
+                        batch.dense_size * sizeof(Space))) {
+      throw InputError("SpFFT: input and output buffers must not alias or overlap");
+    }
+    if (num_global_sticks_ > 0) {
+      // A device buffer the FFT library cannot use directly is staged like a host buffer. Empty
+      // buffers are never accessed.
+      input_on_device = batch.sparse_size == 0 ||
+                        (gpu_is_device_pointer(input, device_id_) && sparse_aligned(input));
+      output_on_device = batch.dense_size == 0 || (gpu_is_device_pointer(output, device_id_) &&
+                                                   dense_fft_aligned(output, batch.size));
+    }
 
     if (num_global_sticks_ == 0) {
-      // No sticks on any rank: zero the output, once all ranks validated their arguments.
-      bool output_device = false;
-      agreement.run([&] {
-        output_device = batch.dense_size > 0 && gpu_is_device_pointer(output, device_id_);
-      });
-      agreement.agree();
-      if (output_device) {
+      // No sticks on any rank: zero the output.
+      if (batch.dense_size > 0 && gpu_is_device_pointer(output, device_id_)) {
         GpuDeviceGuard zero_guard(device_id_);
         gpu_memset_async(output, 0, batch.dense_size * sizeof(Space), stream_);
         if (sync_on_return_) {
@@ -250,7 +217,7 @@ public:
     if (!is_distributed_exchange_) {
       backward_local(batch, input, output, scaled, input_on_device, output_on_device);
     } else {
-      backward_mpi(batch, input, output, scaled, input_on_device, output_on_device, agreement);
+      backward_mpi(batch, input, output, scaled, input_on_device, output_on_device);
     }
   }
 
@@ -637,9 +604,6 @@ private:
   }
 #endif
 
-  // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
-  // RankAgreement).
-  //
   // Batches are pipelined: during the exchange of batch b, the GPU runs the xy stage of batch b - 1
   // and the z stage of batch b + 1, which are enqueued before the (blocking) MPI call. A
   // non-blocking exchange would not help, since MPI may only progress inside of MPI calls. Batches
@@ -651,7 +615,7 @@ private:
   // batch b, before the xy stage of batch b: it only waits for the z stage of batch b + 1, which
   // the next exchange needs anyway.
   void backward_mpi(const BatchLayout& batch, const Complex* input, Space* output, bool scaled,
-                    bool input_on_device, bool output_on_device, RankAgreement& agreement) {
+                    bool input_on_device, bool output_on_device) {
 #ifdef SPFFT_MPI
     const bool wait_for_output = !output_on_device || sync_on_return_;
     const std::size_t sticks_elems =
@@ -669,24 +633,22 @@ private:
     // Waits for the copies of the caller's buffers and the pinned buffers when an exception leaves
     // (destroyed before the buffers).
     GpuStreamSyncGuard copies(stream_, device_id_);
-    agreement.run([&] {
-      if (!input_on_device && batch.sparse_size > 0) {
-        d_sparse_in = alloc_gpu<Complex>(static_cast<std::size_t>(num_local_elements_));
-      }
-      if (!output_on_device && has_planes) {
-        d_out = alloc_gpu<Space>(local_grid_size_);
-      }
+    if (!input_on_device && batch.sparse_size > 0) {
+      d_sparse_in = alloc_gpu<Complex>(static_cast<std::size_t>(num_local_elements_));
+    }
+    if (!output_on_device && has_planes) {
+      d_out = alloc_gpu<Space>(local_grid_size_);
+    }
 
-      for (std::size_t i = 0; i < num_buffers; ++i) {
-        buffers[i] =
-            alloc_exchange_buffers(sticks_elems, space_exch_elems,
-                                   has_sticks ? fft_->backward_z_work_size() : std::size_t{0},
-                                   has_planes ? fft_->backward_xy_work_size() : std::size_t{0});
-      }
-      if (!use_gpu_direct_ && space_exch_elems > 0 && !wait_for_output) {
-        h2d_recv_event = GpuEventHandle(device_id_);
-      }
-    });
+    for (std::size_t i = 0; i < num_buffers; ++i) {
+      buffers[i] =
+          alloc_exchange_buffers(sticks_elems, space_exch_elems,
+                                 has_sticks ? fft_->backward_z_work_size() : std::size_t{0},
+                                 has_planes ? fft_->backward_xy_work_size() : std::size_t{0});
+    }
+    if (!use_gpu_direct_ && space_exch_elems > 0 && !wait_for_output) {
+      h2d_recv_event = GpuEventHandle(device_id_);
+    }
 
     auto batch_input = [&](IntType b) {
       return input + static_cast<std::size_t>(b) * static_cast<std::size_t>(num_local_elements_);
@@ -710,60 +672,48 @@ private:
       enqueue_send(freq_side(buf), space_side(buf), buf.send_ready);
     };
 
-    agreement.run([&] {
-      stage_input(0);
-      enqueue_z(0);
-      if (batch.size > 1) {
-        stage_input(1);
-      }
-    });
+    stage_input(0);
+    enqueue_z(0);
+    if (batch.size > 1) {
+      stage_input(1);
+    }
     for (IntType b = 0; b < batch.size; ++b) {
       ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
-      agreement.run([&] {
-        // Runs after the xy stage of batch b - 1, during the exchange of batch b.
-        if (b + 1 < batch.size) {
-          enqueue_z(b + 1);
-        }
-        buf.send_ready.synchronize();
-      });
-      agreement.agree();
+      // Runs after the xy stage of batch b - 1, during the exchange of batch b.
+      if (b + 1 < batch.size) {
+        enqueue_z(b + 1);
+      }
+      buf.send_ready.synchronize();
 
       // 2. MPI all-to-all exchange: array2 (freq_buf) -> array1 (space_buf).
       exchange(freq_side(buf), space_side(buf));
 
-      agreement.run([&] {
-        if (b < batch.size - 2) {
-          stage_input(b + 2);
-        }
-        enqueue_receive(space_side(buf));
-        if (h2d_recv_event.get() && b == batch.size - 1) {
-          h2d_recv_event.record(stream_);
-        }
+      if (b < batch.size - 2) {
+        stage_input(b + 2);
+      }
+      enqueue_receive(space_side(buf));
+      if (h2d_recv_event.get() && b == batch.size - 1) {
+        h2d_recv_event.record(stream_);
+      }
 
-        // 3. xy FFT of the local planes from space_buf (array1), with array2 as work.
-        if (has_planes) {
-          Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
-          Space* target = output_on_device ? batch_out : d_out.data();
-          fft_->backward_xy(buf.array1.data(), target, buf.array2.data());
-          if (!output_on_device) {
-            gpu_memcpy_async(batch_out, target, local_grid_size_ * sizeof(Space), kMemcpyDefault,
-                             stream_);
-          }
+      // 3. xy FFT of the local planes from space_buf (array1), with array2 as work.
+      if (has_planes) {
+        Space* batch_out = output + static_cast<std::size_t>(b) * local_grid_size_;
+        Space* target = output_on_device ? batch_out : d_out.data();
+        fft_->backward_xy(buf.array1.data(), target, buf.array2.data());
+        if (!output_on_device) {
+          gpu_memcpy_async(batch_out, target, local_grid_size_ * sizeof(Space), kMemcpyDefault,
+                           stream_);
         }
-      });
+      }
     }
 
-    agreement.run([&] {
-      if (wait_for_output) {
-        gpu_stream_synchronize(stream_);
-      } else if (!use_gpu_direct_ && space_exch_elems > 0) {
-        // Ensure the final H2D transfer from pinned h_space_buf finished before releasing it.
-        h2d_recv_event.synchronize();
-      }
-    });
-    // On failure leave the copy guard armed. Errors after the last exchange are reported on this
-    // rank only (as documented), without another collective call.
-    agreement.finish();
+    if (wait_for_output) {
+      gpu_stream_synchronize(stream_);
+    } else if (!use_gpu_direct_ && space_exch_elems > 0) {
+      // Ensure the final H2D transfer from pinned h_space_buf finished before releasing it.
+      h2d_recv_event.synchronize();
+    }
     copies.dismiss();
 #else
     (void)batch;
@@ -772,13 +722,9 @@ private:
     (void)scaled;
     (void)input_on_device;
     (void)output_on_device;
-    (void)agreement;
 #endif
   }
 
-  // Local GPU work runs through agreement, which is agreed on before each MPI exchange (see
-  // RankAgreement).
-  //
   // Batches are pipelined as in backward_mpi: during the exchange of batch b, the GPU runs the z
   // stage of batch b - 1 and the xy stage of batch b + 1.
   //
@@ -786,7 +732,7 @@ private:
   // backward_mpi), so batch b - 1 is copied right after the exchange of batch b: it only waits for
   // the xy stage of batch b + 1, which the next exchange needs anyway.
   void forward_mpi(const BatchLayout& batch, const Space* input, Complex* output, bool scaled,
-                   bool input_on_device, bool output_on_device, RankAgreement& agreement) {
+                   bool input_on_device, bool output_on_device) {
 #ifdef SPFFT_MPI
     const std::size_t sticks_elems =
         static_cast<std::size_t>(num_local_sticks_) * static_cast<std::size_t>(dim_z_);
@@ -803,26 +749,23 @@ private:
     // Waits for the copies of the caller's buffers and the pinned buffers when an exception leaves
     // (destroyed before the buffers).
     GpuStreamSyncGuard copies(stream_, device_id_);
-    agreement.run([&] {
-      if (!output_on_device && batch.sparse_size > 0) {
-        d_sparse_out = alloc_gpu<Complex>(static_cast<std::size_t>(num_local_elements_));
-      }
-      if (!input_on_device && local_grid_size_ > 0) {
-        d_space_in = alloc_gpu<Space>(local_grid_size_);
-      }
+    if (!output_on_device && batch.sparse_size > 0) {
+      d_sparse_out = alloc_gpu<Complex>(static_cast<std::size_t>(num_local_elements_));
+    }
+    if (!input_on_device && local_grid_size_ > 0) {
+      d_space_in = alloc_gpu<Space>(local_grid_size_);
+    }
 
-      for (std::size_t i = 0; i < num_buffers; ++i) {
-        buffers[i] =
-            alloc_exchange_buffers(sticks_elems, space_exch_elems,
-                                   has_sticks ? fft_->forward_z_work_size() : std::size_t{0},
-                                   has_planes ? fft_->forward_xy_work_size() : std::size_t{0});
-      }
-      // Only needed when the stream is not synchronized at the end anyway.
-      if (!use_gpu_direct_ && sticks_elems > 0 && !sync_on_return_ && output_on_device &&
-          input_on_device) {
-        h2d_recv_event = GpuEventHandle(device_id_);
-      }
-    });
+    for (std::size_t i = 0; i < num_buffers; ++i) {
+      buffers[i] = alloc_exchange_buffers(
+          sticks_elems, space_exch_elems, has_sticks ? fft_->forward_z_work_size() : std::size_t{0},
+          has_planes ? fft_->forward_xy_work_size() : std::size_t{0});
+    }
+    // Only needed when the stream is not synchronized at the end anyway.
+    if (!use_gpu_direct_ && sticks_elems > 0 && !sync_on_return_ && output_on_device &&
+        input_on_device) {
+      h2d_recv_event = GpuEventHandle(device_id_);
+    }
 
     // 1. xy FFT of the local planes of batch b into space_buf (array1), and the copies that make
     // the send buffer ready for the exchange. Only enqueues work.
@@ -852,48 +795,38 @@ private:
       }
     };
 
-    agreement.run([&] { enqueue_xy(0); });
+    enqueue_xy(0);
     for (IntType b = 0; b < batch.size; ++b) {
       ExchangeBuffers& buf = buffers[static_cast<std::size_t>(b) % num_buffers];
-      agreement.run([&] {
-        // Runs after the z stage of batch b - 1, during the exchange of batch b.
-        if (b + 1 < batch.size) {
-          enqueue_xy(b + 1);
-        }
-        buf.send_ready.synchronize();
-      });
-      agreement.agree();
+      // Runs after the z stage of batch b - 1, during the exchange of batch b.
+      if (b + 1 < batch.size) {
+        enqueue_xy(b + 1);
+      }
+      buf.send_ready.synchronize();
 
       // 2. MPI all-to-all exchange: array1 (space_buf) -> array2 (freq_buf).
       exchange(space_side(buf), freq_side(buf));
 
-      agreement.run([&] {
-        unstage_output(b - 1);
-        enqueue_receive(freq_side(buf));
-        if (h2d_recv_event.get() && b == batch.size - 1) {
-          h2d_recv_event.record(stream_);
-        }
+      unstage_output(b - 1);
+      enqueue_receive(freq_side(buf));
+      if (h2d_recv_event.get() && b == batch.size - 1) {
+        h2d_recv_event.record(stream_);
+      }
 
-        // 3. z FFT of the local sticks from freq_buf (array2) into the sparse output, with array1
-        // as work.
-        if (has_sticks) {
-          Complex* target = d_sparse_out.empty() ? batch_output(b) : d_sparse_out.data();
-          fft_->forward_z(buf.array2.data(), target, buf.array1.data(), scaled);
-        }
-      });
+      // 3. z FFT of the local sticks from freq_buf (array2) into the sparse output, with array1
+      // as work.
+      if (has_sticks) {
+        Complex* target = d_sparse_out.empty() ? batch_output(b) : d_sparse_out.data();
+        fft_->forward_z(buf.array2.data(), target, buf.array1.data(), scaled);
+      }
     }
 
-    agreement.run([&] {
-      unstage_output(batch.size - 1);
-      if (sync_on_return_ || !output_on_device || !input_on_device) {
-        gpu_stream_synchronize(stream_);
-      } else if (!use_gpu_direct_ && sticks_elems > 0) {
-        h2d_recv_event.synchronize();
-      }
-    });
-    // Errors after the last exchange are reported on this rank only (as documented), without
-    // another collective call.
-    agreement.finish();
+    unstage_output(batch.size - 1);
+    if (sync_on_return_ || !output_on_device || !input_on_device) {
+      gpu_stream_synchronize(stream_);
+    } else if (!use_gpu_direct_ && sticks_elems > 0) {
+      h2d_recv_event.synchronize();
+    }
     copies.dismiss();
 #else
     (void)batch;
@@ -902,7 +835,6 @@ private:
     (void)scaled;
     (void)input_on_device;
     (void)output_on_device;
-    (void)agreement;
 #endif
   }
 
@@ -919,8 +851,7 @@ private:
   //   GPU      | z b - 1, z b + 1 | xy, multiply b  | xy, multiply b + 1  | z b, z b + 2
   void backward_multiply_forward_mpi(const BatchLayout& batch, const Complex* input,
                                      const T* multiplier, Complex* output, Space* grid, bool scaled,
-                                     bool device_input, bool device_output, bool host_multiplier,
-                                     RankAgreement& agreement) {
+                                     bool device_input, bool device_output, bool host_multiplier) {
 #ifdef SPFFT_MPI
     const bool wait_at_end = sync_on_return_ || !device_input || !device_output || host_multiplier;
     const std::size_t sticks_elems =
@@ -935,24 +866,22 @@ private:
     const IntType num_buffers = batch.size > 1 ? 2 : 1;
     GpuEventHandle h2d_recv_event;
     GpuStreamSyncGuard copies(stream_, device_id_);
-    agreement.run([&] {
-      if ((!device_input || !device_output) && has_sticks) {
-        staging = alloc_gpu<Complex>(num_local_elements_);
-      }
-      const std::size_t z_work =
-          has_sticks ? std::max(fft_->backward_z_work_size(), fft_->forward_z_work_size())
-                     : std::size_t{0};
-      const std::size_t xy_work =
-          has_planes ? std::max(fft_->backward_xy_work_size(), fft_->forward_xy_work_size())
-                     : std::size_t{0};
-      for (IntType i = 0; i < num_buffers; ++i) {
-        buffers[static_cast<std::size_t>(i)] =
-            alloc_exchange_buffers(sticks_elems, space_exch_elems, z_work, xy_work);
-      }
-      if (!use_gpu_direct_ && sticks_elems > 0 && !wait_at_end) {
-        h2d_recv_event = GpuEventHandle(device_id_);
-      }
-    });
+    if ((!device_input || !device_output) && has_sticks) {
+      staging = alloc_gpu<Complex>(num_local_elements_);
+    }
+    const std::size_t z_work =
+        has_sticks ? std::max(fft_->backward_z_work_size(), fft_->forward_z_work_size())
+                   : std::size_t{0};
+    const std::size_t xy_work =
+        has_planes ? std::max(fft_->backward_xy_work_size(), fft_->forward_xy_work_size())
+                   : std::size_t{0};
+    for (IntType i = 0; i < num_buffers; ++i) {
+      buffers[static_cast<std::size_t>(i)] =
+          alloc_exchange_buffers(sticks_elems, space_exch_elems, z_work, xy_work);
+    }
+    if (!use_gpu_direct_ && sticks_elems > 0 && !wait_at_end) {
+      h2d_recv_event = GpuEventHandle(device_id_);
+    }
 
     auto buffers_of = [&](IntType b) -> ExchangeBuffers& {
       return buffers[static_cast<std::size_t>(b % num_buffers)];
@@ -1000,45 +929,36 @@ private:
       }
     };
 
-    agreement.run([&] {
-      for (IntType b = 0; b < num_buffers; ++b) {
-        enqueue_backward_z(b);
-      }
-    });
+    for (IntType b = 0; b < num_buffers; ++b) {
+      enqueue_backward_z(b);
+    }
     for (IntType first = 0; first < batch.size;) {
       const IntType last = first + std::min(num_buffers, batch.size - first);
       // Backward exchanges: freq_buf -> space_buf.
       for (IntType b = first; b < last; ++b) {
         ExchangeBuffers& buf = buffers_of(b);
-        agreement.run([&] { buf.send_ready.synchronize(); });
-        agreement.agree();
+        buf.send_ready.synchronize();
         exchange(freq_side(buf), space_side(buf));
-        agreement.run([&] { enqueue_xy(b); });
+        enqueue_xy(b);
       }
       // Forward exchanges: space_buf -> freq_buf.
       for (IntType b = first; b < last; ++b) {
         ExchangeBuffers& buf = buffers_of(b);
-        agreement.run([&] { buf.send_ready.synchronize(); });
-        agreement.agree();
+        buf.send_ready.synchronize();
         exchange(space_side(buf), freq_side(buf));
-        agreement.run([&] {
-          enqueue_forward_z(b);
-          if (b < batch.size - num_buffers) {
-            enqueue_backward_z(b + num_buffers);
-          }
-        });
+        enqueue_forward_z(b);
+        if (b < batch.size - num_buffers) {
+          enqueue_backward_z(b + num_buffers);
+        }
       }
       first = last;
     }
 
-    agreement.run([&] {
-      if (wait_at_end) {
-        gpu_stream_synchronize(stream_);
-      } else if (!use_gpu_direct_ && sticks_elems > 0) {
-        h2d_recv_event.synchronize();
-      }
-    });
-    agreement.finish();
+    if (wait_at_end) {
+      gpu_stream_synchronize(stream_);
+    } else if (!use_gpu_direct_ && sticks_elems > 0) {
+      h2d_recv_event.synchronize();
+    }
     copies.dismiss();
 #else
     (void)batch;
@@ -1050,7 +970,6 @@ private:
     (void)device_input;
     (void)device_output;
     (void)host_multiplier;
-    (void)agreement;
 #endif
   }
 

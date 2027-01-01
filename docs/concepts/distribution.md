@@ -30,10 +30,17 @@ and index set at plan creation:
 - `dim_z_local >= 0` on every rank, and the values sum to `dim_z` over all ranks.
 - A rank may hold no slices (`dim_z_local == 0`) or no frequencies (empty index set).
 - A z-column split over several ranks throws `spfft::InputError` on all ranks.
-- `dim_x`, `dim_y` and `dim_z` must be the same on all ranks, and so must the `batch_size` of every
-  transform call. A mismatch throws `spfft::InputError`.
+- `dim_x`, `dim_y` and `dim_z` must be the same on all ranks. A mismatch throws
+  `spfft::InputError` at plan creation.
 - Plan creation, `backward()`, `forward()` and `backward_multiply_forward()` are **collective**:
   every rank of the communicator has to call them, in the same order.
+- The `batch_size` and `scaling` of every transform call must be the same on all ranks.
+
+```{warning}
+For performance, transforms do not check that their calls match between ranks. Different functions,
+call orders, batch sizes or scaling types on different ranks are undefined behavior: ranks may
+deadlock or compute wrong results.
+```
 
 For load balance, give every rank about the same number of slices and about the same number of
 frequencies. Space-domain work scales with `dim_z_local`, frequency-domain work with the number
@@ -75,11 +82,13 @@ indices before calling the constructor. If preparation fails on any rank, the ap
 coordinate that failure so that no rank enters the constructor alone. SpFFT's collective error
 handling begins when all ranks enter the constructor.
 
-If plan creation or a transform fails on one rank, it fails on **all** ranks, so no rank is left
-waiting in a collective call. The failing rank throws its own error; the other ranks throw an
-error of the same type that names the failing rank. In the C API all ranks return the same error
-code. GPU errors after the last exchange of a transform are only reported by the failing rank.
-See [Errors](errors.md).
+If plan creation fails on one rank, it fails on **all** ranks, so no rank is left waiting in a
+collective call. The failing rank throws its own error; the other ranks throw an error of the same
+type that names the failing rank. In the C API all ranks return the same error code.
+
+Transforms only report an error on the rank where it occurs, and the other ranks may wait forever
+for its data. Typically, the application has to call `MPI_Abort()`. See
+[Errors](errors.md#distributed-plans).
 
 ## GPU-aware MPI
 

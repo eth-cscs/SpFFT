@@ -69,7 +69,8 @@ contains
     allocate (freq(n), freq_back(n), slab(dim_x, dim_y, dim_z_local))
     freq = [(cmplx(1 + rank, 0.01_c_double * x, c_double), x=1, n)]
 
-    ! Collective over the communicator: all ranks must call the transforms in the same order.
+    ! Collective over the communicator: all ranks must call the same transforms in the same order,
+    ! with the same batch size and scaling. This is not checked.
     call plan%backward(1, freq, slab)
     call plan%forward(1, slab, freq_back, SPFFT_FULL_SCALING)
     ! [execute]

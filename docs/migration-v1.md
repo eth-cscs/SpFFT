@@ -84,6 +84,7 @@ variables such as `SPFFT_MPI` and `SPFFT_OMP` that describe the build. See
 - **Scaling** is available for both directions.
 - **Buffers** are always yours: transforms read from and write to the buffers you pass, which on a
   GPU can be in host or device memory. See [GPU execution](concepts/gpu.md).
-- **Errors on one MPI rank** are reported on all ranks; see [Errors](concepts/errors.md).
+- **Errors on one MPI rank** during plan creation are reported on all ranks. Transforms only report
+  them on the failing rank; see [Errors](concepts/errors.md#distributed-plans).
 - **MPI** support lives in a separate header (`<spfft/mpi.hpp>`), and GPU streams are passed as
   opaque pointers, so `<spfft/spfft.hpp>` never pulls in MPI or GPU headers.

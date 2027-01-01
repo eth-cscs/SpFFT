@@ -61,15 +61,29 @@ an error is printed and stops the program:
 
 ## Distributed plans
 
-If creating a distributed plan or executing one of its transforms fails on one rank, it fails on
-all ranks, so no rank is left blocked in a collective MPI call:
+### Plan creation
+
+If creating a distributed plan fails on one rank, it fails on all ranks, so no rank is left blocked
+in a collective MPI call:
 
 - the failing rank throws its own exception;
 - the other ranks throw an exception **of the same type** whose message names the failing rank.
 
-GPU errors after the last MPI exchange of a transform, in its final FFT stage or the
-synchronization before it returns, are the exception: only the failing rank reports them.
-
 In the C API, all ranks return the same error code. A failed plan creation does not create a plan
 on any rank, so the error can be handled consistently, e.g. by retrying with different
 parameters or by aborting.
+
+### Transforms
+
+Transforms do **not** check for errors on other ranks, since this would require additional
+communication in every call. Each rank validates its own arguments, and an error is only reported on
+the rank where it occurs. The other ranks may then wait forever for its data.
+
+```{warning}
+All ranks must call the same transforms in the same order, with the same `batch_size` and `scaling`.
+This is not checked. A mismatch is undefined behavior: ranks may deadlock or compute wrong results.
+```
+
+After an error in a transform on some ranks only, the ranks are out of step. The plan, and all other
+plans sharing its communicator, must not be used for further transforms. Since other ranks may be
+blocked, typically the only option is to end the program with `MPI_Abort()`.

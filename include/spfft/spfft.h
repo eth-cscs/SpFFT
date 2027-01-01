@@ -220,11 +220,17 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
  * Indices are contiguous (x, y, z) triplets (standard or centered):
  *   indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
  * Duplicate triplets or (x, y) z-columns split across MPI ranks return SPFFT_INPUT_ERROR. If
- * creating a distributed plan or one of its transforms fails on any rank, it fails on all ranks
- * with the same error code, except for GPU errors after the last MPI exchange of a transform (in
- * its final FFT stage or synchronization), which only the failing rank reports. Empty local inputs
- * (dim_z_local == 0 or num_local_elements == 0) are valid; `indices` may be NULL when
- * num_local_elements == 0, and `input`/`output` may be NULL when their buffer size is 0.
+ * creating a distributed plan fails on any rank, it fails on all ranks with the same error code.
+ * Empty local inputs (dim_z_local == 0 or num_local_elements == 0) are valid; `indices` may be NULL
+ * when num_local_elements == 0, and `input`/`output` may be NULL when their buffer size is 0.
+ *
+ * WARNING: Transforms of a distributed plan are collective, but do NOT check for consistency
+ * between ranks, to avoid additional communication. All ranks must call the same transform
+ * functions in the same order, with the same `batch_size` and `scaling`. Otherwise the behavior is
+ * undefined: ranks may deadlock or compute wrong results. Invalid arguments and other errors are
+ * only returned on the rank where they occur, while the other ranks may wait forever for its data.
+ * After an error in a transform on some ranks only, the plan and all others sharing its
+ * communicator must not be used for further transforms; typically, call MPI_Abort().
  *
  * The backward transform (sparse frequency -> dense space) uses the exponent sign +1 and the
  * forward transform (dense space -> sparse frequency) the exponent sign -1. Both transforms

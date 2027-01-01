@@ -62,7 +62,8 @@ int run() {
   std::vector<std::complex<double>> slab(plan.dense_buffer_size(1));
   std::vector<std::complex<double>> freq_back(plan.sparse_buffer_size(1));
 
-  // Collective over the communicator: all ranks must call the transforms in the same order.
+  // Collective over the communicator: all ranks must call the same transforms in the same order,
+  // with the same batch size and scaling. This is not checked.
   plan.backward(1, freq.data(), slab.data());
   plan.forward(1, slab.data(), freq_back.data(), spfft::ScalingType::Full);
   // [execute]
@@ -92,8 +93,9 @@ int main(int argc, char** argv) {
     // All SpFFT objects are destroyed inside run(), before MPI_Finalize().
     status = run();
   } catch (const spfft::GenericError& e) {
-    // A failure on one rank is reported on all ranks, so no rank is left waiting.
     std::fprintf(stderr, "SpFFT error %d: %s\n", static_cast<int>(e.error_code()), e.what());
+    // An error in a transform is only reported on the failing rank. Others may be waiting for it.
+    MPI_Abort(MPI_COMM_WORLD, 1);
   }
   MPI_Finalize();
   return status;

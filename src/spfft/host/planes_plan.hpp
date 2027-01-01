@@ -96,34 +96,23 @@ public:
   }
 
   void forward(IntType batch_size, const Space* input, Complex* output, ScalingType scaling) {
-    // Everything that can fail locally happens before the first collective call, and all ranks
-    // agree on its outcome there.
-    RankAgreement agreement = transform_agreement(TransformDirection::Forward, batch_size, scaling);
-    Execution exec;
-    Workspace ws;
-    agreement.run([&] {
-      exec = make_execution(batch_size);
-      check_scaling(scaling);
-      if (exec.batch.dense_size > 0 && input == nullptr) {
-        throw InputError("SpFFT: input pointer must not be null");
-      }
-      if (exec.batch.sparse_size > 0 && output == nullptr) {
-        throw InputError("SpFFT: output pointer must not be null");
-      }
-      if (buffers_overlap(input, exec.batch.dense_size * sizeof(Space), output,
-                          exec.batch.sparse_size * sizeof(Complex))) {
-        throw InputError("SpFFT: input and output buffers must not alias or overlap");
-      }
-      if (num_global_sticks_ > 0) {
-        ws = make_workspace(exec);
-      }
-    });
-    agreement.agree();
-
+    const Execution exec = make_execution(batch_size);
+    check_scaling(scaling);
+    if (exec.batch.dense_size > 0 && input == nullptr) {
+      throw InputError("SpFFT: input pointer must not be null");
+    }
+    if (exec.batch.sparse_size > 0 && output == nullptr) {
+      throw InputError("SpFFT: output pointer must not be null");
+    }
+    if (buffers_overlap(input, exec.batch.dense_size * sizeof(Space), output,
+                        exec.batch.sparse_size * sizeof(Complex))) {
+      throw InputError("SpFFT: input and output buffers must not alias or overlap");
+    }
     if (num_global_sticks_ == 0) {
       return;
     }
 
+    Workspace ws = make_workspace(exec);
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
       forward_local(exec, input, output, apply_scaling, ws);
@@ -133,31 +122,18 @@ public:
   }
 
   void backward(IntType batch_size, const Complex* input, Space* output, ScalingType scaling) {
-    // Everything that can fail locally happens before the first collective call, and all ranks
-    // agree on its outcome there.
-    RankAgreement agreement =
-        transform_agreement(TransformDirection::Backward, batch_size, scaling);
-    Execution exec;
-    Workspace ws;
-    agreement.run([&] {
-      exec = make_execution(batch_size);
-      check_scaling(scaling);
-      if (exec.batch.sparse_size > 0 && input == nullptr) {
-        throw InputError("SpFFT: input pointer must not be null");
-      }
-      if (exec.batch.dense_size > 0 && output == nullptr) {
-        throw InputError("SpFFT: output pointer must not be null");
-      }
-      if (buffers_overlap(input, exec.batch.sparse_size * sizeof(Complex), output,
-                          exec.batch.dense_size * sizeof(Space))) {
-        throw InputError("SpFFT: input and output buffers must not alias or overlap");
-      }
-      if (num_global_sticks_ > 0) {
-        ws = make_workspace(exec);
-      }
-    });
-    agreement.agree();
-
+    const Execution exec = make_execution(batch_size);
+    check_scaling(scaling);
+    if (exec.batch.sparse_size > 0 && input == nullptr) {
+      throw InputError("SpFFT: input pointer must not be null");
+    }
+    if (exec.batch.dense_size > 0 && output == nullptr) {
+      throw InputError("SpFFT: output pointer must not be null");
+    }
+    if (buffers_overlap(input, exec.batch.sparse_size * sizeof(Complex), output,
+                        exec.batch.dense_size * sizeof(Space))) {
+      throw InputError("SpFFT: input and output buffers must not alias or overlap");
+    }
     if (num_global_sticks_ == 0) {
       if (exec.batch.dense_size > 0) {
         std::fill_n(output, exec.batch.dense_size, Space{0});
@@ -165,6 +141,7 @@ public:
       return;
     }
 
+    Workspace ws = make_workspace(exec);
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
       backward_local(exec, input, output, apply_scaling, ws);
@@ -175,23 +152,14 @@ public:
 
   void backward_multiply_forward(IntType batch_size, const Complex* input, const T* multiplier,
                                  Complex* output, ScalingType scaling) {
-    auto agreement =
-        transform_agreement(TransformDirection::BackwardMultiplyForward, batch_size, scaling);
-    Execution exec;
-    Workspace ws;
-    agreement.run([&] {
-      exec = make_execution(batch_size);
-      check_scaling(scaling);
-      check_product_buffers(exec.batch, input, multiplier, output);
-      if (num_global_sticks_) {
-        ws = make_workspace(exec);
-      }
-    });
-    agreement.agree();
+    const Execution exec = make_execution(batch_size);
+    check_scaling(scaling);
+    check_product_buffers(exec.batch, input, multiplier, output);
     if (!num_global_sticks_) {
       return;
     }
 
+    Workspace ws = make_workspace(exec);
     const bool apply_scaling = (scaling == ScalingType::Full);
     if (!is_distributed_exchange_) {
       backward_multiply_forward_local(exec, input, multiplier, output, apply_scaling, ws);

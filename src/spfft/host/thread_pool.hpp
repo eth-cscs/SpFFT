@@ -230,6 +230,7 @@ private:
   public:
     Lease(ThreadPool& pool, IntType wanted) noexcept : pool_(pool) {
       std::lock_guard<std::mutex> lock(pool_.mutex_);
+      ++pool_.active_threads_;  // the calling thread
       Worker** tail = &first_;
       const auto add = [&](Worker& worker) {
         worker.leased = true;
@@ -237,6 +238,7 @@ private:
         *tail = &worker;
         tail = &worker.next;
         ++size_;
+        ++pool_.active_threads_;
       };
       for (const auto& worker : pool_.workers_) {
         if (size_ >= wanted) {
@@ -247,7 +249,7 @@ private:
         }
       }
       // Other callers use the missing workers. Add some if there are CPUs left for them.
-      while (size_ < wanted && pool_.num_workers() + 1 < pool_.cpus_) {
+      while (size_ < wanted && pool_.active_threads_ < pool_.cpus_) {
         try {
           pool_.workers_.push_back(std::make_unique<Worker>());
         } catch (...) {
@@ -262,6 +264,7 @@ private:
       for (Worker* w = first_; w; w = w->next) {
         w->leased = false;
       }
+      pool_.active_threads_ -= size_ + 1;
     }
 
     Lease(const Lease&) = delete;
@@ -281,8 +284,9 @@ private:
   }
 
   const IntType cpus_;
-  std::mutex mutex_;  // guards workers_ and the leases
+  std::mutex mutex_;  // guards workers_, active_threads_ and the leases
   std::vector<std::unique_ptr<Worker>> workers_;
+  IntType active_threads_ = 0;
 };
 
 }  // namespace spfft::detail

@@ -50,6 +50,14 @@ jobs:
             mpi: OFF
             omp: OFF
             fortran: ON
+          - name: GCC Release static with native threads
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: OFF
+            mpi: ON
+            omp: OFF
+            cmake_args: -DSPFFT_NATIVE_THREADS=ON
           - name: GCC Release single architecture (x86-64-v3)
             os: ubuntu-24.04
             compiler: gcc
@@ -84,7 +92,8 @@ jobs:
           #   omp: OFF
 
     env:
-      # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores.
+      # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores. Native
+      # threads ignore this: by default, each process uses all available CPUs.
       OMP_NUM_THREADS: 2
       # Open MPI: single-copy shared memory transfers (CMA) can be blocked on CI machines.
       OMPI_MCA_btl_vader_single_copy_mechanism: none

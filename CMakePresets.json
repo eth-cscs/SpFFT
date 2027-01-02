@@ -15,7 +15,7 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "BUILD_SHARED_LIBS": "ON",
         "SPFFT_MPI": "ON",
-        "SPFFT_OMP": "ON",
+        "SPFFT_THREAD_BACKEND": "OPENMP",
         "SPFFT_BUILD_TESTS": "ON",
         "SPFFT_BUILD_EXAMPLES": "ON"
       }

@@ -497,7 +497,7 @@ void expect_no_communicator(SpfftError (*query)(Plan, SpfftComm*, int*),
 
 TEST(CApi, AllPlanTypesQueriesAndArgumentValidation) {
   constexpr int32_t batch = 2, dx = 6, dy = 7, dz = 5;
-#ifdef SPFFT_OMP
+#if defined(SPFFT_OMP) || defined(SPFFT_NATIVE_THREADS)
   constexpr int32_t kExpectedThreads = 2;
 #else
   constexpr int32_t kExpectedThreads = 1;

@@ -43,7 +43,6 @@ endif()
 
 include(CMakeDependentOption)
 
-option(SPFFT_OMP "Compile with OpenMP support" ON)
 option(SPFFT_MPI "Compile with MPI support" ON)
 option(SPFFT_FORTRAN "Build the Fortran interface" OFF)
 option(SPFFT_GPU_DIRECT "Enable GPU-aware MPI (GPUDirect) by default for distributed GPU plans" OFF)
@@ -59,6 +58,10 @@ option(SPFFT_MULTI_ARCH
 
 set(SPFFT_GPU_BACKEND "OFF" CACHE STRING "GPU backend (OFF, CUDA, ROCM)")
 set_property(CACHE SPFFT_GPU_BACKEND PROPERTY STRINGS "OFF" "CUDA" "ROCM")
+
+set(_spfft_thread_backend_doc
+  "Threading backend of host transforms (OPENMP, NATIVE, OFF). NATIVE is an experimental built-in thread pool.")
+set(SPFFT_THREAD_BACKEND "OPENMP" CACHE STRING "${_spfft_thread_backend_doc}")
 
 # Ahead-of-time GPU kernels are compiled for all FFT lengths in [MIN_LENGTH, MAX_LENGTH] whose prime
 # factors are all in PRIMES.
@@ -91,6 +94,41 @@ spfft_warn_removed_option(SPFFT_BUNDLED_LIBS "Use SPFFT_FETCH_DEPS instead.")
 spfft_warn_removed_option(SPFFT_BUNDLED_GOOGLETEST "Use SPFFT_FETCH_GOOGLETEST instead.")
 spfft_warn_removed_option(SPFFT_BUNDLED_JSON "SpFFT no longer uses this library.")
 spfft_warn_removed_option(SPFFT_BUNDLED_CLI11 "SpFFT no longer uses this library.")
+
+# SPFFT_OMP selected OpenMP in SpFFT 1.x. As an option, it only changes SPFFT_THREAD_BACKEND. Remove
+# it from the cache, so that it does not override a backend selected later.
+if(DEFINED SPFFT_OMP)
+  string(TOUPPER "${SPFFT_THREAD_BACKEND}" _spfft_thread_backend_upper)
+  if(SPFFT_OMP)
+    if(_spfft_thread_backend_upper STREQUAL "NATIVE")
+      unset(SPFFT_OMP CACHE)
+      message(FATAL_ERROR
+        "SPFFT_OMP=ON contradicts SPFFT_THREAD_BACKEND=NATIVE. If SPFFT_OMP comes from an existing "
+        "build directory, configure again: it is now removed from the cache.")
+    endif()
+    set(SPFFT_THREAD_BACKEND "OPENMP" CACHE STRING "${_spfft_thread_backend_doc}" FORCE)
+  elseif(_spfft_thread_backend_upper STREQUAL "OPENMP")
+    set(SPFFT_THREAD_BACKEND "OFF" CACHE STRING "${_spfft_thread_backend_doc}" FORCE)
+  endif()
+  message(DEPRECATION
+    "The option SPFFT_OMP is deprecated. Use SPFFT_THREAD_BACKEND=${SPFFT_THREAD_BACKEND} instead of SPFFT_OMP=${SPFFT_OMP}.")
+  unset(SPFFT_OMP CACHE)
+endif()
+set_property(CACHE SPFFT_THREAD_BACKEND PROPERTY STRINGS "OPENMP" "NATIVE" "OFF")
+unset(_spfft_thread_backend_doc)
+
+string(TOUPPER "${SPFFT_THREAD_BACKEND}" _spfft_thread_backend_upper)
+set(SPFFT_OMP OFF)
+set(SPFFT_NATIVE_THREADS OFF)
+if(_spfft_thread_backend_upper STREQUAL "OPENMP")
+  set(SPFFT_OMP ON)
+elseif(_spfft_thread_backend_upper STREQUAL "NATIVE")
+  set(SPFFT_NATIVE_THREADS ON)
+elseif(NOT _spfft_thread_backend_upper STREQUAL "OFF" AND NOT _spfft_thread_backend_upper STREQUAL "")
+  message(FATAL_ERROR
+    "Invalid SPFFT_THREAD_BACKEND='${SPFFT_THREAD_BACKEND}'. Expected OPENMP, NATIVE, or OFF.")
+endif()
+unset(_spfft_thread_backend_upper)
 
 # Prepend SpFFT's CMake module directory so its helper modules are found when built as a subproject.
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
@@ -336,6 +374,8 @@ endif()
 
 if(SPFFT_OMP)
   find_package(OpenMP COMPONENTS CXX REQUIRED)
+elseif(SPFFT_NATIVE_THREADS)
+  find_package(Threads REQUIRED)
 endif()
 
 set(SPFFT_EXTERNAL_HIGHWAY OFF)

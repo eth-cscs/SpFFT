@@ -300,7 +300,7 @@ public:
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept;
 
   /** @brief Exact number of CPU threads used by this plan (always 1 for GPU plans or builds
-   * without OpenMP support). */
+   * without multi-threading support). */
   [[nodiscard]] IntType num_threads() const noexcept;
 
   /**

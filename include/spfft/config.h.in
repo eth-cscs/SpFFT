@@ -4,6 +4,7 @@
 
 #cmakedefine SPFFT_MPI
 #cmakedefine SPFFT_OMP
+#cmakedefine SPFFT_NATIVE_THREADS
 #cmakedefine SPFFT_CUDA
 #cmakedefine SPFFT_ROCM
 #cmakedefine SPFFT_GPU_DIRECT

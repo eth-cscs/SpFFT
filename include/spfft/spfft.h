@@ -178,7 +178,7 @@ SPFFT_EXPORT SpfftError spfft_options_processing_unit(SpfftConstOptions opts,
 /**
  * @brief Set the number of CPU threads for host execution (must be >= 1).
  *
- * Ignored for GPU plans and capped to 1 in builds without OpenMP support.
+ * Ignored for GPU plans and capped to 1 in builds without multi-threading support.
  */
 SPFFT_EXPORT SpfftError spfft_options_set_num_threads(SpfftOptions opts, int32_t num_threads);
 
@@ -330,7 +330,7 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_sparse_buffer_size(
     SpfftConstPlan3DSparseC2CFloat plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_processing_unit(
     SpfftConstPlan3DSparseC2CFloat plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_num_threads(
     SpfftConstPlan3DSparseC2CFloat plan, int32_t* num_threads);
 /**
@@ -418,7 +418,7 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_sparse_buffer_size(
     SpfftConstPlan3DSparseC2CDouble plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_processing_unit(
     SpfftConstPlan3DSparseC2CDouble plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_num_threads(
     SpfftConstPlan3DSparseC2CDouble plan, int32_t* num_threads);
 /**
@@ -528,7 +528,7 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_sparse_buffer_size(
     SpfftConstPlan3DSparseR2CFloat plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_processing_unit(
     SpfftConstPlan3DSparseR2CFloat plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_num_threads(
     SpfftConstPlan3DSparseR2CFloat plan, int32_t* num_threads);
 /**
@@ -616,7 +616,7 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_sparse_buffer_size(
     SpfftConstPlan3DSparseR2CDouble plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_processing_unit(
     SpfftConstPlan3DSparseR2CDouble plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or non-OpenMP builds). */
+/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_num_threads(
     SpfftConstPlan3DSparseR2CDouble plan, int32_t* num_threads);
 /**

@@ -32,7 +32,7 @@ jobs:
             build_type: Debug
             shared: ON
             mpi: ON
-            omp: ON
+            threads: OPENMP
             fortran: ON
           - name: GCC Release static
             os: ubuntu-24.04
@@ -40,7 +40,7 @@ jobs:
             build_type: Release
             shared: OFF
             mpi: ON
-            omp: ON
+            threads: OPENMP
             fortran: ON
           - name: GCC Release without MPI and OpenMP
             os: ubuntu-24.04
@@ -48,15 +48,22 @@ jobs:
             build_type: Release
             shared: ON
             mpi: OFF
-            omp: OFF
+            threads: OFF
             fortran: ON
+          - name: GCC Release static with native threads
+            os: ubuntu-24.04
+            compiler: gcc
+            build_type: Release
+            shared: OFF
+            mpi: ON
+            threads: NATIVE
           - name: GCC Release single architecture (x86-64-v3)
             os: ubuntu-24.04
             compiler: gcc
             build_type: Release
             shared: ON
             mpi: ON
-            omp: ON
+            threads: OPENMP
             cmake_args: -DSPFFT_MULTI_ARCH=OFF -DCMAKE_CXX_FLAGS=-march=x86-64-v3
           - name: Clang Release
             os: ubuntu-24.04
@@ -64,14 +71,14 @@ jobs:
             build_type: Release
             shared: ON
             mpi: ON
-            omp: ON
+            threads: OPENMP
           - name: GCC Release arm64
             os: ubuntu-24.04-arm
             compiler: gcc
             build_type: Release
             shared: ON
             mpi: ON
-            omp: ON
+            threads: OPENMP
             fortran: ON
           # GitHub is out of capacity for macOS runners - December 2026
           # - name: AppleClang Release macOS arm64
@@ -81,10 +88,11 @@ jobs:
           #   shared: ON
           #   mpi: ON
           #   # AppleClang has no OpenMP.
-          #   omp: OFF
+          #   threads: NATIVE
 
     env:
-      # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores.
+      # Keep the OpenMP threads of concurrent tests and MPI ranks within the runner's cores. Native
+      # threads ignore this: by default, each process uses all available CPUs.
       OMP_NUM_THREADS: 2
       # Open MPI: single-copy shared memory transfers (CMA) can be blocked on CI machines.
       OMPI_MCA_btl_vader_single_copy_mechanism: none
@@ -99,7 +107,7 @@ jobs:
           if [ "${{ matrix.mpi }}" = ON ]; then packages="$packages libopenmpi-dev openmpi-bin"; fi
           if [ "${{ matrix.compiler }}" = clang ]; then
             packages="$packages clang"
-            if [ "${{ matrix.omp }}" = ON ]; then packages="$packages libomp-dev"; fi
+            if [ "${{ matrix.threads }}" = OPENMP ]; then packages="$packages libomp-dev"; fi
           fi
           if [ "${{ matrix.fortran }}" = ON ]; then packages="$packages gfortran"; fi
           sudo apt-get update
@@ -134,7 +142,7 @@ jobs:
           -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install"
           -DBUILD_SHARED_LIBS=${{ matrix.shared }}
           -DSPFFT_MPI=${{ matrix.mpi }}
-          -DSPFFT_OMP=${{ matrix.omp }}
+          -DSPFFT_THREAD_BACKEND=${{ matrix.threads }}
           -DSPFFT_FORTRAN=${{ matrix.fortran || 'OFF' }}
           -DSPFFT_BUILD_TESTS=ON
           -DSPFFT_BUILD_EXAMPLES=ON

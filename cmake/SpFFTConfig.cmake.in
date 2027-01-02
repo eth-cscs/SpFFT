@@ -4,6 +4,7 @@
 
 set(SPFFT_MPI @SPFFT_MPI@)
 set(SPFFT_OMP @SPFFT_OMP@)
+set(SPFFT_NATIVE_THREADS @SPFFT_NATIVE_THREADS@)
 set(SPFFT_GPU @SPFFT_GPU@)
 set(SPFFT_CUDA @SPFFT_CUDA@)
 set(SPFFT_ROCM @SPFFT_ROCM@)
@@ -62,6 +63,10 @@ if(SPFFT_STATIC)
   if(SPFFT_OMP)
     find_dependency(OpenMP COMPONENTS ${_spfft_language})
     _spfft_cxx_alias(OpenMP OpenMP)
+  endif()
+
+  if(SPFFT_NATIVE_THREADS)
+    find_dependency(Threads)
   endif()
 
   if(SPFFT_CUDA)

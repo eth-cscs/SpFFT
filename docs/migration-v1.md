@@ -58,12 +58,13 @@ with `SPFFT_FORTRAN=ON`; see the [Fortran API](api/fortran.md).
 
 ## CMake options
 
-`SPFFT_OMP`, `SPFFT_MPI`, `SPFFT_FORTRAN`, `SPFFT_GPU_BACKEND` and `SPFFT_BUILD_TESTS` keep their
+`SPFFT_MPI`, `SPFFT_FORTRAN`, `SPFFT_GPU_BACKEND` and `SPFFT_BUILD_TESTS` keep their
 names and defaults. These options changed; setting a removed one prints a warning and has no other
 effect:
 
 | SpFFT 1.x | SpFFT 2 |
 | --- | --- |
+| `SPFFT_OMP` | `SPFFT_THREAD_BACKEND`: `OPENMP` (default) for `ON` and `OFF` for `OFF`. `SPFFT_OMP` still works, but is deprecated |
 | `SPFFT_STATIC=ON` | `BUILD_SHARED_LIBS=OFF` |
 | `SPFFT_SINGLE_PRECISION` | none: single precision is always available |
 | `SPFFT_FFTW_LIB` | none: the host FFT is built in, no FFTW library is needed |

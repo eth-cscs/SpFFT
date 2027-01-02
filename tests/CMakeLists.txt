@@ -33,13 +33,17 @@ if(SPFFT_GPU)
 endif()
 
 # All GoogleTest tests that need neither MPI nor a custom main function.
-add_executable(test_unit test_local.cpp test_c_api.cpp test_gpu_planner.cpp)
+add_executable(test_unit test_local.cpp test_c_api.cpp test_gpu_planner.cpp test_parallel.cpp)
 target_include_directories(test_unit
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_BINARY_DIR}/src"
 )
 target_link_libraries(test_unit PRIVATE SpFFT::spfft GTest::gtest_main)
+if(SPFFT_OMP)
+  # test_parallel.cpp instantiates the templates of host/parallel.hpp.
+  target_link_libraries(test_unit PRIVATE OpenMP::OpenMP_CXX)
+endif()
 # The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
 # In static GPU builds, fft_planner.cpp is already archived inside libspfft.a.
 get_target_property(_spfft_lib_type spfft TYPE)

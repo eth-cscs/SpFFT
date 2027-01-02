@@ -12,16 +12,13 @@
 #include "spfft/access.hpp"
 #include "spfft/allocator_util.hpp"
 #include "spfft/communicator_impl.hpp"
+#include "spfft/host/parallel.hpp"
 #include "spfft/host/simd_fft.hpp"
 #include "spfft/indices.hpp"
 #include "spfft/layout.hpp"
 
 #ifdef SPFFT_MPI
 #include "spfft/mpi_util.hpp"
-#endif
-
-#ifdef SPFFT_OMP
-#include <omp.h>
 #endif
 
 #include <algorithm>
@@ -40,26 +37,6 @@
 
 namespace spfft::detail {
 
-[[nodiscard]] inline IntType current_thread_id() noexcept {
-#ifdef SPFFT_OMP
-  return static_cast<IntType>(omp_get_thread_num());
-#else
-  return 0;
-#endif
-}
-
-[[nodiscard]] inline IntType resolve_num_threads(const Options& opts) noexcept {
-#ifdef SPFFT_OMP
-  if (auto req = opts.num_threads(); req.has_value()) {
-    return *req;
-  }
-  return std::max<IntType>(1, static_cast<IntType>(omp_get_max_threads()));
-#else
-  (void)opts;
-  return 1;
-#endif
-}
-
 template <SupportedFloat T, bool R2C>
 class PlanesPlan : public PlanLayout {
 public:
@@ -73,7 +50,7 @@ public:
 
   PlanesPlan(PlanSetup setup, const Options& opts)
       : PlanLayout(std::move(setup.layout)),
-        num_threads_(resolve_num_threads(opts)),
+        num_threads_(resolve_num_threads(opts.num_threads())),
         allocator_(opts.allocator() ? opts.allocator() : default_allocator()),
         scale_(static_cast<T>(scale_factor())),
         rank_stick_counts_(std::move(setup.ranks.stick_counts)) {
@@ -876,21 +853,14 @@ private:
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
     if (exec.parallel_batches) {
-      [[maybe_unused]] const IntType workers = exec.batch_workers;
-#ifdef SPFFT_OMP
-#pragma omp parallel if (workers > 1) num_threads(workers)
-#endif
-      {
-        const IntType t = current_thread_id();
+      parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
+        const IntType t = team.thread_id();
         Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
         Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
         clear_work_gaps(work);
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType batch = 0; batch < exec.batch.size; ++batch) {
+        team.for_static(exec.batch.size, [&](IntType batch) {
           const Complex* batch_in = input + static_cast<std::size_t>(batch) *
                                                 static_cast<std::size_t>(num_local_elements_);
           Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
@@ -902,21 +872,18 @@ private:
             x_backward(exec, work, batch_out + static_cast<std::size_t>(z) * plane_size_,
                        simd_slice);
           }
-        }
+        });
         if (exec.stream_dense) {
           stream_fence();
         }
-      }
+      });
       return;
     }
 
     const IntType work_planes = xy_workers();
 
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-    {
-      const IntType t = current_thread_id();
+    parallel_region(num_threads_, [&](const ThreadTeam& team) {
+      const IntType t = team.thread_id();
       Complex* work =
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
@@ -927,36 +894,26 @@ private:
             input + static_cast<std::size_t>(batch) * static_cast<std::size_t>(num_local_elements_);
         Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType b = 0; b < n_blocks; ++b) {
+        team.for_static(n_blocks, [&](IntType b) {
           run_z_backward_block(exec, b, batch_in, simd_slice, sticks_t, apply_scaling);
-        }
+        });
         if (exec.stream_sticks) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
-#pragma omp barrier
-#endif
+        team.barrier();
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType z = 0; z < dim_z_; ++z) {
+        team.for_static(dim_z_, [&](IntType z) {
           unpack_local_plane(sticks_t, z, work, simd_slice);
           x_backward(exec, work, batch_out + static_cast<std::size_t>(z) * plane_size_, simd_slice);
-        }
+        });
         if (exec.stream_dense) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
         if (batch + 1 < exec.batch.size) {
-#pragma omp barrier
+          team.barrier();
         }
-#endif
       }
-    }
+    });
   }
 
   void forward_local(const Execution& exec, const Space* input, Complex* output, bool apply_scaling,
@@ -968,20 +925,13 @@ private:
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
     if (exec.parallel_batches) {
-      [[maybe_unused]] const IntType workers = exec.batch_workers;
-#ifdef SPFFT_OMP
-#pragma omp parallel if (workers > 1) num_threads(workers)
-#endif
-      {
-        const IntType t = current_thread_id();
+      parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
+        const IntType t = team.thread_id();
         Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
         Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType batch = 0; batch < exec.batch.size; ++batch) {
+        team.for_static(exec.batch.size, [&](IntType batch) {
           const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
           Complex* batch_out = output + static_cast<std::size_t>(batch) *
                                             static_cast<std::size_t>(num_local_elements_);
@@ -992,21 +942,18 @@ private:
           for (IntType b = 0; b < n_blocks; ++b) {
             run_z_forward_block(exec, b, my_sticks, simd_slice, batch_out, apply_scaling);
           }
-        }
+        });
         if (exec.stream_sparse_out) {
           stream_fence();
         }
-      }
+      });
       return;
     }
 
     const IntType work_planes = xy_workers();
 
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-    {
-      const IntType t = current_thread_id();
+    parallel_region(num_threads_, [&](const ThreadTeam& team) {
+      const IntType t = team.thread_id();
       Complex* work =
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
@@ -1016,36 +963,26 @@ private:
         Complex* batch_out = output + static_cast<std::size_t>(batch) *
                                           static_cast<std::size_t>(num_local_elements_);
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType z = 0; z < dim_z_; ++z) {
+        team.for_static(dim_z_, [&](IntType z) {
           x_forward(batch_in + static_cast<std::size_t>(z) * plane_size_, work, simd_slice);
           pack_local_plane(exec, work, z, sticks_t, simd_slice);
-        }
+        });
         if (exec.stream_sticks) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
-#pragma omp barrier
-#endif
+        team.barrier();
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType b = 0; b < n_blocks; ++b) {
+        team.for_static(n_blocks, [&](IntType b) {
           run_z_forward_block(exec, b, sticks_t, simd_slice, batch_out, apply_scaling);
-        }
+        });
         if (exec.stream_sparse_out) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
         if (batch + 1 < exec.batch.size) {
-#pragma omp barrier
+          team.barrier();
         }
-#endif
       }
-    }
+    });
   }
 
   void backward_multiply_forward_local(const Execution& exec, const Complex* input,
@@ -1057,20 +994,13 @@ private:
     const IntType n_blocks = num_blocks();
 
     if (exec.parallel_batches) {
-      [[maybe_unused]] const IntType workers = exec.batch_workers;
-#ifdef SPFFT_OMP
-#pragma omp parallel if (workers > 1) num_threads(workers)
-#endif
-      {
-        const IntType t = current_thread_id();
+      parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
+        const IntType t = team.thread_id();
         Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
         Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType batch = 0; batch < exec.batch.size; ++batch) {
+        team.for_static(exec.batch.size, [&](IntType batch) {
           const auto offset = static_cast<std::size_t>(batch) * num_local_elements_;
           for (IntType b = 0; b < n_blocks; ++b) {
             run_z_backward_block(exec, b, input + offset, simd_slice, my_sticks, false);
@@ -1084,72 +1014,54 @@ private:
           for (IntType b = 0; b < n_blocks; ++b) {
             run_z_forward_block(exec, b, my_sticks, simd_slice, output + offset, apply_scaling);
           }
-        }
+        });
         if (exec.stream_sparse_out) {
           stream_fence();
         }
-      }
+      });
       return;
     }
 
     const IntType work_planes = xy_workers();
 
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-    {
-      const IntType t = current_thread_id();
+    parallel_region(num_threads_, [&](const ThreadTeam& team) {
+      const IntType t = team.thread_id();
       Complex* work =
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
       Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
 
       for (IntType batch = 0; batch < exec.batch.size; ++batch) {
         const auto offset = static_cast<std::size_t>(batch) * num_local_elements_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType b = 0; b < n_blocks; ++b) {
+        team.for_static(n_blocks, [&](IntType b) {
           run_z_backward_block(exec, b, input + offset, simd_slice, sticks_t, false);
-        }
+        });
         if (exec.stream_sticks) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
-#pragma omp barrier
-#endif
+        team.barrier();
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType z = 0; z < dim_z_; ++z) {
+        team.for_static(dim_z_, [&](IntType z) {
           unpack_local_plane(sticks_t, z, work, simd_slice);
           const T* field = multiplier + static_cast<std::size_t>(z) * plane_size_;
           x_bmf(work, field, simd_slice);
           pack_local_plane(exec, work, z, sticks_t, simd_slice);
-        }
+        });
         if (exec.stream_sticks) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
-#pragma omp barrier
-#endif
+        team.barrier();
 
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-        for (IntType b = 0; b < n_blocks; ++b) {
+        team.for_static(n_blocks, [&](IntType b) {
           run_z_forward_block(exec, b, sticks_t, simd_slice, output + offset, apply_scaling);
-        }
+        });
         if (exec.stream_sparse_out) {
           stream_fence();
         }
-#ifdef SPFFT_OMP
         if (batch + 1 < exec.batch.size) {
-#pragma omp barrier
+          team.barrier();
         }
-#endif
       }
-    }
+    });
   }
 
   void backward_multiply_forward_mpi(const Execution& exec, const Complex* input,
@@ -1161,63 +1073,45 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
-    [[maybe_unused]] const IntType workers = xy_workers();
+    const IntType workers = xy_workers();
 
     for (IntType b = 0; b < exec.batch.size; ++b) {
       const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
       if (num_local_sticks_ > 0) {
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static)
-#endif
-          for (IntType k = 0; k < n_blocks; ++k) {
+          team.for_static(n_blocks, [&](IntType k) {
             run_z_backward_block(exec, k, input + offset, simd_slice, sticks, false);
-          }
-        }
+          });
+        });
       }
       exchange_planes(sticks, exchange, false);
       if (dim_z_local_ > 0) {
-#ifdef SPFFT_OMP
-#pragma omp parallel if (workers > 1) num_threads(std::max(1, workers))
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(workers, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static)
-#endif
-          for (IntType z = 0; z < dim_z_local_; ++z) {
+          team.for_static(dim_z_local_, [&](IntType z) {
             unpack_mpi_plane(exchange, z, work, simd_slice);
             const T* field = multiplier + static_cast<std::size_t>(z) * plane_size_;
             x_bmf(work, field, simd_slice);
             pack_mpi_plane(work, z, exchange, simd_slice);
-          }
-        }
+          });
+        });
       }
       exchange_planes(sticks, exchange, true);
       if (num_local_sticks_ > 0) {
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-          for (IntType k = 0; k < n_blocks; ++k) {
+          team.for_static(n_blocks, [&](IntType k) {
             run_z_forward_block(exec, k, sticks, simd_slice, output + offset, apply_scaling);
-          }
+          });
           if (exec.stream_sparse_out) {
             stream_fence();
           }
-        }
+        });
       }
     }
 #else
@@ -1249,19 +1143,13 @@ private:
       if (num_local_sticks_ > 0) {
         const Complex* batch_in =
             input + static_cast<std::size_t>(batch) * static_cast<std::size_t>(num_local_elements_);
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static)
-#endif
-          for (IntType b = 0; b < n_blocks; ++b) {
+          team.for_static(n_blocks, [&](IntType b) {
             run_z_backward_block(exec, b, batch_in, simd_slice, sticks_t, apply_scaling);
-          }
-        }
+          });
+        });
       }
 
       // Exchange [dim_z][num_local_sticks] -> [src_rank][dim_z_local][num_sticks(src_rank)].
@@ -1269,29 +1157,23 @@ private:
 
       if (dim_z_local_ > 0) {
         Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
-#ifdef SPFFT_OMP
-#pragma omp parallel if (workers > 1) num_threads(std::max(1, workers))
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(workers, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
           if (!gaps_cleared.empty() && !gaps_cleared[static_cast<std::size_t>(t)]) {
             clear_work_gaps(work);
             gaps_cleared[static_cast<std::size_t>(t)] = 1;
           }
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-          for (IntType zl = 0; zl < dim_z_local_; ++zl) {
+          team.for_static(dim_z_local_, [&](IntType zl) {
             unpack_mpi_plane(space_buf, zl, work, simd_slice);
             x_backward(exec, work, batch_out + static_cast<std::size_t>(zl) * plane_size_,
                        simd_slice);
-          }
+          });
           if (exec.stream_dense) {
             stream_fence();
           }
-        }
+        });
       }
     }
 #else
@@ -1311,27 +1193,21 @@ private:
     Complex* works = ws.works;
     Complex* simd_buf = ws.simd_buf;
     const IntType n_blocks = num_blocks();
-    [[maybe_unused]] const IntType workers = xy_workers();
+    const IntType workers = xy_workers();
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_local_) * plane_size_;
 
     for (IntType batch = 0; batch < exec.batch.size; ++batch) {
       if (dim_z_local_ > 0) {
         const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
-#ifdef SPFFT_OMP
-#pragma omp parallel if (workers > 1) num_threads(std::max(1, workers))
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(workers, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static)
-#endif
-          for (IntType zl = 0; zl < dim_z_local_; ++zl) {
+          team.for_static(dim_z_local_, [&](IntType zl) {
             x_forward(batch_in + static_cast<std::size_t>(zl) * plane_size_, work, simd_slice);
             pack_mpi_plane(work, zl, space_buf, simd_slice);
-          }
-        }
+          });
+        });
       }
 
       // Exchange [dst_rank][dim_z_local][num_sticks(dst_rank)] -> [dim_z][num_local_sticks].
@@ -1340,22 +1216,16 @@ private:
       if (num_local_sticks_ > 0) {
         Complex* batch_out = output + static_cast<std::size_t>(batch) *
                                           static_cast<std::size_t>(num_local_elements_);
-#ifdef SPFFT_OMP
-#pragma omp parallel if (num_threads_ > 1) num_threads(num_threads_)
-#endif
-        {
-          const IntType t = current_thread_id();
+        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+          const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
-#ifdef SPFFT_OMP
-#pragma omp for schedule(static) nowait
-#endif
-          for (IntType b = 0; b < n_blocks; ++b) {
+          team.for_static(n_blocks, [&](IntType b) {
             run_z_forward_block(exec, b, sticks_t, simd_slice, batch_out, apply_scaling);
-          }
+          });
           if (exec.stream_sparse_out) {
             stream_fence();
           }
-        }
+        });
       }
     }
 #else

@@ -49,6 +49,10 @@ extern "C" {
  * Duplicates @p mpi_comm with `MPI_Comm_dup`, so @p mpi_comm may be freed afterwards. This
  * call is collective over @p mpi_comm. Release the handle with spfft_comm_destroy().
  *
+ * The duplicate inherits the error handler of @p mpi_comm. With the default of MPI, a failing MPI
+ * call ends the program. Set `MPI_ERRORS_RETURN` on @p mpi_comm beforehand to get SPFFT_MPI_ERROR
+ * instead.
+ *
  * @param[out] comm     New communicator handle.
  * @param[in]  mpi_comm A valid intra-communicator (not `MPI_COMM_NULL`).
  * @return SPFFT_INPUT_ERROR if @p mpi_comm is `MPI_COMM_NULL`, SPFFT_MPI_ERROR if MPI is not

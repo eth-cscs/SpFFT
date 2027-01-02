@@ -22,7 +22,7 @@ Guidelines for agents working in this repository.
   streams and events, FFT plans) to an object that releases it in its destructor. Avoid manual
   `new`/`delete` and paired create/destroy calls in C++ code.
 
-## Error menagement
+## Error management
 
 - Throw exceptions for runtime errors. Returned error values from external libraries should be converted to exceptions.
 - The C interface should not expose exceptions and convert to error values at the interface boundary

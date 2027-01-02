@@ -12,7 +12,7 @@ by `error_code()`:
 | `InputError` | `SPFFT_INPUT_ERROR` | A parameter or index is invalid. |
 | `MemoryAllocError` | `SPFFT_MEMORY_ALLOC_ERROR` | An allocation failed. |
 | `NotImplementedError` | `SPFFT_NOT_IMPLEMENTED_ERROR` | A feature is missing from this build, e.g. `ProcessingUnit::GPU` without GPU support. |
-| `MPIError` | `SPFFT_MPI_ERROR` | An MPI call failed. |
+| `MPIError` | `SPFFT_MPI_ERROR` | MPI is not initialized, or an MPI call failed and [MPI returned the error](#mpi-errors). |
 | `GPUError` | `SPFFT_GPU_ERROR` | A GPU runtime call failed. |
 | `GPUFFTError` | `SPFFT_GPU_FFT_ERROR` | Runtime compilation of GPU FFT kernels failed. Derives from `GPUError`. |
 | `InternalError` | `SPFFT_INTERNAL_ERROR` | An internal error occurred. Please report it. |
@@ -34,9 +34,10 @@ try {
 
 ## C: error codes
 
-Every C function returns a `SpfftError`. `SPFFT_SUCCESS` (0) means success.
-`spfft_error_string()` returns a short description of a code, and `spfft_last_error_message()`
-the detailed message of the last failed call on the calling thread:
+C functions that can fail return an `SpfftError`. `SPFFT_SUCCESS` (0) means success.
+`spfft_error_string()` returns a short description of a code. After a failed call,
+`spfft_last_error_message()` returns the detailed message, until the next successful call on the same
+thread clears it:
 
 ```{literalinclude} ../../examples/c_api.c
 :language: c
@@ -50,7 +51,7 @@ non-SpFFT exception maps to `SPFFT_UNKNOWN_ERROR`).
 ## Fortran: optional error codes
 
 Procedures of the Fortran API have an optional last argument `ierr` for the error code. Without it,
-an error is printed and stops the program:
+an error is printed and stops the program. With it, the program can handle the error itself:
 
 ```{literalinclude} ../../examples/fortran_c2c_local.f90
 :language: fortran
@@ -58,6 +59,13 @@ an error is printed and stops the program:
 :end-before: "! [create-plan]"
 :dedent: 2
 ```
+
+## MPI errors
+
+By default, MPI ends the program when one of its calls fails, before SpFFT can report the error. To
+get an `MPIError` (`SPFFT_MPI_ERROR` in C and Fortran) instead, set the error handler
+`MPI_ERRORS_RETURN` on your communicator with `MPI_Comm_set_errhandler()` **before** you create the
+SpFFT communicator from it. SpFFT works on a duplicate, which inherits the error handler.
 
 ## Distributed plans
 

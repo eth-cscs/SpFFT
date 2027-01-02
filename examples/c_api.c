@@ -3,8 +3,8 @@
 /*
  * Local complex-to-complex transform with the C API.
  *
- * Every function returns an SpfftError. spfft_last_error_message() gives details about the last
- * failed call on the calling thread.
+ * Functions that can fail return an SpfftError. After a failed call, spfft_last_error_message()
+ * gives details. The next successful call on the same thread clears the message.
  */
 
 #include <spfft/spfft.h>

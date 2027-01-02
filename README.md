@@ -103,7 +103,7 @@ spfft_plan_3d_sparse_c2c_double_destroy(plan);
 spfft_options_destroy(opts);
 ```
 
-Every C function returns an `SpfftError`; see [`examples/c_api.c`](examples/c_api.c) for a complete
+C functions that can fail return an `SpfftError`; see [`examples/c_api.c`](examples/c_api.c) for a complete
 program with error handling.
 
 ## Applying a real field in space

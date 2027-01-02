@@ -33,7 +33,11 @@ From CMake, configure with `-DSPFFT_BUILD_DOCS=ON` (and `-DSPHINX_BUILD_EXECUTAB
 
 ## Writing
 
-- Code shown in the documentation lives in `../examples/`, which is compiled and run as tests.
-  Include it with `literalinclude` and `// [name]` markers instead of copying code into a page.
+- Complete programs live in `../examples/`, which is compiled and run as tests. Show their code with
+  `literalinclude` and `// [name]` markers instead of copying it into a page.
+- Short fragments may be written inline, in the pages and in the main `README.md`. They are not
+  compiled by any test, so check them by hand when the API changes.
+- `concepts/gpu-tuning.md` describes the tuning process in general. Values and measurements for an
+  architecture belong into the comments of its profile header.
 - Doxygen warnings are errors: document every parameter of a function once any is documented.
 - `_static/distribution.svg` is a plain SVG file; edit it directly.

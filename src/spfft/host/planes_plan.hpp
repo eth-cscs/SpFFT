@@ -51,6 +51,7 @@ public:
   PlanesPlan(PlanSetup setup, const Options& opts)
       : PlanLayout(std::move(setup.layout)),
         num_threads_(resolve_num_threads(opts.num_threads())),
+        threads_(num_threads_),
         allocator_(opts.allocator() ? opts.allocator() : default_allocator()),
         scale_(static_cast<T>(scale_factor())),
         rank_stick_counts_(std::move(setup.ranks.stick_counts)) {
@@ -853,7 +854,7 @@ private:
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
     if (exec.parallel_batches) {
-      parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
+      threads_.parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
         const IntType t = team.thread_id();
         Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
@@ -882,7 +883,7 @@ private:
 
     const IntType work_planes = xy_workers();
 
-    parallel_region(num_threads_, [&](const ThreadTeam& team) {
+    threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
       const IntType t = team.thread_id();
       Complex* work =
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
@@ -925,7 +926,7 @@ private:
     const std::size_t batch_space_stride = static_cast<std::size_t>(dim_z_) * plane_size_;
 
     if (exec.parallel_batches) {
-      parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
+      threads_.parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
         const IntType t = team.thread_id();
         Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
@@ -952,7 +953,7 @@ private:
 
     const IntType work_planes = xy_workers();
 
-    parallel_region(num_threads_, [&](const ThreadTeam& team) {
+    threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
       const IntType t = team.thread_id();
       Complex* work =
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
@@ -994,7 +995,7 @@ private:
     const IntType n_blocks = num_blocks();
 
     if (exec.parallel_batches) {
-      parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
+      threads_.parallel_region(exec.batch_workers, [&](const ThreadTeam& team) {
         const IntType t = team.thread_id();
         Complex* my_sticks = sticks_t + static_cast<std::size_t>(t) * exec.sticks_stride;
         Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
@@ -1024,7 +1025,7 @@ private:
 
     const IntType work_planes = xy_workers();
 
-    parallel_region(num_threads_, [&](const ThreadTeam& team) {
+    threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
       const IntType t = team.thread_id();
       Complex* work =
           (t < work_planes) ? (works + static_cast<std::size_t>(t) * work_stride_) : nullptr;
@@ -1078,7 +1079,7 @@ private:
     for (IntType b = 0; b < exec.batch.size; ++b) {
       const auto offset = static_cast<std::size_t>(b) * num_local_elements_;
       if (num_local_sticks_ > 0) {
-        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+        threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
           team.for_static(n_blocks, [&](IntType k) {
@@ -1088,7 +1089,7 @@ private:
       }
       exchange_planes(sticks, exchange, false);
       if (dim_z_local_ > 0) {
-        parallel_region(workers, [&](const ThreadTeam& team) {
+        threads_.parallel_region(workers, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
@@ -1102,7 +1103,7 @@ private:
       }
       exchange_planes(sticks, exchange, true);
       if (num_local_sticks_ > 0) {
-        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+        threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
           team.for_static(n_blocks, [&](IntType k) {
@@ -1143,7 +1144,7 @@ private:
       if (num_local_sticks_ > 0) {
         const Complex* batch_in =
             input + static_cast<std::size_t>(batch) * static_cast<std::size_t>(num_local_elements_);
-        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+        threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
           team.for_static(n_blocks, [&](IntType b) {
@@ -1157,7 +1158,7 @@ private:
 
       if (dim_z_local_ > 0) {
         Space* batch_out = output + static_cast<std::size_t>(batch) * batch_space_stride;
-        parallel_region(workers, [&](const ThreadTeam& team) {
+        threads_.parallel_region(workers, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
@@ -1199,7 +1200,7 @@ private:
     for (IntType batch = 0; batch < exec.batch.size; ++batch) {
       if (dim_z_local_ > 0) {
         const Space* batch_in = input + static_cast<std::size_t>(batch) * batch_space_stride;
-        parallel_region(workers, [&](const ThreadTeam& team) {
+        threads_.parallel_region(workers, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* work = works + static_cast<std::size_t>(t) * work_stride_;
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
@@ -1216,7 +1217,7 @@ private:
       if (num_local_sticks_ > 0) {
         Complex* batch_out = output + static_cast<std::size_t>(batch) *
                                           static_cast<std::size_t>(num_local_elements_);
-        parallel_region(num_threads_, [&](const ThreadTeam& team) {
+        threads_.parallel_region(num_threads_, [&](const ThreadTeam& team) {
           const IntType t = team.thread_id();
           Complex* simd_slice = simd_buf + static_cast<std::size_t>(t) * simd_thread_stride_;
           team.for_static(n_blocks, [&](IntType b) {
@@ -1238,6 +1239,7 @@ private:
   }
 
   IntType num_threads_ = 1;
+  HostThreads threads_;
   HostPoolUser pool_user_;  // keeps the default host memory pool cached while the plan exists
   std::shared_ptr<Allocator> allocator_;
   T scale_ = T{1};

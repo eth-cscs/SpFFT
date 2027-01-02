@@ -190,7 +190,7 @@ void verify_c2c_case(int batch_size, int dim_x, int dim_y, int dim_z,
   EXPECT_EQ(plan.sparse_buffer_size(batch_size), static_cast<std::size_t>(batch_size) * num_elems);
   EXPECT_EQ(plan.processing_unit(), spfft::ProcessingUnit::Host);
   EXPECT_FALSE(plan.communicator().has_value());
-#ifdef SPFFT_OMP
+#if defined(SPFFT_OMP) || defined(SPFFT_NATIVE_THREADS)
   EXPECT_EQ(plan.num_threads(), num_threads);
 #else
   EXPECT_EQ(plan.num_threads(), 1);

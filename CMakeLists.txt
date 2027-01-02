@@ -44,6 +44,8 @@ endif()
 include(CMakeDependentOption)
 
 option(SPFFT_OMP "Compile with OpenMP support" ON)
+option(SPFFT_NATIVE_THREADS
+  "Use a built-in thread pool instead of OpenMP (experimental, needs SPFFT_OMP=OFF)" OFF)
 option(SPFFT_MPI "Compile with MPI support" ON)
 option(SPFFT_FORTRAN "Build the Fortran interface" OFF)
 option(SPFFT_GPU_DIRECT "Enable GPU-aware MPI (GPUDirect) by default for distributed GPU plans" OFF)
@@ -336,6 +338,12 @@ endif()
 
 if(SPFFT_OMP)
   find_package(OpenMP COMPONENTS CXX REQUIRED)
+endif()
+if(SPFFT_NATIVE_THREADS)
+  if(SPFFT_OMP)
+    message(FATAL_ERROR "SpFFT: SPFFT_NATIVE_THREADS=ON needs SPFFT_OMP=OFF")
+  endif()
+  find_package(Threads REQUIRED)
 endif()
 
 set(SPFFT_EXTERNAL_HIGHWAY OFF)

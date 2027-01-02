@@ -54,13 +54,13 @@ typedef enum SpfftGpuBackend SpfftGpuBackend;
 /** @brief Return the GPU backend compiled into the linked SpFFT library. */
 SPFFT_EXPORT SpfftGpuBackend spfft_gpu_backend(void);
 
-/* ============================================================
- * Options
- *
+/**
+ * @name GPU options
  * For optional getters taking a `has_value` out-parameter, `*has_value` is set to 1 if the
  * option is configured and 0 otherwise; when `*has_value == 0`, the value out-parameter is
  * left unmodified.
- * ============================================================ */
+ * @{
+ */
 
 /**
  * @brief Set the GPU device ordinal to bind plans to (must be >= 0).
@@ -116,15 +116,17 @@ SPFFT_EXPORT SpfftError spfft_gpu_options_clear_gpu_direct(SpfftOptions opts);
 SPFFT_EXPORT SpfftError spfft_gpu_options_gpu_direct(SpfftConstOptions opts, int* enable,
                                                      int* has_value);
 
-/* ============================================================
- * Plan queries
- *
+/** @} */
+
+/**
+ * @name GPU plan queries
  * GPU device ordinal, active GPU stream, and GPU-aware MPI (GPUDirect) setting bound to a plan.
  * `has_value` is 0 if the plan executes on host (leaving the value out-parameter unmodified), and
  * 1 if it executes on GPU; for `gpu_direct` queries, `has_value` is also 0 for local (non-MPI)
  * GPU plans and 1 only for distributed GPU plans.
  * For stream queries on GPU plans, `*stream` may be NULL if the plan uses default stream 0.
- * ============================================================ */
+ * @{
+ */
 
 SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_c2c_float_device_id(
     SpfftConstPlan3DSparseC2CFloat plan, int32_t* device_id, int* has_value);
@@ -152,6 +154,8 @@ SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_r2c_float_gpu_direct(
     SpfftConstPlan3DSparseR2CFloat plan, int* enable, int* has_value);
 SPFFT_EXPORT SpfftError spfft_gpu_plan_3d_sparse_r2c_double_gpu_direct(
     SpfftConstPlan3DSparseR2CDouble plan, int* enable, int* has_value);
+
+/** @} */
 
 #ifdef __cplusplus
 }

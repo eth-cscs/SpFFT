@@ -169,7 +169,8 @@ then sweeps in up to three phases, each starting from the winner of the previous
 1. **algorithm**: Rader and Bluestein lengths and splits, only for passes that are not
    direct FFTs.
 2. **order**: every permutation of the baseline radices, then regroupings that merge two
-   radices into one butterfly or split one into two.
+   radices into one butterfly or split one into two. The phase stops after `--max-orders`
+   candidates (32 by default).
 3. **geometry**: thread counts from the stage radices, combined with lines per block.
 
 ```sh
@@ -365,7 +366,9 @@ The planner separates generic formulas from self-contained architecture profiles
     `convolution` choice between Rader and Bluestein are off by default.
   - Architecture profiles (`sm_90.hpp`, `gfx942.hpp`) inherit their backend default `Policy` (and
     may override any policy knob without affecting other architectures) and add measured algorithm
-    rules, parameter rules and radix orders.
+    rules, parameter rules and radix orders. `sm_90` also raises `max_shared_bytes`, which limits the
+    lines per block of direct FFTs, from 64 KiB to 222 KiB. Every device of a profile must support
+    this much shared memory per block, since precompiled kernels are built without knowing the device.
 
 To tune a new architecture, add `src/spfft/gpu/tuning/profiles/<id>.hpp` defining
 `spfft::detail::gpu_fft::profiles::<id>` and register it in `src/spfft/gpu/tuning/profiles.cmake`

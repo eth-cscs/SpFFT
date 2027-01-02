@@ -32,6 +32,14 @@ and index set at plan creation:
 - A z-column split over several ranks throws `spfft::InputError` on all ranks.
 - `dim_x`, `dim_y` and `dim_z` must be the same on all ranks. A mismatch throws
   `spfft::InputError` at plan creation.
+- The processing unit, the transform type (C2C or R2C) and the precision must be the same on all
+  ranks. A mismatch throws `spfft::InputError` at plan creation. With `ProcessingUnit::Auto`, this
+  happens if only some ranks have a GPU; select `Host` explicitly
+  in that case.
+- With more than one rank, the exchange buffers of a rank are limited to 2³¹ − 1 complex values per
+  transform, since MPI counts are of type `int`: both `dim_z` times the number of z-columns on the
+  rank, and `dim_z_local` times the number of z-columns on all ranks. Plan creation throws
+  `spfft::InputError` beyond that. More ranks reduce both; the batch size does not matter.
 - Plan creation, `backward()`, `forward()` and `backward_multiply_forward()` are **collective**:
   every rank of the communicator has to call them, in the same order.
 - The `batch_size` and `scaling` of every transform call must be the same on all ranks.
@@ -63,7 +71,8 @@ Distributed plans take a `spfft::Communicator`, which is created from an `MPI_Co
 - Copies of a `Communicator` and plans created with it share the duplicated communicator. It is
   freed when the last of them is destroyed, which **must happen before `MPI_Finalize()`**.
 - Plans that share a communicator must not execute concurrently. Create a separate
-  `Communicator` for each plan that runs concurrently with another.
+  `Communicator` for each plan that runs concurrently with another, and initialize MPI with
+  `MPI_THREAD_MULTIPLE` (see [MPI thread support](#mpi-thread-support)).
 - `spfft::mpi::native_handle()` returns the underlying `MPI_Comm`, e.g. to get it from
   `plan.communicator()`.
 
@@ -74,6 +83,17 @@ A plan keeps its own reference, so the handle can be destroyed right after plan 
 The communicator class is declared in every build, so that plan headers never need `<mpi.h>`. Only
 builds with MPI install `<spfft/mpi.hpp>` and can create one; distributed plans in a build without
 MPI therefore fail at compile time.
+
+## MPI thread support
+
+SpFFT calls MPI only from the thread that calls SpFFT, never from its own worker threads. Initialize
+MPI with `MPI_Init_thread()` and the level that matches your use. SpFFT does not check it.
+
+| Use | Required level |
+| --- | --- |
+| Only the main thread calls SpFFT, with any number of threads per plan | `MPI_THREAD_FUNNELED` |
+| Other threads call SpFFT, but never while another thread is in an MPI call | `MPI_THREAD_SERIALIZED` |
+| Distributed plans run concurrently on different threads | `MPI_THREAD_MULTIPLE` |
 
 ## Errors on one rank
 

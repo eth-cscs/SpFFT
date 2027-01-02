@@ -107,9 +107,10 @@ namespace spfft {
  *
  * ## Thread safety & ownership
  *
- * Concurrent transform calls on the same plan instance are not
- * thread-safe. Distinct plans may be constructed and executed concurrently (for distributed plans,
- * create separate @c Communicator instances; any shared @c Allocator must be thread-safe).
+ * Concurrent transform calls on the same plan instance are not thread-safe. Distinct plans may be
+ * constructed and executed concurrently. For distributed plans, this requires separate
+ * @c Communicator instances and MPI initialized with `MPI_THREAD_MULTIPLE`. Any shared
+ * @c Allocator must be thread-safe.
  *
  * This class is move-only (not copyable). A moved-from plan may only be destroyed or assigned to;
  * calling member functions on a moved-from plan is undefined behavior.
@@ -167,12 +168,15 @@ public:
    *                    the collective constructor. The caller handles argument preparation errors.
    * @throws InputError          If any parameter or index is invalid, if `indices.size()` is not a
    *                             multiple of 3, if `indices.size() / 3` exceeds `IntType` max, if
-   *                             duplicate triplets are provided, or if an `(x, y)` column is split
-   *                             across ranks.
+   *                             duplicate triplets are provided, if an `(x, y)` column is split
+   *                             across ranks, if the processing unit, transform type or
+   *                             precision differs between ranks, or if a rank exchanges more
+   *                             than 2^31 - 1 complex values per transform.
    * @throws NotImplementedError If `ProcessingUnit::GPU` is requested on a build without GPU
    *                             support, or if the library was built without MPI support.
    * @throws MemoryAllocError    If internal buffer allocation fails.
-   * @throws MPIError            If an MPI call fails.
+   * @throws MPIError            If an MPI call fails and the error handler of the communicator
+   *                             returns errors (by default, MPI ends the program).
    * @throws GPUError            If a GPU runtime error occurs.
    * @throws GPUFFTError         If runtime compilation of GPU FFT kernels fails.
    */
@@ -299,8 +303,8 @@ public:
   /** @brief Resolved processing unit used by this plan (`Host` or `GPU`, never `Auto`). */
   [[nodiscard]] ProcessingUnit processing_unit() const noexcept;
 
-  /** @brief Exact number of CPU threads used by this plan (always 1 for GPU plans or builds
-   * without multi-threading support). */
+  /** @brief Maximum number of CPU threads used by this plan (always 1 for GPU plans or builds
+   * without multi-threading support). A transform may run with fewer. */
   [[nodiscard]] IntType num_threads() const noexcept;
 
   /**

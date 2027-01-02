@@ -42,6 +42,9 @@ namespace spfft::mpi {
  * underlying MPI communicator without calling `MPI_Comm_dup` again; create separate Communicators
  * if distributed plans will be executed concurrently.
  *
+ * The duplicate inherits the error handler of @p comm. With the default of MPI, a failing MPI call
+ * ends the program. Set `MPI_ERRORS_RETURN` on @p comm beforehand to get an @c MPIError instead.
+ *
  * @param comm A valid intra-communicator (not `MPI_COMM_NULL`).
  * @return Communicator owning the duplicated communicator.
  * @throws InputError If @p comm is `MPI_COMM_NULL` or an inter-communicator.

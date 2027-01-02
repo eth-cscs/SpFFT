@@ -97,13 +97,19 @@ The 1D FFT of a line depends on the prime factors of its length:
 
 - **Prime factors up to 31**: a mixed-radix Stockham FFT, with the butterflies of each stage in
   registers.
-- **A larger prime factor P whose P − 1 has only small factors**: Rader's algorithm, which turns
-  the P-point DFT into a cyclic convolution of length P − 1, computed with two Stockham FFTs.
-- **Other lengths**: Bluestein's algorithm, a convolution through Stockham FFTs of a padded length
-  of at least 2P − 1 with prime factors up to 7.
+- **A larger prime factor P**: a convolution, computed with two Stockham FFTs by one of two
+  algorithms:
+  - **Rader's algorithm** turns the P-point DFT into a cyclic convolution of length P − 1. It is
+    only possible if P − 1 has no large prime factor itself.
+  - **Bluestein's algorithm** works for any length N, with a convolution of a padded length of at
+    least 2N − 1 that has only small prime factors.
 
-A length with both small factors and a large prime is split into interleaved Rader or Bluestein
-transforms of the prime length, followed by a Stockham stage over the small factors. A line is
+Where both are possible, the planner picks the one it expects to be faster, from the radices and
+the estimated work, or from rules measured on the architecture. Rader is not always the better
+choice: its FFT is shorter, but often needs wider butterflies. A length with both small factors and a
+large prime is either split into shorter interleaved Rader or Bluestein transforms, followed by a
+Stockham stage over the split, or padded as a whole with Bluestein. The choice differs between
+architectures; [trace a plan](gpu-tuning.md) to see it. A line is
 transformed by one block where it fits in the block's shared memory, and by a sequence of
 multi-block Cooley–Tukey stages through a scratch buffer of a few MiB otherwise (Stockham or
 Bluestein, never Rader). Kernels of common lengths (by default, all lengths from 16 to 1024

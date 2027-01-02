@@ -11,7 +11,7 @@ The C API has the same features as the C++ API.
 - **Handles.** Plans, options and communicators are opaque handles. Create them with the
   `_create` function and release them with the matching `_destroy` function. Destroying a `NULL`
   handle does nothing. On failure, a `_create` function sets the handle to `NULL`.
-- **Errors.** Every function returns a `SpfftError`. See [Errors](../concepts/errors.md).
+- **Errors.** Functions that can fail return an `SpfftError`. See [Errors](../concepts/errors.md).
 - **Naming.** Plan functions are named `spfft_plan_3d_sparse_<type>_<precision>_<operation>`, with
   `<type>` one of `c2c` and `r2c` and `<precision>` one of `float` and `double`, e.g.
   `spfft_plan_3d_sparse_r2c_double_backward()`. The four variants have the same functions.

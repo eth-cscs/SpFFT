@@ -122,20 +122,20 @@ typedef struct SpfftAllocator {
   void* user_data;
 } SpfftAllocator;
 
-/* ============================================================
- * Communicator
- *
+/**
+ * @name Communicator
  * Opaque handle to the MPI communicator used by distributed plans. Handles can only be
  * created with spfft_mpi_comm_create() or spfft_mpi_comm_create_fortran() from
- * <spfft/spfft_mpi.h>, which exists only in builds with MPI support. The underlying
+ * `<spfft/spfft_mpi.h>`, which exists only in builds with MPI support. The underlying
  * communicator is shared by all handles and plans referring to it and released with
- * MPI_Comm_free when the last of them is destroyed. This must happen before MPI_Finalize is
+ * `MPI_Comm_free` when the last of them is destroyed. This must happen before `MPI_Finalize` is
  * called.
  *
  * In builds without MPI support, spfft_comm_destroy(NULL) returns SPFFT_SUCCESS and all
  * other communicator functions return SPFFT_NOT_IMPLEMENTED_ERROR (or SPFFT_INPUT_ERROR for
  * NULL handles).
- * ============================================================ */
+ * @{
+ */
 
 /** @brief Destroy a communicator handle (may be NULL). Plans created with it stay valid. */
 SPFFT_EXPORT SpfftError spfft_comm_destroy(SpfftComm comm);
@@ -146,15 +146,17 @@ SPFFT_EXPORT SpfftError spfft_comm_rank(SpfftConstComm comm, int32_t* rank);
 /** @brief Number of processes in @p comm. */
 SPFFT_EXPORT SpfftError spfft_comm_size(SpfftConstComm comm, int32_t* size);
 
-/* ============================================================
- * Options
- *
- * Options that only apply to GPU builds are set with the functions in <spfft/spfft_gpu.h>.
+/** @} */
+
+/**
+ * @name Options
+ * Options that only apply to GPU builds are set with the functions in `<spfft/spfft_gpu.h>`.
  *
  * For optional getters taking a `has_value` out-parameter, `*has_value` is set to 1 if the
  * option is configured and 0 otherwise; when `*has_value == 0`, the value out-parameter is
  * left unmodified.
- * ============================================================ */
+ * @{
+ */
 
 /** @brief Create a default options object. */
 SPFFT_EXPORT SpfftError spfft_options_create(SpfftOptions* opts);
@@ -205,36 +207,52 @@ SPFFT_EXPORT SpfftError spfft_options_set_allocator(SpfftOptions opts,
 SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAllocator* allocator,
                                                 int* has_value);
 
-/* ============================================================
- * Plan3DSparseC2C — float
- *
+/** @} */
+
+/**
+ * @name Plan3DSparseC2C, single precision
  * Dense buffers are in row-major [batch][z][y][x] order (x fastest):
- *   offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
+ *
+ * @code
+ * offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
+ * @endcode
+ *
  * Complex values are interleaved (real, imag) pairs (binary-compatible with C99 `float _Complex`),
  * so the float array has 2 * dense_buffer_size elements.
  *
  * Sparse buffers are [batch][element] order:
- *   offset = b*num_local_elements + i
+ *
+ * @code
+ * offset = b*num_local_elements + i
+ * @endcode
+ *
  * with 2 floats per complex element (2 * sparse_buffer_size floats).
  *
- * Indices are contiguous (x, y, z) triplets (standard or centered):
- *   indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
+ * Indices are contiguous `(x, y, z)` triplets, in standard `[0, n - 1]` or centered
+ * `[floor(n / 2) - n + 1, floor(n / 2)]` indexing for each dimension `n`:
+ *
+ * @code
+ * indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
+ * @endcode
+ *
  * Duplicate triplets or (x, y) z-columns split across MPI ranks return SPFFT_INPUT_ERROR. If
  * creating a distributed plan fails on any rank, it fails on all ranks with the same error code.
+ * The processing unit, transform type and precision must be the same on all ranks.
+ *
  * Empty local inputs (dim_z_local == 0 or num_local_elements == 0) are valid; `indices` may be NULL
  * when num_local_elements == 0, and `input`/`output` may be NULL when their buffer size is 0.
  *
- * WARNING: Transforms of a distributed plan are collective, but do NOT check for consistency
+ * @warning Transforms of a distributed plan are collective, but do **not** check for consistency
  * between ranks, to avoid additional communication. All ranks must call the same transform
  * functions in the same order, with the same `batch_size` and `scaling`. Otherwise the behavior is
  * undefined: ranks may deadlock or compute wrong results. Invalid arguments and other errors are
  * only returned on the rank where they occur, while the other ranks may wait forever for its data.
  * After an error in a transform on some ranks only, the plan and all others sharing its
- * communicator must not be used for further transforms; typically, call MPI_Abort().
+ * communicator must not be used for further transforms; typically, call `MPI_Abort()`.
  *
  * The backward transform (sparse frequency -> dense space) uses the exponent sign +1 and the
  * forward transform (dense space -> sparse frequency) the exponent sign -1. Both transforms
- * optionally scale their output by 1 / (dim_x * dim_y * dim_z).
+ * optionally scale their output by `1 / (dim_x * dim_y * dim_z)`.
  *
  * Every transform call executes `batch_size` transforms (must be >= 1, and the same on all ranks of
  * a distributed plan). The buffer size functions return the sizes for a given `batch_size`.
@@ -243,20 +261,29 @@ SPFFT_EXPORT SpfftError spfft_options_allocator(SpfftConstOptions opts, SpfftAll
  * batch size.
  *
  * Transforms are out-of-place: `input` and `output` must not alias or overlap.
+ *
  * `opts` may be NULL to use default options.
  *
  * On GPU, input/output pointers may reside in host or device memory (automatically detected).
  * Device memory must be memory of the plan's device or managed memory; device memory of another
  * GPU returns SPFFT_INPUT_ERROR.
+ *
  * If no stream is configured in `opts`, backward/forward synchronize before
  * returning. If a stream is explicitly configured (including NULL for default stream 0), execution
  * on device pointers is enqueued asynchronously on that stream, with host synchronization for host
  * I/O pointers and around MPI collectives.
  *
  * Concurrent backward/forward calls on the same plan are not thread-safe. Distinct
- * plans may execute concurrently (distributed plans require separate SpfftComm handles).
- * ============================================================ */
+ * plans may execute concurrently (distributed plans require separate communicators,
+ * each from its own spfft_mpi_comm_create() call, and MPI initialized with
+ * `MPI_THREAD_MULTIPLE`).
+ * @{
+ */
 
+/**
+ * @brief Create a local plan from @p num_elements index triplets. @p opts may be NULL to use the
+ *        default options.
+ */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_create(SpfftPlan3DSparseC2CFloat* plan,
                                                               int32_t dim_x, int32_t dim_y,
                                                               int32_t dim_z, int32_t num_elements,
@@ -330,7 +357,8 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_sparse_buffer_size(
     SpfftConstPlan3DSparseC2CFloat plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_processing_unit(
     SpfftConstPlan3DSparseC2CFloat plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
+/** @brief Maximum number of CPU threads used by this plan (always 1 for GPU plans or
+ *         single-threaded builds). A transform may run with fewer. */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_num_threads(
     SpfftConstPlan3DSparseC2CFloat plan, int32_t* num_threads);
 /**
@@ -341,13 +369,19 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_num_threads(
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_float_communicator(
     SpfftConstPlan3DSparseC2CFloat plan, SpfftComm* comm, int* has_value);
 
-/* ============================================================
- * Plan3DSparseC2C — double
- *
+/** @} */
+
+/**
+ * @name Plan3DSparseC2C, double precision
  * Same memory layout and semantics as Plan3DSparseC2C float (see above) with double-precision
  * values.
- * ============================================================ */
+ * @{
+ */
 
+/**
+ * @brief Create a local plan from @p num_elements index triplets. @p opts may be NULL to use the
+ *        default options.
+ */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_create(SpfftPlan3DSparseC2CDouble* plan,
                                                                int32_t dim_x, int32_t dim_y,
                                                                int32_t dim_z, int32_t num_elements,
@@ -418,7 +452,8 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_sparse_buffer_size(
     SpfftConstPlan3DSparseC2CDouble plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_processing_unit(
     SpfftConstPlan3DSparseC2CDouble plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
+/** @brief Maximum number of CPU threads used by this plan (always 1 for GPU plans or
+ *         single-threaded builds). A transform may run with fewer. */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_num_threads(
     SpfftConstPlan3DSparseC2CDouble plan, int32_t* num_threads);
 /**
@@ -429,36 +464,54 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_num_threads(
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_c2c_double_communicator(
     SpfftConstPlan3DSparseC2CDouble plan, SpfftComm* comm, int* has_value);
 
-/* ============================================================
- * Plan3DSparseR2C — float
- *
+/** @} */
+
+/**
+ * @name Plan3DSparseR2C, single precision
  * Dense real buffers are tightly packed in row-major [batch][z][y][x] order:
- *   offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
+ *
+ * @code
+ * offset = b*(dim_z_local*dim_y*dim_x) + z*(dim_y*dim_x) + y*dim_x + x
+ * @endcode
+ *
  * with dense_buffer_size float elements.
  *
  * Sparse complex buffers are [batch][element] order:
- *   offset = b*num_local_elements + i
+ *
+ * @code
+ * offset = b*num_local_elements + i
+ * @endcode
+ *
  * with 2 floats per complex element (2 * sparse_buffer_size floats, binary-compatible with
  * C99 `float _Complex`).
  *
  * Indices are contiguous (x, y, z) triplets with x in [0, dim_x / 2] and y, z in standard
  * [0, n - 1] or centered [floor(n / 2) - n + 1, floor(n / 2)] indexing:
- *   indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
+ *
+ * @code
+ * indices[3*i]=x, indices[3*i+1]=y, indices[3*i+2]=z
+ * @endcode
+ *
  * On the x = 0 plane and, when dim_x is even, the Nyquist plane x = dim_x / 2, omitted
  * conjugate z-columns (at -y when +y is given) and omitted halves (-z when +z is given) of the
  * self-conjugate z-columns at y = 0 and y = dim_y / 2 are reconstructed from Hermitian symmetry;
  * when both z-columns at +y and -y are given, nothing is reconstructed in them, so each must hold
  * the partner (x, -y, -z) of every value (x, y, z) of the other (otherwise the results are
- * undefined). Providing redundant
- * conjugate pairs is also allowed. Exact duplicate triplets or (x, y) z-columns split across MPI
- * ranks return SPFFT_INPUT_ERROR.
+ * undefined). Providing redundant conjugate pairs is also allowed.
+ *
+ * Exact duplicate triplets or (x, y) z-columns split across MPI ranks return SPFFT_INPUT_ERROR.
  *
  * The backward transform (complex -> real) uses the exponent sign +1 and the forward transform
  * (real -> complex) the exponent sign -1. Batch size, empty local inputs, out-of-place
  * requirement, NULL `opts`, scaling, GPU stream/sync semantics, thread safety and failures of
  * distributed plans follow the same rules as Plan3DSparseC2C (see above).
- * ============================================================ */
+ * @{
+ */
 
+/**
+ * @brief Create a local plan from @p num_elements index triplets. @p opts may be NULL to use the
+ *        default options.
+ */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_create(SpfftPlan3DSparseR2CFloat* plan,
                                                               int32_t dim_x, int32_t dim_y,
                                                               int32_t dim_z, int32_t num_elements,
@@ -528,7 +581,8 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_sparse_buffer_size(
     SpfftConstPlan3DSparseR2CFloat plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_processing_unit(
     SpfftConstPlan3DSparseR2CFloat plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
+/** @brief Maximum number of CPU threads used by this plan (always 1 for GPU plans or
+ *         single-threaded builds). A transform may run with fewer. */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_num_threads(
     SpfftConstPlan3DSparseR2CFloat plan, int32_t* num_threads);
 /**
@@ -539,13 +593,19 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_num_threads(
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_float_communicator(
     SpfftConstPlan3DSparseR2CFloat plan, SpfftComm* comm, int* has_value);
 
-/* ============================================================
- * Plan3DSparseR2C — double
- *
+/** @} */
+
+/**
+ * @name Plan3DSparseR2C, double precision
  * Same memory layout and semantics as Plan3DSparseR2C float (see above) with double-precision
  * values.
- * ============================================================ */
+ * @{
+ */
 
+/**
+ * @brief Create a local plan from @p num_elements index triplets. @p opts may be NULL to use the
+ *        default options.
+ */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_create(SpfftPlan3DSparseR2CDouble* plan,
                                                                int32_t dim_x, int32_t dim_y,
                                                                int32_t dim_z, int32_t num_elements,
@@ -616,7 +676,8 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_sparse_buffer_size(
     SpfftConstPlan3DSparseR2CDouble plan, int32_t batch_size, size_t* sparse_buffer_size);
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_processing_unit(
     SpfftConstPlan3DSparseR2CDouble plan, SpfftProcessingUnit* pu);
-/** @brief CPU thread count used by this plan (always 1 for GPU plans or single-threaded builds). */
+/** @brief Maximum number of CPU threads used by this plan (always 1 for GPU plans or
+ *         single-threaded builds). A transform may run with fewer. */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_num_threads(
     SpfftConstPlan3DSparseR2CDouble plan, int32_t* num_threads);
 /**
@@ -626,6 +687,8 @@ SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_num_threads(
  */
 SPFFT_EXPORT SpfftError spfft_plan_3d_sparse_r2c_double_communicator(
     SpfftConstPlan3DSparseR2CDouble plan, SpfftComm* comm, int* has_value);
+
+/** @} */
 
 #ifdef __cplusplus
 }

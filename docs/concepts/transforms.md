@@ -119,8 +119,9 @@ See [GPU execution](gpu.md).
   `backward_multiply_forward()`) must not overlap.
 - A pointer may be `nullptr` if its buffer size is 0, for example on a rank without local data.
 - Calls on the **same plan** must not run concurrently. Different plans may run concurrently on
-  different threads. Distributed plans that run concurrently need separate communicators, and an
-  allocator shared by such plans must be thread-safe.
+  different threads. Distributed plans that run concurrently need separate communicators and
+  `MPI_THREAD_MULTIPLE` (see [MPI thread support](distribution.md#mpi-thread-support)). An allocator
+  shared by concurrent plans must be thread-safe.
 - Plans are **move-only**. A moved-from plan may only be destroyed or assigned to.
 
 ## Querying a plan
@@ -136,7 +137,7 @@ A plan reports everything needed to allocate and interpret buffers:
 | `dense_buffer_size(batch_size)` | Elements in the dense buffer of `batch_size` transforms (complex for C2C, real for R2C). |
 | `sparse_buffer_size(batch_size)` | Complex elements in the sparse buffer of `batch_size` transforms. |
 | `processing_unit()` | `Host` or `GPU` (resolved, never `Auto`). |
-| `num_threads()` | CPU threads used by the plan. |
+| `num_threads()` | Maximum number of CPU threads used by the plan. |
 | `communicator()` | Communicator of a distributed plan, `std::nullopt` for local plans. |
 | `gpu_device_id()`, `gpu_stream()` | GPU device and stream of a GPU plan, `std::nullopt` for host plans. |
 | `gpu_direct()` | Whether a distributed GPU plan uses GPU-aware MPI, `std::nullopt` for host and local plans. |

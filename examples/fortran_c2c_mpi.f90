@@ -13,7 +13,14 @@ program fortran_c2c_mpi
   use spfft_mpi
   implicit none
 
-  call MPI_Init()
+  integer :: provided
+
+  ! Plans may use several threads, but only this one calls SpFFT, and therefore MPI.
+  call MPI_Init_thread(MPI_THREAD_FUNNELED, provided)
+  if (provided < MPI_THREAD_FUNNELED) then
+    print '(a)', 'MPI does not support MPI_THREAD_FUNNELED'
+    call MPI_Abort(MPI_COMM_WORLD, 1)
+  end if
   ! All SpFFT objects are local variables of run, so they are destroyed before MPI_Finalize.
   call run()
   call MPI_Finalize()

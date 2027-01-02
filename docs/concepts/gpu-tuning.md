@@ -279,7 +279,7 @@ To adopt the entries:
 2. Insert the entries at the start of the profile's tables, so that broader entries do not hide them,
    and run clang-format. The comment behind an entry is the mean gain of the pass.
 3. Remove the old entries that the script lists for `--profile`. The new ones hide them, and
-   `test_gpu_planner` fails for entries that no pass can reach.
+   the `GpuPlanner` tests in `test_unit` fail for entries that no pass can reach.
 4. Rebuild in a second build directory, run the tests and compare the two builds.
 
 ### Compare two builds
@@ -489,7 +489,7 @@ creation, which shows as `aot=0` in the trace. Parameter entries with a line ran
 catalog, because the line count is only known at plan creation.
 
 Rebuild the library, inspect the trace with an empty tuning value, and run
-`test_gpu_planner`, `test_gpu` and, for distributed builds, `test_mpi`. `test_gpu_planner`
-plans every request each table entry matches and fails if an earlier entry hides it. It also
-checks that every precompiled length resolves to a catalog configuration on the profiled
+`test_unit` and, for distributed builds, `test_mpi`. The `GpuPlanner` tests in `test_unit`
+plan every request each table entry matches and fail if an earlier entry hides it. They also
+check that every precompiled length resolves to a catalog configuration on the profiled
 architectures and on devices without a profile.

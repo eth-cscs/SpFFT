@@ -8,6 +8,10 @@ You can experiment with either choice in `bench_spfft` without recompiling SpFFT
 Only the benchmark reads `SPFFT_BENCH_TUNE`. Applications use the profiles compiled into the
 library. Plan creation does not run a timing search.
 
+This page describes the tuning process and its options. The values chosen for an architecture, and
+the measurements behind them, are in the comments of its profile header in
+`src/spfft/gpu/tuning/profiles/`.
+
 ## Compare two algorithms
 
 From the repository root, build the benchmark for your [GPU backend](../installation.md).
@@ -35,10 +39,10 @@ The example runs ten warmups and 100 timed iterations. The benchmark checks the 
 before timing and records events on stream zero. The separate `--compare-product` experiment
 uses its own timing procedure.
 
-For this grid on `sm_90`, the default forward x pass already uses Rader. Its two length-157
-subtransforms each use a length-156 convolution. The trace therefore shows `fft=314`,
-`length=312` and `split=2`. Bluestein uses `length=729` and `split=1`. Comparing the last two
-runs isolates the effect of `batch=4`.
+The trace shows what each run did. Rader splits the length 314 = 2 × 157 into two length-157
+subtransforms, each with a length-156 convolution, so it reports `fft=314`, `length=312` and
+`split=2`. Bluestein reports `length=729` and `split=1`. The trace of the first run shows which
+algorithm your GPU uses by default. Comparing the last two runs isolates the effect of `batch=4`.
 
 ## Tuning options
 
@@ -52,7 +56,7 @@ Use `x` between factors in an ordered list. Specify each setting once.
 | `axis=x`, `axis=y`, `axis=z` | Select one axis. The default is x. |
 | `forward`, `backward` | Apply overrides to one direction. The default is both. The benchmark's `-D` option separately controls which direction it times. |
 | `rtc` | Bypass ahead-of-time (AOT) kernels for the **entire plan**, including the multiply variant. Runtime compilation (RTC) can still reuse a cached specialization. |
-| `profile=<id>` | Select a compiled tuning profile by id (e.g. `profile=cuda_default` or `profile=sm_90`) for the **entire plan**, for direct A/B comparisons on the same device. |
+| `profile=<id>` | Select a compiled tuning profile by id for the **entire plan**, for direct A/B comparisons on the same device. The ids are listed in `src/spfft/gpu/tuning/profiles.cmake`. |
 
 ### Algorithm and decomposition
 
@@ -102,8 +106,7 @@ SPFFT_BENCH_TUNE='axis=x,forward,order=5x6x3x3' "$bench" --gpu --json -d 270,64,
 - Locate the pass by `axis` (0 for x, 1 for y, 2 for z) and `forward` (1 for forward).
   `bytes` counts bytes per complex value, 8 for FP32 and 16 for FP64.
 - Check `target`, `profile`, `algorithm_rule` and `parameter_rule` to see which policies ran.
-  `profile` names the active profile id (such as `sm_90`, `gfx942`, `cuda_default`, `rocm_wave64`
-  or `rocm_wave32`).
+  `profile` names the active profile.
   `n` is the physical length, `fft` the logical length after real packing, `length` the
   direct or convolution length, and `stage` the length of this kernel's tile.
 - Inspect `threads`, `batch`, `order`, `outer`, `paired` and `stride`. Stride counts complex
@@ -184,9 +187,7 @@ benchmark's median time. The phases time only the tuned pass; `--time transform`
 transform instead. Candidates that the planner rejects or that lose accuracy are left
 out. A final run compares the whole transform of the best configuration with the baseline over
 twice as many rounds. If the transform is faster by more than `--min-gain` (3% by default), the
-script prints entries. For the
-example above on a GH200, the sweep found the order `9x5x6` with 54 threads per line and one line
-per block, 7.6% faster than the baseline `3x5x6x3` in the confirmation, and the script printed:
+script prints entries. The output looks like this, with values that depend on the GPU:
 
 ```cpp
 // parameters table
@@ -199,15 +200,14 @@ The script also notes when the baseline used a precompiled kernel and the new co
 did not. For a precompiled length, a parameter entry without a line range joins the catalog
 when the library is rebuilt (see [Precompiled kernels](#precompiled-kernels)).
 
-The entries match the measured length, axis, precision, direction and transform kind only.
-The script reports the number of lines it measured with. Add a line range if the gain
-depends on it, and check adjacent sizes before adopting an entry. Use `--dry-run` to list
-the candidates without timing them, `--phases` to select phases, `--candidates` to time
-your own tuning strings as well, and `--output` to keep all timings as JSON. All phases run
-in one benchmark process with `--tune-serve`, so the example above takes about three
-seconds on a GH200. Multi-block passes only get the algorithm phase, because a parameter
-override applies to every stage. Packed real x passes skip the algorithm phase, because an
-algorithm override disables the packing.
+The entries match the measured length, axis, precision, direction and transform kind only. The
+script reports the number of lines it measured with. Add a line range if the gain depends on it, and
+check adjacent sizes before adopting an entry. Use `--dry-run` to list the candidates without timing
+them, `--phases` to select phases, `--candidates` to time your own tuning strings as well, and
+`--output` to keep all timings as JSON. All phases run in one benchmark process with `--tune-serve`.
+Multi-block passes only get the algorithm phase, because a parameter override applies to every
+stage. Packed real x passes skip the algorithm phase, because an algorithm override disables the
+packing.
 
 A phase keeps its starting configuration unless the winner is faster by more than
 `--min-step` (1.5% by default). Without this threshold, later phases would add changes within
@@ -236,31 +236,29 @@ which reuse the input data. If a job fails, the others still run.
 
 Every benchmark process sees only its GPU, through `CUDA_VISIBLE_DEVICES` and
 `HIP_VISIBLE_DEVICES`. Use the GPU ids as reported by `nvidia-smi` or `rocm-smi`. Without
-`--gpus`, the script uses the first visible GPU. On a node with four GH200 GPUs, the four jobs
-above take 6 s on four GPUs and on one, because most of that time on four GPUs is GPU context
-creation, which the driver performs for one process at a time when persistence mode is off. More
-GPUs pay off for longer lists: the forward x, y and z passes of 97 grids with lengths 32-128
-take 77 s on four GPUs.
+`--gpus`, the script uses the first visible GPU. Several GPUs pay off for long job lists. Short ones
+may take as long as on one GPU, because most of the time is then GPU context creation, which the
+driver can perform for one process at a time.
 
 ### Tune a range of lengths
 
 A sweep times each pass on one grid, and its winner can be slower on another. The best number of
-lines per block depends above all on how many lines a pass has. On a GH200, the winners for lengths
-16-128 on n³ C2C grids slowed some transforms by 5-14% on denser spheres, on wide grids or in R2C
-plans. `benchmark/tune_select.py` therefore times the best candidates of a sweep again under all of
+lines per block depends above all on how many lines a pass has. A winner on an n³ C2C grid can
+therefore slow down transforms of denser spheres, on wide grids or in R2C plans.
+`benchmark/tune_select.py` times the best candidates of a sweep again under all of
 these conditions and prints only entries that hold everywhere:
 
 ```sh
+profile=...  # id of the profile to tune
 benchmark/tune_sweep.py build/bin/bench_spfft --gpus 0,1,2,3 --lengths 16-128 \
   --output sweep.json
 benchmark/tune_select.py build/bin/bench_spfft sweep.json --gpus 0,1,2,3 \
-  --profile src/spfft/gpu/tuning/profiles/sm_90.hpp --output select.json
+  --profile src/spfft/gpu/tuning/profiles/$profile.hpp --output select.json
 ```
 
 `--lengths` adds the jobs for all passes of n³ grids that have kernels of their own: C2C x, y and z
 and R2C x, in both directions and precisions. The y and z passes of R2C plans run the C2C kernels on
-about half the lines, so the sweep leaves them out and the second script covers them. The sweep of
-these 1808 passes takes 6.5 minutes on four GH200 GPUs.
+about half the lines, so the sweep leaves them out and the second script covers them.
 
 The second script times up to ten candidates per length and axis with these conditions:
 
@@ -294,8 +292,7 @@ benchmark/tune_ab.py build_base/bin/bench_spfft build/bin/bench_spfft \
 ```
 
 This compares n³ grids. `--shapes x,y,z` selects grids with the length along one axis and `--wide`
-points along the others. The run above compares 904 transforms in about two minutes on four GH200
-GPUs.
+points along the others.
 
 Two processes can differ by several percent even if they run the same code. Every GPU therefore runs
 two processes of each build with alternating rounds, and the report starts with two controls:
@@ -305,8 +302,8 @@ two processes of each build with alternating rounds, and the report starts with 
 - **same build**: the ratios between two processes of one build. Do not trust a single difference
   within this spread.
 
-The controls average out over many lengths. With six lengths on one GPU, equal plans appeared 2%
-slower. With all lengths from 16 to 128 on four GPUs, they matched within 0.1%.
+The controls average out over many lengths. With only a few, equal plans can differ by a few percent,
+so compare a whole range of lengths.
 
 The report lists slowdowns above `--threshold` (3%) only if the plan changed and both pairs of
 processes agree, together with the stages that changed. It also lists transforms that lose accuracy
@@ -356,33 +353,39 @@ The planner separates generic formulas from self-contained architecture profiles
   block purely from a profile's `Policy` struct and radix orders.
 - **Profiles** live in one header per profile under `src/spfft/gpu/tuning/profiles/` and are
   registered in the single manifest `src/spfft/gpu/tuning/profiles.cmake`.
-  - Backend default profiles (`cuda_default.hpp`, `rocm_wave64.hpp`, `rocm_wave32.hpp`) define
-    the default `Policy` knobs for each backend/wavefront class: warp width, FP64 bank-conflict
-    padding, minimum coalesced row widths, packed real x minimum threads, and few-line thread
-    budgets (about 90,000 threads on the 132 SMs of a GH200 for CUDA; about 64,000 threads on the
-    228 CUs of an MI300A for ROCm z passes, plus a 320-thread fixed budget for ROCm y passes).
-    The knobs for direct FFTs (`compact_wide`, `two_stage`, `wide_last`, `whole_warps` and
-    `max_single_radix_x_batch`), the `balanced` geometry of single-block tiles and the
-    `convolution` choice between Rader and Bluestein are off by default.
-  - Architecture profiles (`sm_90.hpp`, `gfx942.hpp`) inherit their backend default `Policy` (and
-    may override any policy knob without affecting other architectures) and add measured algorithm
-    rules, parameter rules and radix orders. `sm_90` also raises `max_shared_bytes`, which limits the
-    lines per block of direct FFTs, from 64 KiB to 222 KiB. Every device of a profile must support
-    this much shared memory per block, since precompiled kernels are built without knowing the device.
+  - Each backend has a default profile for architectures without one of their own. It defines the
+    default `Policy`.
+  - Architecture profiles inherit a default `Policy`, may override any of its
+    [knobs](#policy-knobs) without affecting other architectures, and add measured algorithm
+    rules, parameter rules and radix orders.
 
 To tune a new architecture, add `src/spfft/gpu/tuning/profiles/<id>.hpp` defining
 `spfft::detail::gpu_fft::profiles::<id>` and register it in `src/spfft/gpu/tuning/profiles.cmake`
-with its match rule (`default`, `exact:<arch>`, `family:<arch>`, or `prefix:<p1,p2,...>`). For
-example, `gfx942:sramecc+:xnack-` matches `family:gfx942`, and `gfx1100` matches `rocm_wave32`
-(`prefix:gfx10,gfx11,gfx12`). The runtime compiler still receives the full target. Every table of
-a profile may be empty. Editing an existing profile header recompiles only that profile's AOT
-object library and the host planner without reconfiguring CMake. The first entries of the `sm_90` algorithm table restrict rules by direction, transform kind,
-precision, length and line count:
+with its match rule:
 
-```{literalinclude} ../../src/spfft/gpu/tuning/profiles/sm_90.hpp
-:language: cpp
-:start-at: inline constexpr AlgorithmEntry kSm90Algorithms
-:end-before: // FP64 sizes that were slower
+| Match rule | Architectures |
+| --- | --- |
+| `default` | Fallback of the backend for architectures that no other rule matches. |
+| `exact:<arch>` | Only `<arch>`. |
+| `family:<arch>` | `<arch>` and later revisions of its family that have no profile of their own. The last character of the architecture is the revision: `family:sm_80` covers `sm_86`, but neither `sm_90` nor `sm_79`. |
+| `prefix:<p1,p2,...>` | Architectures that start with one of the prefixes. |
+
+Target features such as `:xnack-` are ignored for matching, but the runtime compiler still receives
+the full target. The trace field `profile` names the profile that ran. Register a separate profile
+once a later revision behaves differently.
+
+Every table of a profile may be empty. Editing an existing profile header recompiles only that
+profile's AOT object library and the host planner without reconfiguring CMake.
+
+### Algorithm rules
+
+An algorithm entry selects passes by direction, transform kind, precision, length and line count,
+and sets the method for them. This one uses Rader for forward FP64 C2C x passes of length 314 with
+at least 4096 lines:
+
+```cpp
+{{.n = 314, .axis = 0, .bytes = 16, .forward = 1, .real = 0, .min_lines = 4096},
+ {.method = Method::Rader}},
 ```
 
 Each table is searched in order and the first matching entry wins, so put narrow entries
@@ -393,12 +396,6 @@ the planner's heuristics for its passes and hides later entries.
 A rule that depends on the number of lines usually depends on occupancy. Set
 `per_multiprocessor` to express `min_lines` and `max_lines` per SM or CU, so that the rule
 carries over to smaller or larger devices of the same family.
-
-A profile also serves later revisions of its family when they have no profile of their own.
-The last character of the architecture is the revision: `sm_90` covers `sm_92`, and `gfx942`
-covers `gfx943`, but `sm_90` does not cover `sm_100` or `sm_89`. The trace field `profile`
-names the profile that ran. Register a separate profile once a later revision behaves
-differently.
 
 ### Parameter rules and radix orders
 
@@ -426,52 +423,41 @@ radix orders instead. A profile has two tables:
 
 - `direct_orders` apply to direct FFTs of that length. Use this table for orders measured on
   direct passes: the same length as the inner FFT of a Rader or Bluestein convolution can
-  favor a different order. Lengths in this table do not use the `two_stage` policy. The `sm_90`
-  profile lists three that are faster in three stages.
+  favor a different order. Lengths in this table do not use the `two_stage` policy.
 - `orders` apply everywhere, including convolution tiles and the planner's cost estimates
   for padding.
 
 A third table, `paddings`, lists the Bluestein lengths for the `convolution` policy. The planner
 takes the shortest one that is long enough.
 
-### Replace entries with a policy
+### Policy knobs
 
 If many entries of a profile point the same way, a `Policy` knob is shorter and also covers
-lengths that nobody tuned. In the `sm_90` profile, five policy knobs (`compact_wide`, `two_stage`,
-`wide_last`, `whole_warps` and `max_single_radix_x_batch`) and 32 remaining entries replaced 202
-direct FFT entries for lengths 16-128:
+lengths that nobody tuned. The comments in `src/spfft/gpu/tuning/types.hpp` describe the fields of
+each knob in detail.
 
-```{literalinclude} ../../src/spfft/gpu/tuning/profiles/sm_90.hpp
-:language: cpp
-:start-at: inline constexpr Policy kSm90Policy
-:end-before: inline constexpr Profile sm_90
-```
-
-In the `gfx942` profile, three policy knobs (`balanced`, `convolution` and
-`max_single_radix_x_batch`) and 28 remaining entries replaced about 2,300 entries for lengths
-16-1024:
-
-```{literalinclude} ../../src/spfft/gpu/tuning/profiles/gfx942.hpp
-:language: cpp
-:start-at: inline constexpr int kGfx942Paddings
-:end-before: inline constexpr Profile gfx942
-```
-
-- `balanced` factors a length into as few and as equal radices as possible. A line gets one thread
-  per butterfly of the smallest radix, or of the second smallest if a block would not fit
-  otherwise. Blocks hold a 128-byte row in y and z. Short Rader tiles get more threads
-  (`max_short_rader_length`). FP64 blocks with a radix of 23 or more hold fewer rows if their
-  threads would spill registers otherwise (`max_radix23_block_threads` and
-  `max_radix29_block_threads`).
-- `convolution` uses Rader if `P - 1` has no prime factor above `max_rader_prime`, for the prime
-  factor `P` of the length. Otherwise it uses Bluestein with a length from `paddings`.
+| Knob | Controls |
+| --- | --- |
+| `warp` | Threads per warp or wavefront. |
+| `max_shared_bytes` | Shared memory a block may use, which limits the lines per block of direct FFTs. Every device of the profile must support it, since precompiled kernels are built without knowing the device. |
+| `pad_fp64_bank_conflicts` | Extra shared-memory slots against bank conflicts in FP64. |
+| `min_y_row_bytes`, `min_z_row_bytes`, `min_z_row_elements` | Minimum width of the grid rows that a block reads and writes in y and z passes. |
+| `packed_real_min_threads` | Minimum threads per line in packed real x passes. |
+| `few_line` | More threads per line in y and z passes with few lines, up to a budget of threads on the device. |
+| `compact_wide` | Fewer threads per line if the first radix is wide. |
+| `two_stage` | Two stages with balanced radices for direct FFTs. |
+| `wide_last` | Backward passes end with the wider of two radices. |
+| `whole_warps` | Lines per block that fill whole warps, for direct FFTs with wide radices. |
+| `max_single_radix_x_batch` | Limit for the lines per block of x passes with a single butterfly. |
+| `balanced` | As few stages as possible with nearly equal radices, for all single-block tiles. |
+| `convolution` | Rader if `P - 1` has no prime factor above `max_rader_prime`, for the prime factor `P` of the length. Otherwise Bluestein with a length from `paddings`. If 0, the planner estimates the work of both. |
 
 To add or change a knob:
 
 1. Time the rule on every pass it would change, not only on the passes with entries. The winners
    of a sweep are a biased sample.
-2. Split the results by axis, direction and transform kind before you average them. The two-stage
-   rule was faster overall, but up to 30% slower in backward z passes of real transforms.
+2. Split the results by axis, direction and transform kind before you average them. A rule can be
+   faster overall, but clearly slower for one kind of pass.
 3. Time lengths that did not take part in choosing the rule, and limit the rule to the range where
    it holds. Include passes with few lines, which may use another thread count.
 4. Build the profile with the rule and without the entries, then run `tune_select.py` on that
@@ -483,13 +469,13 @@ To add or change a knob:
 
 SpFFT precompiles direct single-block kernels for the lengths selected by the CMake options
 `SPFFT_GPU_AOT_MIN_LENGTH`, `SPFFT_GPU_AOT_MAX_LENGTH` and `SPFFT_GPU_AOT_PRIMES` (generated into
-`aot_lengths`). Each targeted GPU architecture compiles only the profile it selects at run time (the
-backend baseline or its architecture profile); if the target architectures cannot be determined at
-configure time, all profiles of the backend are compiled together. z kernels, and y kernels in ROCm
-builds, also come with every thread count that a pass with few lines may use. Identical configurations share one kernel. A pass uses a precompiled
-kernel if its parameters equal a catalog configuration. Otherwise the kernel is compiled at plan
-creation, which shows as `aot=0` in the trace. Parameter entries with a line range are not in the
-catalog, because the line count is only known at plan creation.
+`aot_lengths`). Each targeted GPU architecture compiles only the profile it selects at run time; if
+the target architectures cannot be determined at configure time, all profiles of the backend are
+compiled together. Where the `few_line` policy applies, kernels also come with every thread count
+that a pass with few lines may use. Identical configurations share one kernel. A pass uses a
+precompiled kernel if its parameters equal a catalog configuration. Otherwise the kernel is compiled
+at plan creation, which shows as `aot=0` in the trace. Parameter entries with a line range are not
+in the catalog, because the line count is only known at plan creation.
 
 Rebuild the library, inspect the trace with an empty tuning value, and run
 `test_unit` and, for distributed builds, `test_mpi`. The `GpuPlanner` tests in `test_unit`

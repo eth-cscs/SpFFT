@@ -101,7 +101,7 @@ public:
   /**
    * @brief Set the number of CPU threads to use for host execution.
    *
-   * Ignored for GPU plans and capped to 1 in builds without OpenMP support.
+   * Ignored for GPU plans and capped to 1 in builds without multi-threading support.
    *
    * @param num_threads Thread count (must be >= 1).
    * @return Reference to @c *this.

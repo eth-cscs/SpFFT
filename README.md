@@ -180,7 +180,7 @@ communicator before `MPI_Finalize()`.
   if not installed)
 - Optional:
   - MPI, for distributed plans
-  - OpenMP, for multi-threaded host execution
+  - OpenMP, for multi-threaded host execution (the default, see `SPFFT_THREAD_BACKEND`)
   - A Fortran 2008 compiler, for the Fortran interface
   - CUDA 12.8 or newer, or ROCm with HIP and hipRTC, for GPU execution. GPU builds need the
     NVRTC (or hipRTC) library at runtime.
@@ -211,7 +211,7 @@ ctest --preset default
 | `SPFFT_GPU_AOT_MAX_LENGTH` | `1024` | Largest FFT length compiled ahead of time for GPU builds. |
 | `SPFFT_GPU_AOT_PRIMES` | `2;3;5` | Prime factors (up to 31) of the FFT lengths compiled ahead of time. Set to `OFF` to compile all GPU kernels at runtime. |
 | `SPFFT_MPI` | `ON` | Build with MPI support (distributed plans). |
-| `SPFFT_OMP` | `ON` | Build with OpenMP support (multi-threaded host execution). |
+| `SPFFT_THREAD_BACKEND` | `OPENMP` | Threading of host transforms: `OPENMP`, `NATIVE` (experimental built-in thread pool) or `OFF` (single-threaded). |
 | `SPFFT_FORTRAN` | `OFF` | Build the Fortran interface. |
 | `SPFFT_GPU_DIRECT` | `OFF` | Use GPU-aware MPI by default for distributed GPU plans. `Options::set_gpu_direct()` overrides it per plan. |
 | `BUILD_SHARED_LIBS` | `ON` | Build a shared library. |

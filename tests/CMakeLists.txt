@@ -25,23 +25,38 @@ include(GoogleTest)
 # binaries cannot even be loaded on a build machine without a GPU driver.
 set(CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST)
 
-# GPU tests must not run concurrently under `ctest -j`. test_local, test_c_api and test_c_compat
-# also use the GPU in GPU builds (ProcessingUnit::Auto).
+# GPU tests must not run concurrently under `ctest -j`. Most tests in test_unit and test_c_compat
+# use the GPU in GPU builds (ProcessingUnit::Auto).
 set(_spfft_gpu_test_properties)
 if(SPFFT_GPU)
   set(_spfft_gpu_test_properties RESOURCE_LOCK gpu)
 endif()
 
-add_executable(test_local test_local.cpp)
-target_link_libraries(test_local PRIVATE SpFFT::spfft GTest::gtest_main)
-target_include_directories(test_local PRIVATE "${PROJECT_SOURCE_DIR}/src")
-spfft_apply_warnings(test_local)
-gtest_discover_tests(test_local PROPERTIES ${_spfft_gpu_test_properties})
-
-add_executable(test_c_api test_c_api.cpp)
-target_link_libraries(test_c_api PRIVATE SpFFT::spfft GTest::gtest_main)
-spfft_apply_warnings(test_c_api)
-gtest_discover_tests(test_c_api PROPERTIES ${_spfft_gpu_test_properties})
+# All GoogleTest tests that need neither MPI nor a custom main function.
+add_executable(test_unit test_local.cpp test_c_api.cpp test_gpu_planner.cpp)
+target_include_directories(test_unit
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_BINARY_DIR}/src"
+)
+target_link_libraries(test_unit PRIVATE SpFFT::spfft GTest::gtest_main)
+# The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
+# In static GPU builds, fft_planner.cpp is already archived inside libspfft.a.
+get_target_property(_spfft_lib_type spfft TYPE)
+if(NOT (SPFFT_GPU AND _spfft_lib_type STREQUAL "STATIC_LIBRARY"))
+  target_sources(test_unit PRIVATE ../src/spfft/gpu/fft_planner.cpp)
+endif()
+unset(_spfft_lib_type)
+if(SPFFT_GPU)
+  target_sources(test_unit PRIVATE test_gpu.cpp)
+  if(SPFFT_CUDA)
+    target_link_libraries(test_unit PRIVATE CUDA::cudart)
+  elseif(SPFFT_ROCM)
+    target_link_libraries(test_unit PRIVATE hip::host)
+  endif()
+endif()
+spfft_apply_warnings(test_unit)
+gtest_discover_tests(test_unit PROPERTIES ${_spfft_gpu_test_properties})
 
 add_executable(test_c_compat test_c_compat.c)
 set_target_properties(test_c_compat PROPERTIES
@@ -58,19 +73,6 @@ spfft_apply_warnings(test_c_compat)
 add_test(NAME test_c_compat COMMAND test_c_compat)
 if(_spfft_gpu_test_properties)
   set_tests_properties(test_c_compat PROPERTIES ${_spfft_gpu_test_properties})
-endif()
-
-if(SPFFT_GPU)
-  add_executable(test_gpu test_gpu.cpp)
-  target_include_directories(test_gpu PRIVATE "${PROJECT_SOURCE_DIR}/src")
-  target_link_libraries(test_gpu PRIVATE SpFFT::spfft GTest::gtest_main)
-  if(SPFFT_CUDA)
-    target_link_libraries(test_gpu PRIVATE CUDA::cudart)
-  elseif(SPFFT_ROCM)
-    target_link_libraries(test_gpu PRIVATE hip::host)
-  endif()
-  spfft_apply_warnings(test_gpu)
-  gtest_discover_tests(test_gpu PROPERTIES ${_spfft_gpu_test_properties})
 endif()
 
 if(SPFFT_MPI)
@@ -179,22 +181,3 @@ if(Python3_FOUND)
   add_test(NAME check_fortran_bindings
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/check_fortran_bindings.py")
 endif()
-
-# The GPU planner is ordinary C++ and can be tested on machines without an accelerator.
-# In static GPU builds, fft_planner.cpp is already archived inside libspfft.a.
-get_target_property(_spfft_lib_type spfft TYPE)
-set(_spfft_gpu_planner_sources test_gpu_planner.cpp)
-if(NOT (SPFFT_GPU AND _spfft_lib_type STREQUAL "STATIC_LIBRARY"))
-  list(APPEND _spfft_gpu_planner_sources ../src/spfft/gpu/fft_planner.cpp)
-endif()
-add_executable(test_gpu_planner ${_spfft_gpu_planner_sources})
-unset(_spfft_lib_type)
-unset(_spfft_gpu_planner_sources)
-target_include_directories(test_gpu_planner
-  PRIVATE
-    "${PROJECT_SOURCE_DIR}/src"
-    "${PROJECT_BINARY_DIR}/src"
-)
-target_link_libraries(test_gpu_planner PRIVATE SpFFT::spfft GTest::gtest_main)
-spfft_apply_warnings(test_gpu_planner)
-gtest_discover_tests(test_gpu_planner)
